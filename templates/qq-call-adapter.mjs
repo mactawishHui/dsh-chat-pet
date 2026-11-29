@@ -126,22 +126,101 @@ async function fetchFriendWhitelistMap(cfg) {
 }
 
 /**
- * 扫描 X11 是否存在 360x640 的 QQ 语音通话窗口
+ * 扫描 X11 是否存在可见（IsViewable）的 QQ 语音（360x640）或视频（720x640 / 800x600）通话窗口
+ * 明确排除 960x640 的 QQ 主窗口与未映射（IsUnMapped）的隐藏预建窗
  */
 async function findCallWindow() {
   try {
-    const out = await dockerExec('DISPLAY=:1 xwininfo -root -tree 2>/dev/null | grep -E "360x640\\+0\\+0" | grep \'"QQ"\' | head -n 1');
-    const line = out.trim();
+    const out = await dockerExec(`
+      export LC_ALL=C.UTF-8
+      DISPLAY=:1 xwininfo -root -tree 2>/dev/null | grep '"QQ"' | grep -E ' (360x640|720x640|800x600)\\+' | while read -r line; do
+        wid=$(printf '%s' "$line" | awk '{print $1}')
+        if DISPLAY=:1 xwininfo -id "$wid" 2>/dev/null | grep -q 'Map State: IsViewable'; then
+          printf '%s\\n' "$line"
+          break
+        fi
+      done
+    `);
+    const line = out.trim().split('\n')[0] || '';
     if (!line) return null;
-    const wid = line.split(/\s+/)[0];
-    const m = line.match(/\+(\d+)\+(\d+)$/);
+    const m = line.match(/^\s*(0x[0-9a-fA-F]+)\s+"QQ".*?(\d+)x(\d+)\+(-?\d+)\+(-?\d+)\s+\+(-?\d+)\+(-?\d+)/);
+    if (!m) return null;
     return {
-      wid,
-      x: m ? Number(m[1]) : 780,
-      y: m ? Number(m[2]) : 210
+      wid: m[1],
+      w: Number(m[2]),
+      h: Number(m[3]),
+      x: Math.max(0, Number(m[6])),
+      y: Math.max(0, Number(m[7]))
     };
   } catch {
     return null;
+  }
+}
+
+/**
+ * 通过实时帧 RGB 像素质心精准定位 QQ 来电/通话窗口内的：
+ *   - 绿色接听圆钮 (accept)
+ *   - 红色挂断/拒接圆钮 (reject)
+ *   - 中部弹窗蓝色「我知道了」按钮 (ok)
+ * 彻底摆脱 360x640 与 720x640/800x600 窗口尺寸差异导致的硬编码坐标偏差
+ */
+async function detectCallButtons(win) {
+  const w = Number(win?.w) || 360;
+  const h = Number(win?.h) || 640;
+  const x0 = Math.max(0, Number(win?.x) || 0);
+  const y0 = Math.max(0, Number(win?.y) || 0);
+  try {
+    const { stdout } = await execFileAsync('docker', [
+      'exec', CONTAINER_NAME, 'ffmpeg',
+      '-loglevel', 'error',
+      '-f', 'x11grab',
+      '-video_size', `${w}x${h}`,
+      '-i', `:1+${x0},${y0}`,
+      '-frames:v', '1',
+      '-f', 'rawvideo',
+      '-pix_fmt', 'rgb24',
+      'pipe:1'
+    ], { encoding: 'buffer', timeout: 5000, maxBuffer: w * h * 3 + 65536 });
+    if (!Buffer.isBuffer(stdout) || stdout.length < w * h * 3) return {};
+
+    let gSumX = 0, gSumY = 0, gCnt = 0;
+    let rSumX = 0, rSumY = 0, rCnt = 0;
+    let bSumX = 0, bSumY = 0, bCnt = 0;
+
+    const botStart = Math.floor(h * 0.58);
+    const midStart = Math.floor(h * 0.25);
+    const midEnd = Math.floor(h * 0.78);
+    const midXStart = Math.floor(w * 0.16);
+    const midXEnd = Math.floor(w * 0.88);
+
+    for (let y = midStart; y < h; y += 2) {
+      const rowOff = y * w * 3;
+      for (let x = 0; x < w; x += 2) {
+        const idx = rowOff + x * 3;
+        const r = stdout[idx];
+        const g = stdout[idx + 1];
+        const b = stdout[idx + 2];
+        if (y >= botStart) {
+          if (g >= 150 && g - r >= 45 && g - b >= 25) {
+            gSumX += x; gSumY += y; gCnt++;
+          } else if (r >= 185 && r - g >= 70 && r - b >= 70) {
+            rSumX += x; rSumY += y; rCnt++;
+          }
+        }
+        if (y <= midEnd && x >= midXStart && x <= midXEnd) {
+          if (b >= 185 && b - r >= 75 && g >= 95 && g <= 185) {
+            bSumX += x; bSumY += y; bCnt++;
+          }
+        }
+      }
+    }
+    return {
+      accept: gCnt >= 30 ? { x: x0 + Math.round(gSumX / gCnt), y: y0 + Math.round(gSumY / gCnt), pixels: gCnt } : null,
+      reject: rCnt >= 30 ? { x: x0 + Math.round(rSumX / rCnt), y: y0 + Math.round(rSumY / rCnt), pixels: rCnt } : null,
+      ok: bCnt >= 30 ? { x: x0 + Math.round(bSumX / bCnt), y: y0 + Math.round(bSumY / bCnt), pixels: bCnt } : null,
+    };
+  } catch {
+    return {};
   }
 }
 
@@ -209,13 +288,16 @@ async function inspectScreenInviteCard(win) {
 }
 
 /**
- * 截取 360x640 来电窗口并用快速多模态模型校验：是否好友单聊来电 + 来电人名称
+ * 截取来电窗口（兼容 360x640 语音与 720x640 / 800x600 视频）并用快速多模态模型校验
  */
 async function inspectIncomingCallCard(win) {
   const key = readDashscopeKey();
   if (!key) return null;
+  const w = Number(win?.w) || 360;
+  const h = Number(win?.h) || 640;
   const imgPath = '/tmp/call_verify.png';
-  await dockerExec(`ffmpeg -y -loglevel error -f x11grab -video_size 360x640 -i :1+${win.x},${win.y} -vf scale=720:-1:flags=lanczos -vframes 1 ${imgPath}`);
+  const scaleFilter = w < 520 ? '-vf scale=720:-1:flags=lanczos' : '';
+  await dockerExec(`ffmpeg -y -loglevel error -f x11grab -video_size ${w}x${h} -i :1+${win.x},${win.y} ${scaleFilter} -vframes 1 ${imgPath}`);
   const b64 = (await dockerExec(`base64 -w 0 ${imgPath}`)).trim();
   if (!b64) return null;
 
@@ -608,14 +690,19 @@ class NativeQQCallDaemon {
   async _handleIncomingCall(win, cfg) {
     this.state = 'ringing';
     this.activeWin = win;
-    log(`[call-adapter] 检测到 QQ 来电窗口 WID=${win.wid} pos=+${win.x}+${win.y}`);
+    const w = win.w || 360;
+    const h = win.h || 640;
+    log(`[call-adapter] 检测到 QQ 来电窗口 WID=${win.wid} ${w}x${h}+${win.x}+${win.y}`);
 
-    // 等弹窗稳定，点掉“异常提示/我知道了”（不接听电话）以露出来电人名字
-    await sleep(1200);
-    const okX = win.x + 288;
-    const okY = win.y + 374;
-    await dockerExec(`DISPLAY=:1 xdotool windowactivate --sync ${win.wid} 2>/dev/null || true; sleep 0.15; DISPLAY=:1 xdotool mousemove ${okX} ${okY} click 1; sleep 0.25; DISPLAY=:1 xdotool mousemove ${okX} ${okY} click 1`);
-    await sleep(300);
+    // 等弹窗稳定，若存在“异常提示/我知道了”白框则精准点掉（不误点接听）以露出来电人名字
+    await sleep(1100);
+    const initBtns = await detectCallButtons(win);
+    const okX = initBtns.ok?.x ?? (win.x + Math.round(w * 0.80));
+    const okY = initBtns.ok?.y ?? (win.y + Math.round(h * 0.584));
+    if (initBtns.ok || w <= 400) {
+      await dockerExec(`DISPLAY=:1 xdotool windowactivate --sync ${win.wid} 2>/dev/null || true; sleep 0.12; DISPLAY=:1 xdotool mousemove ${okX} ${okY} click 1`);
+      await sleep(300);
+    }
 
     // 确认窗口还在（防止响一声就挂了）
     const stillThere = await findCallWindow();
@@ -628,8 +715,11 @@ class NativeQQCallDaemon {
     // Layer-1 接听前白名单与单聊校验
     let card = await inspectIncomingCallCard(stillThere);
     if (card?.hasErrorModal) {
-      await dockerExec(`DISPLAY=:1 xdotool mousemove ${okX} ${okY} click 1`);
-      await sleep(250);
+      const modalBtns = await detectCallButtons(stillThere);
+      const mx = modalBtns.ok?.x ?? (stillThere.x + Math.round((stillThere.w || 360) * 0.80));
+      const my = modalBtns.ok?.y ?? (stillThere.y + Math.round((stillThere.h || 640) * 0.584));
+      await dockerExec(`DISPLAY=:1 xdotool mousemove ${mx} ${my} click 1`);
+      await sleep(280);
       card = await inspectIncomingCallCard(stillThere);
     }
     log(`[call-adapter] 来电卡片识别: ${JSON.stringify(card)}`);
@@ -640,9 +730,10 @@ class NativeQQCallDaemon {
       this.state = 'idle';
       return;
     }
+    const btns = await detectCallButtons(stillThere);
     if (card.isGroupCall && !cfg.allowGroupCall) {
       log(`[call-adapter] 拒绝群通话邀请（caller=${card.callerName}）`);
-      await this._clickReject(stillThere);
+      await this._clickReject(stillThere, btns.reject);
       this.state = 'cooldown';
       await sleep(3000);
       this.state = 'idle';
@@ -652,31 +743,33 @@ class NativeQQCallDaemon {
     const matched = matchCallerWhitelist(card.callerName, this.wlMap);
     if (!matched) {
       log(`[call-adapter] ⛔ 来电人「${card.callerName || '未知'}」不在白名单中，已拒接`);
-      await this._clickReject(stillThere);
+      await this._clickReject(stillThere, btns.reject);
       this.state = 'cooldown';
       await sleep(3000);
       this.state = 'idle';
       return;
     }
 
-    const isVideoCall = Boolean(card.isVideoCall);
+    const isVideoCall = Boolean(card.isVideoCall || (stillThere.w && stillThere.w >= 600));
 
     // 模拟真人接听节奏（额外随机延迟 400–1100ms）
     const extraDelay = 400 + Math.floor(Math.random() * 700);
     await sleep(extraDelay);
 
-    const accX = stillThere.x + 114;
-    const accY = stillThere.y + 508;
-    log(`[call-adapter] ✅ 白名单命中 ${matched.uin} (${matched.matchedName}) [${isVideoCall ? 'QQ单向视频通话' : 'QQ语音通话'}]，点击接听 (${accX}, ${accY})`);
+    const sw = stillThere.w || 360;
+    const sh = stillThere.h || 640;
+    const accX = btns.accept?.x ?? (stillThere.x + Math.round(sw * 0.317));
+    const accY = btns.accept?.y ?? (stillThere.y + Math.round(sh * 0.794));
+    log(`[call-adapter] ✅ 白名单命中 ${matched.uin} (${matched.matchedName}) [${isVideoCall ? 'QQ单向视频通话' : 'QQ语音通话'}]，点击接听 (${accX}, ${accY})${btns.accept ? ' [绿钮精确定位]' : ''}`);
     await dockerExec(`DISPLAY=:1 xdotool windowactivate --sync ${stillThere.wid} 2>/dev/null || true; sleep 0.1; DISPLAY=:1 xdotool mousemove ${accX} ${accY} click 1`);
     await sleep(1600);
 
-    // 确认接通（窗口仍存在；视频来电若因容器无摄像头弹出“异常提示/我知道了”白框则顺手点掉，保持小鲸鲸关镜只看对方）
+    // 确认接通（窗口仍存在；视频来电若因容器无摄像头弹出“异常提示/我知道了”白框则精准点掉，保持小鲸鲸关镜只看对方）
     let activeWin = await findCallWindow();
     if (!activeWin && isVideoCall) {
       const probe = await this.qqScreenAdapter.probe();
       const bigWin = (probe.windows || [])
-        .filter((w) => w.wid === stillThere.wid || (w.w >= 340 && w.h >= 500))
+        .filter((item) => item.wid === stillThere.wid || (item.w >= 340 && item.h >= 500 && !(item.w === 960 && item.h === 640)))
         .sort((a, b) => (b.w * b.h) - (a.w * a.h))[0];
       if (bigWin) activeWin = { wid: bigWin.wid, x: bigWin.x, y: bigWin.y, w: bigWin.w, h: bigWin.h };
     }
@@ -688,8 +781,9 @@ class NativeQQCallDaemon {
     if (isVideoCall) {
       const postCard = await inspectIncomingCallCard(activeWin).catch(() => null);
       if (postCard?.hasErrorModal) {
-        const postOkX = activeWin.x + 288;
-        const postOkY = activeWin.y + 374;
+        const postBtns = await detectCallButtons(activeWin);
+        const postOkX = postBtns.ok?.x ?? (activeWin.x + Math.round((activeWin.w || 720) * 0.5));
+        const postOkY = postBtns.ok?.y ?? (activeWin.y + Math.round((activeWin.h || 640) * 0.584));
         log(`[call-adapter] 视频通话接听后检测到无摄像头提示弹窗，自动点击「我知道了」(${postOkX}, ${postOkY})`);
         await dockerExec(`DISPLAY=:1 xdotool windowactivate --sync ${activeWin.wid} 2>/dev/null || true; sleep 0.1; DISPLAY=:1 xdotool mousemove ${postOkX} ${postOkY} click 1`).catch(() => {});
         await sleep(350);
@@ -808,16 +902,23 @@ class NativeQQCallDaemon {
     await this._startEngineAndAudio(matched.uin, matched.matchedName, cfg, { forceShareWin: viewerWin });
   }
 
-  async _clickReject(win) {
-    const rejX = win.x + 246;
-    const rejY = win.y + 508;
+  async _clickReject(win, btnPos = null) {
+    const w = win.w || 360;
+    const h = win.h || 640;
+    const rejX = btnPos?.x ?? (win.x + Math.round(w * 0.683));
+    const rejY = btnPos?.y ?? (win.y + Math.round(h * 0.794));
     await dockerExec(`DISPLAY=:1 xdotool windowactivate --sync ${win.wid} 2>/dev/null || true; sleep 0.1; DISPLAY=:1 xdotool mousemove ${rejX} ${rejY} click 1`).catch(() => {});
   }
 
   async _clickHangupActive() {
     const win = this.activeWin || await findCallWindow();
     if (!win) return;
-    if (this.currentCall?.mode === 'screen_share' || (win.w && win.w > 450)) {
+    if (this.currentCall?.mode === 'screen_share' || this.currentCall?.mode === 'qq_video' || (win.w && win.w > 450)) {
+      const btns = await detectCallButtons(win).catch(() => ({}));
+      if (btns.reject) {
+        await dockerExec(`DISPLAY=:1 xdotool windowactivate --sync ${win.wid} 2>/dev/null || true; sleep 0.1; DISPLAY=:1 xdotool mousemove ${btns.reject.x} ${btns.reject.y} click 1`).catch(() => {});
+        return;
+      }
       await dockerExec(`DISPLAY=:1 xdotool windowclose ${win.wid} 2>/dev/null || true`).catch(() => {});
       return;
     }

@@ -274,11 +274,18 @@ export function renderVideoCallHtml() {
     <label class="chipBtn" style="cursor:pointer">⬆️ 上传 .vrm<input id="vrmFileInput" type="file" accept=".vrm" style="display:none" /></label>
   </div>
   <div class="sheetRow">
+    <span style="font-size:12px;color:var(--muted)">镜头远近：</span>
+    <input id="zoomRange" type="range" min="-0.35" max="0.70" step="0.02" value="0" style="flex:1;accent-color:var(--accent)" />
+    <button id="btnZoomReset" class="chipBtn">复位</button>
+  </div>
+  <div class="sheetRow">
     <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px">
-      <input id="chkCaptions" type="checkbox" checked /> 显示实时字幕
+      <input id="chkCaptions" type="checkbox" checked /> 实时字幕
     </label>
-    <button id="btnTestWave" class="chipBtn">👋 挥手测试</button>
-    <button id="btnTestSmile" class="chipBtn">😊 开心测试</button>
+    <button id="btnTestWave" class="chipBtn">👋 挥手</button>
+    <button id="btnTestSmile" class="chipBtn">😄 大笑</button>
+    <button id="btnTestCry" class="chipBtn">😢 委屈哭</button>
+    <button id="btnTestSurprised" class="chipBtn">😲 惊讶</button>
   </div>
   <div class="sheetRow">
     <input id="txtChatInput" type="text" placeholder="不方便出声时也可以打字发给她…" />
@@ -344,28 +351,32 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPr
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
 stageWrap.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(28, window.innerWidth / window.innerHeight, 0.1, 20);
-camera.position.set(0, 1.42, 1.08);
-camera.lookAt(0, 1.36, 0);
+const camera = new THREE.PerspectiveCamera(32, window.innerWidth / window.innerHeight, 0.1, 20);
+camera.position.set(0, 1.43, 1.86);
+camera.lookAt(0, 1.29, 0);
 
-// 柔和二次元棚拍三点布光
-const keyLight = new THREE.DirectionalLight(0xfff6ee, 1.35);
-keyLight.position.set(1.2, 2.2, 2.4);
-scene.add(keyLight);
-const rimLight = new THREE.DirectionalLight(0x88c8ff, 0.72);
-rimLight.position.set(-1.5, 1.8, -1.5);
+// 明亮柔和的二次元棚拍布光（贴近官方无阴影明快画风，彻底消除鼻尖暗影与发灰感）
+const ambientLight = new THREE.AmbientLight(0xffffff, 1.15);
+scene.add(ambientLight);
+const frontLight = new THREE.DirectionalLight(0xfffaf5, 0.55);
+frontLight.position.set(0.0, 0.25, 3.0);
+scene.add(frontLight);
+const rimLight = new THREE.DirectionalLight(0xaad8ff, 0.35);
+rimLight.position.set(-1.0, 1.4, -2.0);
 scene.add(rimLight);
-const hemiLight = new THREE.HemisphereLight(0xeef6ff, 0x3b4866, 0.85);
-scene.add(hemiLight);
 
 let currentVrm = null;
-let vrmHeadY = 1.42;
+let vrmHeadY = 1.47;
 let availableExps = new Set();
+let hasDetailExps = false;
+let camZoomTarget = 0; // 正值=退远，负值=拉近（可语音控制/滑块/双指缩放）
+let camZoomCur = 0;
 const lookTarget = new THREE.Object3D();
-lookTarget.position.set(0, 1.42, 2.0);
+lookTarget.position.set(0, 1.47, 2.0);
 scene.add(lookTarget);
 
 // 角色情感、动作与音频口型状态
@@ -373,25 +384,34 @@ const avatarState = {
   mode: 'idle',          // idle | listening | thinking | speaking
   emotion: 'neutral',    // neutral | happy | laugh | shy | surprised | thinking | annoyed | sad | gentle
   emotionUntil: 0,
-  action: '',            // wave | nod | shake | lean_in | tilt
+  action: '',            // wave | nod | shake | lean_in | step_back | tilt | cry
   actionStart: 0,
   actionDur: 0,
-  blinkNextAt: performance.now() + 2600,
-  blinkPhase: 0,         // 0=open
+  blinkNextAt: performance.now() + 2400,
   mouth: { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 },
-  expWeights: { happy: 0, angry: 0, sad: 0, relaxed: 0, surprised: 0, detail_happy_eye: 0 },
+  expWeights: {
+    happy: 0, angry: 0, sad: 0, relaxed: 0, surprised: 0,
+    detail_brow_happy: 0, detail_brow_sad: 0, detail_brow_angry: 0, detail_brow_relaxed: 0, detail_brow_surprised: 0,
+    detail_happy_eye: 0, detail_sad_eye: 0, detail_angry_eye: 0, detail_relaxed_eye: 0, detail_surprised_eye: 0,
+    detail_happy_mouth: 0, detail_sad_mouth: 0, detail_angry_mouth: 0, detail_relaxed_mouth: 0, detail_surprised_mouth: 0,
+    detail_blink: 0
+  },
 };
 
-function triggerEmotion(emo, durMs = 6500) {
+function triggerEmotion(emo, durMs = 7000) {
   if (!emo) return;
   avatarState.emotion = emo;
   avatarState.emotionUntil = performance.now() + durMs;
 }
 function triggerAction(act) {
   if (!act) return;
+  if (act === 'step_back') {
+    camZoomTarget = Math.min(0.65, Math.max(0.28, camZoomTarget + 0.34));
+    if ($('zoomRange')) $('zoomRange').value = camZoomTarget.toFixed(2);
+  }
   avatarState.action = act;
   avatarState.actionStart = performance.now();
-  avatarState.actionDur = act === 'wave' ? 2400 : (act === 'lean_in' ? 2800 : 1400);
+  avatarState.actionDur = act === 'cry' ? 5600 : (act === 'wave' ? 2800 : (act === 'lean_in' ? 3200 : (act === 'step_back' ? 1800 : 1700)));
 }
 
 const loader = new GLTFLoader();
@@ -409,11 +429,26 @@ async function loadVrmAvatar(url) {
           currentVrm = null;
         }
         const vrm = gltf.userData.vrm;
-        if (typeof VRMUtils.removeUnnecessaryVertices === 'function') VRMUtils.removeUnnecessaryVertices(gltf.scene);
-        if (typeof VRMUtils.combineSkeletons === 'function') VRMUtils.combineSkeletons(gltf.scene);
-        else if (typeof VRMUtils.removeUnnecessaryJoints === 'function') VRMUtils.removeUnnecessaryJoints(gltf.scene);
         VRMUtils.rotateVRM0(vrm);
-        vrm.scene.traverse((obj) => { obj.frustumCulled = false; });
+        vrm.scene.traverse((obj) => {
+          obj.frustumCulled = false;
+          if (obj.isMesh) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const m of mats) {
+              if (m && m.isMToonMaterial) {
+                // 保留嘴唇/口腔原有粉红色，柔化脸部与身体 MToon 暗面阴影以彻底消除硬鼻影
+                const isMouth = /mouth|teeth|tongue|lip/i.test(m.name || '');
+                if (!isMouth) {
+                  m.shadingShiftFactor = -0.68;
+                  m.shadingToonyFactor = 0.25;
+                  if (m.shadeColorFactor) m.shadeColorFactor.setRGB(0.88, 0.85, 0.90);
+                  m.giEqualizationFactor = 0.92;
+                  m.needsUpdate = true;
+                }
+              }
+            }
+          }
+        });
         scene.add(vrm.scene);
         currentVrm = vrm;
         if (vrm.lookAt) vrm.lookAt.target = lookTarget;
@@ -421,19 +456,20 @@ async function loadVrmAvatar(url) {
         availableExps = new Set();
         try {
           for (const ex of vrm.expressionManager?.expressions || []) {
-            availableExps.add(ex.expressionName);
+            if (ex.expressionName) availableExps.add(ex.expressionName);
           }
         } catch {}
+        hasDetailExps = availableExps.has('detail_happy_eye') && availableExps.has('detail_brow_happy');
 
-        // 按真实头部骨骼世界坐标自动构图（适配任何身高的 .vrm，支持手机竖屏 & 电脑横屏）
+        // 按真实头部骨骼世界坐标自动构图（默认舒适半身景，露出头饰、双肩、手臂动作与鲸鱼尾）
         vrm.update(0.016);
         const headNode = vrm.humanoid?.getNormalizedBoneNode('head');
-        const hp = new THREE.Vector3(0, 1.42, 0);
+        const hp = new THREE.Vector3(0, 1.47, 0);
         if (headNode) headNode.getWorldPosition(hp);
         vrmHeadY = hp.y;
-        updateCameraFraming();
+        updateCameraFraming(0);
         triggerAction('wave');
-        triggerEmotion('happy', 3200);
+        triggerEmotion('happy', 3600);
         resolve(vrm);
       },
       (prog) => {
@@ -447,25 +483,46 @@ async function loadVrmAvatar(url) {
   });
 }
 
-function updateCameraFraming() {
+function updateCameraFraming(extraZ = 0) {
   const aspect = window.innerWidth / window.innerHeight;
   camera.aspect = aspect;
-  // 手机竖屏略微拉远一点显露半身与挥手，电脑横屏近景亲切构图
-  const dist = aspect < 0.72 ? 1.18 : 0.96;
-  const targetY = vrmHeadY - (aspect < 0.72 ? 0.14 : 0.09);
-  camera.position.set(0, vrmHeadY - 0.03, dist);
+  const baseDist = aspect < 0.72 ? 1.88 : 1.54;
+  const dist = Math.max(1.08, Math.min(2.75, baseDist + camZoomCur + extraZ));
+  const targetY = vrmHeadY - (aspect < 0.72 ? 0.17 : 0.14);
+  camera.position.set(0, vrmHeadY - 0.04, dist);
   camera.lookAt(0, targetY, 0);
   camera.updateProjectionMatrix();
 }
 window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
-  updateCameraFraming();
+  updateCameraFraming(0);
 });
+// 支持滚轮 / 双指捏合微调镜头远近
+stageWrap.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  camZoomTarget = Math.max(-0.35, Math.min(0.70, camZoomTarget + Math.sign(e.deltaY) * 0.06));
+  if ($('zoomRange')) $('zoomRange').value = camZoomTarget.toFixed(2);
+}, { passive: false });
+let pinchStartDist = 0, pinchStartZoom = 0;
+stageWrap.addEventListener('touchstart', (e) => {
+  if (e.touches.length === 2) {
+    pinchStartDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    pinchStartZoom = camZoomTarget;
+  }
+}, { passive: true });
+stageWrap.addEventListener('touchmove', (e) => {
+  if (e.touches.length === 2 && pinchStartDist > 0) {
+    const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    camZoomTarget = Math.max(-0.35, Math.min(0.70, pinchStartZoom + (pinchStartDist - d) / 260));
+    if ($('zoomRange')) $('zoomRange').value = camZoomTarget.toFixed(2);
+  }
+}, { passive: true });
 
-// ── 实时 24kHz PCM 播放引擎 + FFT 5 档共振峰口型分析 ──
+// ── 实时 24kHz PCM 播放引擎 + 时域/频域双模 5 档共振峰口型分析 ──
 let playCtx = null;
 let playAnalyser = null;
 let playFreqBins = null;
+let playTimeBins = null;
 let nextPlayTime = 0;
 const activeAudioSources = new Set();
 
@@ -479,9 +536,10 @@ function ensurePlayAudio() {
     }
     playAnalyser = playCtx.createAnalyser();
     playAnalyser.fftSize = 256;
-    playAnalyser.smoothingTimeConstant = 0.45;
+    playAnalyser.smoothingTimeConstant = 0.35;
     playAnalyser.connect(playCtx.destination);
     playFreqBins = new Uint8Array(playAnalyser.frequencyBinCount);
+    playTimeBins = new Uint8Array(playAnalyser.fftSize);
   }
   if (playCtx.state === 'suspended') playCtx.resume().catch(() => {});
 }
@@ -518,8 +576,18 @@ function enqueuePcm24k(arrayBuffer) {
 
 function sampleLipSyncWeights() {
   const isPlaying = playCtx && playAnalyser && activeAudioSources.size > 0 && playCtx.state === 'running';
-  if (!isPlaying) return { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0, speakingNow: false };
+  if (!isPlaying) return { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0, energy: 0, speakingNow: false };
 
+  // 1. 时域 RMS 确保每个轻重音节都不漏张嘴
+  playAnalyser.getByteTimeDomainData(playTimeBins);
+  let sumSq = 0;
+  for (let i = 0; i < playTimeBins.length; i++) {
+    const v = (playTimeBins[i] - 128) / 128;
+    sumSq += v * v;
+  }
+  const rms = Math.sqrt(sumSq / playTimeBins.length);
+
+  // 2. 频域共振峰区分 5 档元音口型
   playAnalyser.getByteFrequencyData(playFreqBins);
   const binHz = (playCtx.sampleRate || 24000) / playAnalyser.fftSize;
   const hzToBin = (hz) => Math.max(1, Math.min(playFreqBins.length - 1, Math.round(hz / binHz)));
@@ -533,19 +601,21 @@ function sampleLipSyncWeights() {
   const low = avg(190, 680);    // 元音主能量 A/O/U
   const mid = avg(720, 2100);   // E/A/I 共振峰
   const high = avg(2150, 4800); // I/S/齿音
-  const energy = low * 0.52 + mid * 0.36 + high * 0.12;
+  const freqEnergy = low * 0.52 + mid * 0.36 + high * 0.12;
+  const energy = Math.max(rms * 3.2, freqEnergy * 1.35);
 
-  if (energy < 0.035) return { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0, speakingNow: false };
-  const gain = Math.min(1, (energy - 0.03) * 2.45);
+  if (energy < 0.032) return { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0, energy: 0, speakingNow: false };
+  const gain = Math.min(1, (energy - 0.025) * 2.25);
   const lowRatio = low / (low + mid + high + 0.001);
   const highRatio = (mid * 0.5 + high) / (low + mid + high + 0.001);
 
   return {
-    aa: Math.min(0.95, gain * (0.45 + mid * 1.4)),
-    oh: Math.min(0.75, gain * Math.max(0, lowRatio - 0.34) * 1.9),
-    ou: Math.min(0.65, gain * Math.max(0, lowRatio - 0.48) * 2.1),
-    ih: Math.min(0.65, gain * Math.max(0, highRatio - 0.36) * 1.8),
-    ee: Math.min(0.60, gain * Math.max(0, mid - low * 0.6) * 1.7),
+    aa: Math.min(0.95, gain * (0.58 + mid * 1.15)),
+    oh: Math.min(0.75, gain * Math.max(0, lowRatio - 0.30) * 1.9),
+    ou: Math.min(0.65, gain * Math.max(0, lowRatio - 0.45) * 2.0),
+    ih: Math.min(0.65, gain * Math.max(0, highRatio - 0.34) * 1.7),
+    ee: Math.min(0.58, gain * Math.max(0, mid - low * 0.55) * 1.6),
+    energy: Math.min(1, gain),
     speakingNow: true,
   };
 }
@@ -564,8 +634,11 @@ function animate() {
     const hum = currentVrm.humanoid;
     const exp = currentVrm.expressionManager;
 
-    // 1. 自然放松站姿 + 呼吸起伏 + 轻微摇曳（彻底告别僵硬 T-pose）
-    const breath = Math.sin(t * 2.15);
+    // 1. 先采样口型能量（用于驱动说话微点头、眉毛强调与嘴型解耦）
+    const lip = sampleLipSyncWeights();
+
+    // 2. 自然放松站姿 + 呼吸起伏 + 轻微摇曳
+    const breath = Math.sin(t * 2.1);
     const sway = Math.sin(t * 0.72);
     const spine = hum?.getNormalizedBoneNode('spine');
     const chest = hum?.getNormalizedBoneNode('chest') || hum?.getNormalizedBoneNode('upperChest');
@@ -575,138 +648,204 @@ function animate() {
     const rUA = hum?.getNormalizedBoneNode('rightUpperArm');
     const lLA = hum?.getNormalizedBoneNode('leftLowerArm');
     const rLA = hum?.getNormalizedBoneNode('rightLowerArm');
+    const rHand = hum?.getNormalizedBoneNode('rightHand');
 
-    if (spine) {
-      spine.rotation.z = sway * 0.022;
-      spine.rotation.x = breath * 0.014;
-    }
-    if (chest) {
-      chest.rotation.x = breath * 0.022;
-    }
+    let targetSpineX = breath * 0.015;
+    let targetSpineZ = sway * 0.022;
+    let targetLUA = [0.05, -0.06, -1.24 - breath * 0.02];
+    let targetRUA = [0.05, 0.06, 1.24 + breath * 0.02];
+    let targetLLA = [0, -0.22, -0.12];
+    let targetRLA = [0, 0.22, 0.12];
+    let targetRHand = [0, 0, 0];
 
-    // 默认放松双臂（VRM 1.0 面向 +Z：左臂 +X 向下需 -Z，右臂 -X 向下需 +Z）
-    let targetLUAz = -1.16 - breath * 0.025;
-    let targetRUAz = 1.16 + breath * 0.025;
-    let targetRUAx = 0.04;
-    let targetRLAz = 0.14;
-    let targetRLAy = -0.24;
-    let targetLLAz = -0.14;
-    let targetLLAy = 0.24;
+    let headX = Math.sin(t * 1.1) * 0.025;
+    let headY = Math.sin(t * 0.58) * 0.05;
+    let headZ = Math.cos(t * 0.85) * 0.032;
+    let extraCamZ = 0;
 
-    let headX = Math.sin(t * 1.1) * 0.028;
-    let headY = Math.sin(t * 0.58) * 0.045;
-    let headZ = Math.cos(t * 0.85) * 0.025;
-    let lookX = Math.sin(t * 0.45) * 0.08;
-    let lookY = vrmHeadY + Math.cos(t * 0.6) * 0.03;
-
-    // 倾听/思考姿态微调
-    if (avatarState.mode === 'listening') {
-      headZ += 0.07; // 微微歪头专注听你说话
-      headX += 0.04 + Math.sin(t * 3.1) * 0.02;
+    // 说话时随语流自然微点头与微歪头（告别僵硬站桩）
+    if (lip.speakingNow) {
+      headX += Math.sin(t * 5.2) * 0.045 * lip.energy;
+      headZ += Math.sin(t * 2.3) * 0.035 * lip.energy;
+      headY += Math.cos(t * 1.7) * 0.035;
+    } else if (avatarState.mode === 'listening') {
+      headZ += 0.09; // 歪头专注倾听
+      headX += 0.03 + Math.max(0, Math.sin(t * 2.4)) * 0.035;
     } else if (avatarState.mode === 'thinking') {
-      headZ -= 0.06;
-      headY += 0.11;
-      headX -= 0.05;
-      lookX = 0.35;
-      lookY = vrmHeadY + 0.18;
+      headZ -= 0.08;
+      headY += 0.14;
+      headX -= 0.06;
     }
 
-    // 2. 触发式动作动画 ([ACT:wave/nod/shake/lean_in/tilt])
+    // 3. 触发式动作动画 ([ACT:wave/nod/shake/lean_in/step_back/tilt/cry])
     if (avatarState.action) {
       const p = (nowMs - avatarState.actionStart) / Math.max(1, avatarState.actionDur);
       if (p >= 1) {
         avatarState.action = '';
       } else {
-        const env = Math.sin(p * Math.PI); // 0 -> 1 -> 0 平滑包络
+        const env = Math.sin(p * Math.PI); // 0 -> 1 -> 0
+        const holdEnv = Math.min(1, p * 5, (1 - p) * 4); // 快进慢出保持
         if (avatarState.action === 'wave') {
-          targetRUAz = lerp(1.16, -0.35, Math.min(1, env * 1.6));
-          targetRUAx = lerp(0.04, 0.32, env);
-          targetRLAz = lerp(0.14, -0.65 + Math.sin(p * Math.PI * 6) * 0.32, env);
-          targetRLAy = -0.35 * env;
-          headZ -= 0.08 * env;
+          // 右臂向前内收并举到脸颊旁挥手，在 9:19 手机竖屏里 100% 清晰可见！
+          const w = holdEnv;
+          targetRUA = [lerp(0.05, 0.18, w), lerp(0.06, 1.06, w), lerp(1.24, 0.52, w)];
+          targetRLA = [0, lerp(0.22, 0.36, w), lerp(0.12, -1.78 + Math.sin(p * Math.PI * 8) * 0.30, w)];
+          targetRHand = [0.25 * w, 0.35 * w, (-0.2 + Math.sin(p * Math.PI * 8) * 0.25) * w];
+          headZ -= 0.11 * w;
+          headY += 0.07 * w;
+        } else if (avatarState.action === 'cry') {
+          const w = holdEnv;
+          targetSpineX += 0.08 * w;
+          headX += (0.14 + Math.sin(t * 7.5) * 0.018) * w;
+          headZ += 0.10 * w;
+          targetLUA = [0.15 * w + 0.05 * (1 - w), lerp(-0.06, -0.46, w), lerp(-1.24, -1.04, w)];
+          targetRUA = [0.15 * w + 0.05 * (1 - w), lerp(0.06, 0.46, w), lerp(1.24, 1.04, w)];
+          targetLLA = [0, lerp(-0.22, -0.85, w), lerp(-0.12, -0.35, w)];
+          targetRLA = [0, lerp(0.22, 0.85, w), lerp(0.12, 0.35, w)];
         } else if (avatarState.action === 'nod') {
-          headX += Math.sin(p * Math.PI * 4) * 0.16 * env;
+          headX += Math.sin(p * Math.PI * 4) * 0.22 * env;
         } else if (avatarState.action === 'shake') {
-          headY += Math.sin(p * Math.PI * 4) * 0.22 * env;
+          headY += Math.sin(p * Math.PI * 4) * 0.28 * env;
         } else if (avatarState.action === 'tilt') {
-          headZ += 0.17 * env;
+          headZ += 0.22 * holdEnv;
         } else if (avatarState.action === 'lean_in') {
-          if (spine) spine.rotation.x += 0.12 * env;
-          headX -= 0.06 * env;
+          targetSpineX += 0.13 * holdEnv;
+          headX -= 0.06 * holdEnv;
+          extraCamZ = -0.24 * holdEnv;
+        } else if (avatarState.action === 'step_back') {
+          targetSpineZ += Math.sin(p * Math.PI * 2) * 0.04;
+          headX += 0.04 * env;
         }
       }
     }
 
-    if (lUA) lUA.rotation.z = lerp(lUA.rotation.z, targetLUAz, dt * 8);
+    if (spine) {
+      spine.rotation.x = lerp(spine.rotation.x, targetSpineX, dt * 7);
+      spine.rotation.z = lerp(spine.rotation.z, targetSpineZ, dt * 7);
+    }
+    if (chest) chest.rotation.x = breath * 0.022;
+    if (lUA) {
+      lUA.rotation.x = lerp(lUA.rotation.x, targetLUA[0], dt * 9);
+      lUA.rotation.y = lerp(lUA.rotation.y, targetLUA[1], dt * 9);
+      lUA.rotation.z = lerp(lUA.rotation.z, targetLUA[2], dt * 9);
+    }
     if (rUA) {
-      rUA.rotation.z = lerp(rUA.rotation.z, targetRUAz, dt * 8);
-      rUA.rotation.x = lerp(rUA.rotation.x, targetRUAx, dt * 8);
+      rUA.rotation.x = lerp(rUA.rotation.x, targetRUA[0], dt * 9);
+      rUA.rotation.y = lerp(rUA.rotation.y, targetRUA[1], dt * 9);
+      rUA.rotation.z = lerp(rUA.rotation.z, targetRUA[2], dt * 9);
     }
     if (lLA) {
-      lLA.rotation.z = lerp(lLA.rotation.z, targetLLAz, dt * 8);
-      lLA.rotation.y = lerp(lLA.rotation.y, targetLLAy, dt * 8);
+      lLA.rotation.x = lerp(lLA.rotation.x, targetLLA[0], dt * 10);
+      lLA.rotation.y = lerp(lLA.rotation.y, targetLLA[1], dt * 10);
+      lLA.rotation.z = lerp(lLA.rotation.z, targetLLA[2], dt * 10);
     }
     if (rLA) {
-      rLA.rotation.z = lerp(rLA.rotation.z, targetRLAz, dt * 10);
-      rLA.rotation.y = lerp(rLA.rotation.y, targetRLAy, dt * 8);
+      rLA.rotation.x = lerp(rLA.rotation.x, targetRLA[0], dt * 10);
+      rLA.rotation.y = lerp(rLA.rotation.y, targetRLA[1], dt * 10);
+      rLA.rotation.z = lerp(rLA.rotation.z, targetRLA[2], dt * 10);
+    }
+    if (rHand) {
+      rHand.rotation.x = lerp(rHand.rotation.x, targetRHand[0], dt * 12);
+      rHand.rotation.y = lerp(rHand.rotation.y, targetRHand[1], dt * 12);
+      rHand.rotation.z = lerp(rHand.rotation.z, targetRHand[2], dt * 12);
     }
     if (neck) {
-      neck.rotation.x = lerp(neck.rotation.x, headX * 0.45, dt * 7);
-      neck.rotation.y = lerp(neck.rotation.y, headY * 0.45, dt * 7);
+      neck.rotation.x = lerp(neck.rotation.x, headX * 0.45, dt * 8);
+      neck.rotation.y = lerp(neck.rotation.y, headY * 0.45, dt * 8);
+      neck.rotation.z = lerp(neck.rotation.z, headZ * 0.35, dt * 8);
     }
     if (head) {
-      head.rotation.x = lerp(head.rotation.x, headX, dt * 8);
-      head.rotation.y = lerp(head.rotation.y, headY, dt * 8);
-      head.rotation.z = lerp(head.rotation.z, headZ, dt * 8);
+      head.rotation.x = lerp(head.rotation.x, headX, dt * 9);
+      head.rotation.y = lerp(head.rotation.y, headY, dt * 9);
+      head.rotation.z = lerp(head.rotation.z, headZ, dt * 9);
     }
-    lookTarget.position.x = lerp(lookTarget.position.x, lookX, dt * 5);
-    lookTarget.position.y = lerp(lookTarget.position.y, lookY, dt * 5);
 
-    // 3. 实时 5 档音频共振峰口型
-    const lip = sampleLipSyncWeights();
-    const lipSpeed = lip.speakingNow ? 22 : 16;
+    // 镜头平滑跟随（支持语音“退后/凑近”与手势缩放）
+    camZoomCur = lerp(camZoomCur, camZoomTarget, dt * 5);
+    updateCameraFraming(extraCamZ);
+
+    // 4. 实时 5 档音频共振峰口型（完全不被表情 overrideMouth 阻断）
+    const lipSpeed = lip.speakingNow ? 26 : 16;
+    const isCryingIdle = (avatarState.emotion === 'sad' || avatarState.action === 'cry') && !lip.speakingNow;
+    const isSurprisedIdle = avatarState.emotion === 'surprised' && !lip.speakingNow;
+    const isLaughIdle = avatarState.emotion === 'laugh' && !lip.speakingNow;
+    const mouthTargets = {
+      aa: lip.speakingNow ? lip.aa : (isLaughIdle ? 0.55 : 0),
+      ih: lip.ih,
+      ou: lip.speakingNow ? lip.ou : (isCryingIdle ? 0.14 : 0),
+      ee: lip.ee,
+      oh: lip.speakingNow ? lip.oh : (isSurprisedIdle ? 0.68 : 0),
+    };
     for (const k of ['aa', 'ih', 'ou', 'ee', 'oh']) {
-      avatarState.mouth[k] = lerp(avatarState.mouth[k], lip[k], dt * lipSpeed);
+      avatarState.mouth[k] = lerp(avatarState.mouth[k], mouthTargets[k], dt * lipSpeed);
       if (exp && availableExps.has(k)) exp.setValue(k, avatarState.mouth[k]);
     }
 
-    // 4. 情绪表情平滑混合（说话期间尽量用眼部笑防止和口型打架）
+    // 5. 情绪表情平滑混合（DeepSeek-chan 优先使用 detail_* 解耦眼/眉/嘴，彻底保留 100% 口型同步）
     if (avatarState.emotion !== 'neutral' && nowMs > avatarState.emotionUntil) {
       avatarState.emotion = 'neutral';
     }
     const emo = avatarState.emotion;
-    const wantExp = { happy: 0, angry: 0, sad: 0, relaxed: 0, surprised: 0, detail_happy_eye: 0 };
-    if (emo === 'happy' || emo === 'laugh') {
-      if (lip.speakingNow && availableExps.has('detail_happy_eye')) {
-        wantExp.detail_happy_eye = emo === 'laugh' ? 0.9 : 0.65;
-        wantExp.happy = 0.25;
+    const mouthFree = Math.max(0, 1 - lip.energy * 3.2); // 开口时让位给元音口型，停顿时恢复情绪嘴型
+    const wantExp = {};
+    for (const k of Object.keys(avatarState.expWeights)) wantExp[k] = 0;
+
+    if (hasDetailExps) {
+      if (emo === 'laugh') {
+        wantExp.detail_brow_happy = 1.0;
+        wantExp.detail_happy_eye = 1.0;
+        wantExp.detail_happy_mouth = 0.85 * mouthFree;
+      } else if (emo === 'happy') {
+        wantExp.detail_brow_happy = 0.85;
+        wantExp.detail_happy_eye = 0.82;
+        wantExp.detail_happy_mouth = 0.90 * mouthFree;
+      } else if (emo === 'sad') {
+        wantExp.detail_brow_sad = 1.0;
+        wantExp.detail_sad_eye = 1.0;
+        wantExp.detail_sad_mouth = 1.0 * mouthFree;
+        wantExp.detail_blink = 0.34;
+      } else if (emo === 'annoyed') {
+        wantExp.detail_brow_angry = 1.0;
+        wantExp.detail_angry_eye = 0.9;
+        wantExp.detail_angry_mouth = 0.85 * mouthFree;
+      } else if (emo === 'surprised') {
+        wantExp.detail_brow_surprised = 1.0;
+        wantExp.detail_surprised_eye = 1.0;
+        wantExp.detail_surprised_mouth = 0.55 * mouthFree;
+      } else if (emo === 'shy' || emo === 'gentle') {
+        wantExp.detail_brow_relaxed = 0.85;
+        wantExp.detail_relaxed_eye = 0.78;
+        wantExp.detail_happy_mouth = 0.65 * mouthFree;
       } else {
-        wantExp.happy = emo === 'laugh' ? 0.92 : 0.72;
+        // 默认自然亲和微笑底座 + 说话轻扬眉，绝不死板面瘫
+        wantExp.detail_brow_happy = 0.22 + (lip.speakingNow ? lip.energy * 0.25 : 0);
+        wantExp.detail_happy_mouth = (avatarState.mode === 'listening' ? 0.52 : 0.38) * mouthFree;
       }
-    } else if (emo === 'shy' || emo === 'gentle') {
-      wantExp.relaxed = 0.68;
-    } else if (emo === 'surprised') {
-      wantExp.surprised = lip.speakingNow ? 0.45 : 0.85;
-    } else if (emo === 'annoyed') {
-      wantExp.angry = 0.55;
-    } else if (emo === 'sad') {
-      wantExp.sad = 0.65;
+    } else {
+      // 通用其他 .vrm 模型回退预设表情（说话时限幅 0.42 防 overrideMouth 锁死口型）
+      const cap = lip.speakingNow ? 0.42 : 0.92;
+      if (emo === 'happy' || emo === 'laugh') wantExp.happy = cap;
+      else if (emo === 'sad') wantExp.sad = cap;
+      else if (emo === 'annoyed') wantExp.angry = cap;
+      else if (emo === 'surprised') wantExp.surprised = cap;
+      else if (emo === 'shy' || emo === 'gentle') wantExp.relaxed = cap;
     }
+
     for (const k of Object.keys(wantExp)) {
-      avatarState.expWeights[k] = lerp(avatarState.expWeights[k], wantExp[k], dt * 6);
+      avatarState.expWeights[k] = lerp(avatarState.expWeights[k], wantExp[k], dt * 7);
       if (exp && availableExps.has(k)) exp.setValue(k, avatarState.expWeights[k]);
     }
 
-    // 5. 自然眨眼（眯眼笑时自动让位）
+    // 6. 自然眨眼（闭眼笑/哭泣半眯时自动叠加平滑不穿帮）
     let blinkVal = 0;
-    const eyeSquint = avatarState.expWeights.happy + avatarState.expWeights.detail_happy_eye;
-    if (eyeSquint < 0.45) {
+    const eyeSquint = avatarState.expWeights.happy + avatarState.expWeights.detail_happy_eye * 0.6;
+    if (eyeSquint < 0.75) {
       if (nowMs >= avatarState.blinkNextAt) {
-        const bp = (nowMs - avatarState.blinkNextAt) / 170;
+        const bp = (nowMs - avatarState.blinkNextAt) / 165;
         if (bp <= 1) {
           blinkVal = Math.sin(bp * Math.PI);
         } else {
-          avatarState.blinkNextAt = nowMs + 2200 + Math.random() * 3400;
+          avatarState.blinkNextAt = nowMs + 2200 + Math.random() * 3200;
         }
       }
     }
@@ -1023,8 +1162,12 @@ $('btnFlip').onclick = async () => {
 };
 $('btnSheet').onclick = () => $('sheet').classList.toggle('open');
 $('btnCloseSheet').onclick = () => $('sheet').classList.remove('open');
-$('btnTestWave').onclick = () => { triggerAction('wave'); triggerEmotion('happy', 3000); };
-$('btnTestSmile').onclick = () => { triggerEmotion('laugh', 3500); triggerAction('nod'); };
+$('btnTestWave').onclick = () => { triggerAction('wave'); triggerEmotion('happy', 3600); };
+$('btnTestSmile').onclick = () => { triggerEmotion('laugh', 4200); triggerAction('nod'); };
+$('btnTestCry').onclick = () => { triggerEmotion('sad', 5600); triggerAction('cry'); };
+$('btnTestSurprised').onclick = () => { triggerEmotion('surprised', 3600); triggerAction('tilt'); };
+$('zoomRange').oninput = () => { camZoomTarget = Number($('zoomRange').value) || 0; };
+$('btnZoomReset').onclick = () => { camZoomTarget = 0; $('zoomRange').value = '0'; };
 $('btnSendTxt').onclick = () => {
   const txt = $('txtChatInput').value.trim();
   if (!txt) return;

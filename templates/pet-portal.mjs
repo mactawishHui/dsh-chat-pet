@@ -24,7 +24,9 @@ const STATE_DIR = process.env.QQ_BRIDGE_STATE_DIR || '/opt/qq-bridge/state';
 const ASSETS_DIR = process.env.PET_ASSETS_DIR || '/opt/qq-bridge/assets';
 const VENDOR_THREE_DIR = path.join(ASSETS_DIR, 'vendor-pkg', 'node_modules', 'three');
 const VENDOR_VRM_DIR = path.join(ASSETS_DIR, 'vendor-pkg', 'node_modules', '@pixiv', 'three-vrm');
+const VENDOR_LIVE2D_DIR = path.join(ASSETS_DIR, 'vendor-live2d');
 const AVATARS_DIR = process.env.PET_AVATARS_DIR || path.join(ASSETS_DIR, 'avatars');
+const LIVE2D_DIR = process.env.PET_LIVE2D_DIR || path.join(ASSETS_DIR, 'live2d');
 const CONSOLE_TOKEN_PATH = path.join(STATE_DIR, 'console-token');
 const AUTH_FILE_PATH = path.join(STATE_DIR, 'portal-auth.json');
 const TLS_DIR = path.join(STATE_DIR, 'portal-tls');
@@ -1497,6 +1499,7 @@ const STATIC_MIME = {
   '.css': 'text/css; charset=utf-8',
   '.vrm': 'model/gltf-binary',
   '.glb': 'model/gltf-binary',
+  '.moc3': 'application/octet-stream',
   '.wasm': 'application/wasm',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -1619,6 +1622,12 @@ const server = https.createServer({ key: tlsInfo.key, cert: tlsInfo.cert }, asyn
     }
     if (req.method === 'GET' && pathname.startsWith('/vendor/three-vrm/')) {
       serveStaticFile(req, res, VENDOR_VRM_DIR, pathname.slice('/vendor/three-vrm/'.length), {
+        cacheControl: 'public, max-age=604800'
+      });
+      return;
+    }
+    if (req.method === 'GET' && pathname.startsWith('/vendor/live2d/')) {
+      serveStaticFile(req, res, VENDOR_LIVE2D_DIR, pathname.slice('/vendor/live2d/'.length), {
         cacheControl: 'public, max-age=604800'
       });
       return;
@@ -1776,6 +1785,15 @@ const server = https.createServer({ key: tlsInfo.key, cert: tlsInfo.cert }, asyn
     if (req.method === 'GET' && pathname.startsWith('/avatars/')) {
       serveStaticFile(req, res, AVATARS_DIR, pathname.slice('/avatars/'.length), {
         cacheControl: 'private, max-age=604800'
+      });
+      return;
+    }
+    if (req.method === 'GET' && pathname.startsWith('/live2d/')) {
+      const relL2d = pathname.slice('/live2d/'.length);
+      const isPng = /\.png$/i.test(relL2d);
+      serveStaticFile(req, res, LIVE2D_DIR, relL2d, {
+        cacheControl: 'private, max-age=604800',
+        compressible: !isPng
       });
       return;
     }

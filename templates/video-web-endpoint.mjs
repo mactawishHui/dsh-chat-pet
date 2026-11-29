@@ -19,7 +19,31 @@ import { RealtimeCallEngine } from './call-engine.mjs';
 import { ScreenVisionEngine } from './screen-vision-engine.mjs';
 
 const AVATARS_DIR = process.env.PET_AVATARS_DIR || '/opt/qq-bridge/assets/avatars';
+const LIVE2D_DIR = process.env.PET_LIVE2D_DIR || '/opt/qq-bridge/assets/live2d';
 const MAX_VRM_BYTES = 60 * 1024 * 1024; // 60 MB 上限
+
+function listLive2dModels() {
+  try {
+    fs.mkdirSync(LIVE2D_DIR, { recursive: true });
+    const out = [];
+    for (const dir of fs.readdirSync(LIVE2D_DIR)) {
+      if (dir.startsWith('.')) continue;
+      const full = path.join(LIVE2D_DIR, dir);
+      if (!fs.statSync(full).isDirectory()) continue;
+      const files = fs.readdirSync(full);
+      const modelJson = files.find((f) => f.endsWith('.model3.json'));
+      if (modelJson) {
+        out.push({
+          name: dir,
+          url: `/live2d/${encodeURIComponent(dir)}/${encodeURIComponent(modelJson)}`,
+        });
+      }
+    }
+    return out.sort((a, b) => (/mao/i.test(a.name) ? 0 : 1) - (/mao/i.test(b.name) ? 0 : 1));
+  } catch {
+    return [];
+  }
+}
 
 function safeAvatarFilename(raw) {
   const base = path.basename(String(raw || 'avatar.vrm')).replace(/[^A-Za-z0-9._\-\u4e00-\u9fa5]/g, '_');
@@ -145,9 +169,11 @@ export function attachVideoWebEndpoint(httpServer, {
         const callerId = String(msg.callerId || cfg.raw?.ownerQQ || cfg.whitelist?.[0] || 'owner');
         const callerName = String(msg.callerName || '主人').trim() || '主人';
         const vision = new ScreenVisionEngine({
-          mode: 'on_demand',
-          maxFrames: 3,
-          frameTtlMs: 40000,
+          mode: msg.proactive === false ? 'on_demand' : 'watch_along',
+          maxHistory: 3,
+          maxFrameAgeMs: 40000,
+          watchCooldownMs: 16000,
+          watchChangeThresh: 0.08,
           log,
           onRequestFreshFrame: () => sendJsonWs(ws, { type: 'snap_now' }),
         });
@@ -201,6 +227,9 @@ export function attachVideoWebEndpoint(httpServer, {
           },
         });
 
+        vision.onWatchCandidate = (cand) => {
+          engine.handleWatchAlongCandidate(cand).catch(() => {});
+        };
         activeSession = { ws, engine, vision, callerId, callerName, startedAt: Date.now() };
         sendJsonWs(ws, { type: 'started', callerId, callerName });
         log(`[video-call] 📹 已接通网页 3D 视频通话 caller=${callerName}(${callerId})`);
@@ -233,6 +262,13 @@ export function attachVideoWebEndpoint(httpServer, {
       if (type === 'camera_state') {
         if (activeSession?.ws === ws && !msg.enabled) {
           activeSession.vision?.clear('camera_off');
+        }
+        return;
+      }
+
+      if (type === 'set_proactive') {
+        if (activeSession?.ws === ws && activeSession.vision) {
+          activeSession.vision.setMode(msg.enabled ? 'watch_along' : 'on_demand', 'video_ui_toggle');
         }
         return;
       }
@@ -290,7 +326,7 @@ export function attachVideoWebEndpoint(httpServer, {
 
     if (req.method === 'GET' && p === '/api/video/avatars') {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: true, avatars: listAvatars() }));
+      res.end(JSON.stringify({ ok: true, avatars: listAvatars(), live2d: listLive2dModels() }));
       return true;
     }
 

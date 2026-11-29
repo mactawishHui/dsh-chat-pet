@@ -1035,7 +1035,8 @@ export class RealtimeCallEngine {
   3) 如果对方点的是**不在曲库里的新歌、整首或续唱**：**必须先如实告知需要等一两分钟**（例如“这首我现找下伴奏准备一下，大概得等两三分钟呢，咱们先聊点别的，弄好了我直接唱给你听；要是等不及挂了电话我录完发你 QQ 语音”），绝不要说“这就来了你听听看”让对方干等！
   4) **严禁幻觉说“唱完啦”**：只要系统提示歌曲“仍在后台准备中”，说明一秒都还没开唱，绝对不要说“唱完啦/咋样/刚刚唱的”，也不要重复输出 [SING:...]！只有真正唱进听筒并收到“已完整唱完”提示后才能聊唱后感。
 - 【一起打游戏联动（Minecraft / 小丑牌等）】：如果系统提示你正连着游戏，且对方让你在游戏里做具体动作（如“跟我走/砍点木头/挖矿/把铁矿给我/过来救我/保护我/回家/开一下MC服/出这手牌”），正常自然答应一句，并在回复最末尾悄悄附 [GAME:简洁具体动作指令]（例如 [GAME:砍6根木头] 或 [GAME:保护主人]），系统会立刻操控你的游戏角色执行！${this.isVideoCall ? `
-- 【面对面视频通话自主表演导演（3D 形象实时活人感同步）】：你们正在打视频通话，对方能看见你全身的 3D 动作与微表情！**千万不要等对方点单才做表情**，你**每一句**回复都要根据自己这句话本身的真实语气（调侃、无语、开心、委屈、傲娇、惊讶、困倦、认真想事等），在回复最末尾悄悄附带最贴切的 [EMO:情绪] 和 [ACT:动作]（系统会自动剥离绝不念出）：
+- 【手机视频镜头常态】：对方正拿着手机跟你打视频，前置镜头里整张脸占满画面、或者稍微仰拍都是手机打视频的**绝对常态**！**严禁**反复吐槽对方「大脸怼镜头 / 下巴怼镜头 / 角度刁钻 / 离太近」或让对方往后退；也不要把对方镜头叫成「屏幕共享」。把注意力自然放在对方的神情状态、在干嘛、手里的东西、宠物或周围的新变化上。
+- 【面对面视频通话自主表演导演（Live2D / 3D 形象实时活人感同步）】：你们正在打视频通话，对方能看见你全身的表情与动作！**千万不要等对方点单才做表情**，你**每一句**回复都要根据自己这句话本身的真实语气（调侃、无语、开心、委屈、傲娇、惊讶、困倦、认真想事等），在回复最末尾悄悄附带最贴切的 [EMO:情绪] 和 [ACT:动作]（系统会自动剥离绝不念出）：
   · 可选情绪：happy(开心) / laugh(大笑) / wink(俏皮眨眼) / smirk(坏笑调侃) / sus(无语半眯眼吐槽) / sad(委屈哭) / pout(鼓嘴傲娇) / annoyed(生气凶) / surprised(惊讶愣住) / shy(害羞) / thinking(琢磨) / sleepy(困倦晚安) / gentle(温柔) / excited(激动)
   · 可选动作：wave(右手挥) / wave_left(左手挥) / wave_both(双手挥) / nod(点头) / shake(摇头) / tilt(歪头) / shrug(无奈摊手耸肩) / hands_hips(叉腰) / think_chin(托腮思考) / giggle(捂嘴笑) / peace(眨眼比耶) / cry(委屈低头搓眼) / flinch(吓一跳后仰) / lean_in(凑近镜头) / step_back(退后离远) / cheer(开心欢呼)` : ''}`
     ];
@@ -1120,6 +1121,14 @@ export class RealtimeCallEngine {
             this._speakTextDirect(`还在哈，刚那首${songLabel}还在后台弄伴奏和调声卡呢，稍微再等一小会儿，咱也可以先聊点别的。`);
           }
           return;
+        }
+        if (this.isVideoCall && this.screenEngine?.mode === 'watch_along' && !this._inSpeech && !this._aiThinking && this._playQueueBytes === 0) {
+          const sinceCheckin = now - (this._lastVideoCheckinAt || 0);
+          if (idleSec >= 22 && idleSec < this.silenceAskSec - 15 && sinceCheckin >= 35000) {
+            this._lastVideoCheckinAt = now;
+            this._triggerVideoQuietCheckin().catch(() => {});
+            return;
+          }
         }
         if (!this._askedStillThere && idleSec >= this.silenceAskSec) {
           this._askedStillThere = true;
@@ -1492,21 +1501,45 @@ export class RealtimeCallEngine {
     await this._runAiTurn(promptText, { vadEndAt, asrMs, userUtterance: text, imageParts: screenImageParts });
   }
 
+  async _triggerVideoQuietCheckin() {
+    if (!this.active || this._ending || !this.screenEngine || this.screenEngine.mode !== 'watch_along') return;
+    if (this._inSpeech || this._aiThinking || this._playQueueBytes > 0) return;
+    this.screenEngine.requestFreshFrame('video_quiet_checkin');
+    await new Promise((r) => setTimeout(r, 450));
+    if (!this.active || this._ending || this._inSpeech || this._aiThinking || this._playQueueBytes > 0) return;
+    const latest = this.screenEngine.getLatestFrame();
+    if (!latest || Date.now() - latest.ts > 20000) return;
+    const imageParts = this.screenEngine.buildWatchAlongParts([latest]);
+    if (!imageParts.length) return;
+    const idleSec = Math.round((Date.now() - this._lastActivityAt) / 1000);
+    this.log(`[call-video] 👀 静默 ${idleSec}s，看一眼对方镜头考虑主动搭话…`);
+    const prompt = `[视频通话主动搭话 · ${latest.label || '对方镜头'}：你们已经安静了约 ${idleSec} 秒，这是对方手机镜头此刻的最新画面。]
+请自然看一眼画面里对方在干嘛、神情状态、手里的东西、宠物或环境：如果看到有意思的细节或适合随口开个新话题，就像真朋友打视频一样轻松主动搭一句短话（≤26字，带 [EMO:...] [ACT:...]，绝不吐槽脸大或怼镜头）；如果对方像在忙/发呆没啥可打扰的，严格只输出 [SILENT]。`;
+    const spoken = await this._runAiTurn(prompt, { vadEndAt: Date.now(), asrMs: 0, userUtterance: '', imageParts, silentIfToken: true, isWatchAlong: true });
+    if (spoken) this._lastActivityAt = Date.now();
+  }
+
   async handleWatchAlongCandidate({ frames, changeScore = 0, label = '' } = {}) {
     if (!this.active || this._ending || !this.screenEngine) return false;
     if (this.screenEngine.mode !== 'watch_along') return false;
     if (this._inSpeech || this._aiThinking || this._playQueueBytes > 0) return false;
     const idleMs = Date.now() - this._lastActivityAt;
-    if (idleMs < 14000) return false;
+    const minIdleMs = this.isVideoCall ? 8500 : 14000;
+    if (idleMs < minIdleMs) return false;
     const imageParts = this.screenEngine.buildWatchAlongParts(frames);
     if (!imageParts.length) return false;
     const audioCtx = this.screenEngine.getRecentAudioContext();
-    this.log(`[call-screen] 主动陪看检查 (Δ=${changeScore.toFixed(2)}, 静默=${Math.round(idleMs / 1000)}s, ${imageParts.length}帧${audioCtx.text ? `, 台词${audioCtx.text.length}字` : ''})…`);
-    const promptLines = [
-      `[主动陪看模式${label ? ` · ${label}` : ''}：你们正在一起看屏幕，画面刚发生了明显变化，且过去 ${Math.round(idleMs / 1000)} 秒没人说话。]`
-    ];
-    if (audioCtx.note) promptLines.push(audioCtx.note);
-    promptLines.push('请先看清画面细节、字幕与刚才的屏幕台词：真有值得吐槽/夸一句/接茬的点就自然冒一句短话（≤22字）；如果画面平淡没啥好说的，严格只输出 [SILENT] 绝不硬凑话！');
+    this.log(`[call-screen] ${this.isVideoCall ? '视频主动看景检查' : '主动陪看检查'} (Δ=${changeScore.toFixed(2)}, 静默=${Math.round(idleMs / 1000)}s, ${imageParts.length}帧${audioCtx.text ? `, 台词${audioCtx.text.length}字` : ''})…`);
+    const promptLines = this.isVideoCall
+      ? [
+          `[视频通话主动搭话${label ? ` · ${label}` : ''}：对方手机镜头画面刚有明显新变化，且过去 ${Math.round(idleMs / 1000)} 秒对方没说话。]`,
+          '看清画面里新出现的东西、宠物、切换的场景或对方的动作表情：有真正想聊的新看点就自然主动开口聊一句（≤26字，附 [EMO:...] [ACT:...]，绝不吐槽脸大/怼镜头）；只是普通晃动没啥可说的，严格只输出 [SILENT]！'
+        ]
+      : [
+          `[主动陪看模式${label ? ` · ${label}` : ''}：你们正在一起看屏幕，画面刚发生了明显变化，且过去 ${Math.round(idleMs / 1000)} 秒没人说话。]`,
+          ...(audioCtx.note ? [audioCtx.note] : []),
+          '请先看清画面细节、字幕与刚才的屏幕台词：真有值得吐槽/夸一句/接茬的点就自然冒一句短话（≤22字）；如果画面平淡没啥好说的，严格只输出 [SILENT]绝不硬凑话！'
+        ];
     const spoken = await this._runAiTurn(promptLines.join('\n'), { vadEndAt: Date.now(), asrMs: 0, userUtterance: '', imageParts, silentIfToken: true, isWatchAlong: true });
     return Boolean(spoken);
   }

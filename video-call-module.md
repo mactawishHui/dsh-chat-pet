@@ -1,25 +1,26 @@
-# 实时 3D 视频通话模块（零推理费用 · 双端架构）
+# 实时视频通话模块（Live2D / 3D VRM 双引擎 · 零推理费用 · 双端架构）
 
-> **文档定位**：在不依赖任何云端 AI 视频生成 API（¥0/分钟视频渲染成本）的前提下，为聊天宠物提供**「手机优先全屏 60fps 3D VRM 双向视频通话（完整版）」+「QQ 原生单向视频通话兼容模式（你开镜、她不开镜）」**双端架构。  
+> **文档定位**：在不依赖任何云端 AI 视频生成 API（¥0/分钟视频渲染成本）的前提下，为聊天宠物提供**「手机优先全屏 60fps Live2D / 3D VRM 双引擎视频通话（完整版）」+「QQ 原生单向视频通话兼容模式（你开镜、她不开镜）」**双端架构。  
 > **核心模板文件**：
-> - [`templates/video-web-endpoint.mjs`](./templates/video-web-endpoint.mjs)：Endpoint B 全双工 `/ws/video` 服务端与 `.vrm` 模型热上传接口（挂载在 `qq-call` `:3300`，零新增常驻进程）
-> - [`templates/video-call-ui.mjs`](./templates/video-call-ui.mjs)：手机优先全屏 FaceTime/微信视频风 3D VRM 页面（自托管 `three` + `@pixiv/three-vrm`，PWA 无地址栏体验）
-> - [`templates/call-engine.mjs`](./templates/call-engine.mjs)：新增视频通话隐形情绪/动作标签协议 `[EMO:...]` / `[ACT:...]` 与实时状态回调
-> - [`templates/qq-screen-adapter.mjs`](./templates/qq-screen-adapter.mjs) & [`templates/qq-call-adapter.mjs`](./templates/qq-call-adapter.mjs)：Endpoint A QQ 原生单向视频通话来电识别与低开销对方镜头抓帧
-> - [`templates/pet-portal.mjs`](./templates/pet-portal.mjs)：HTTPS 安全网关（`/video`、`/manifest-video.json`、`/vendor/` 与受鉴权 `/avatars/` 预压缩 gzip 分发、`/ws/video` 同源加密代理）
+> - [`templates/video-web-endpoint.mjs`](./templates/video-web-endpoint.mjs)：Endpoint B 全双工 `/ws/video` 服务端、自主表演调度（`clause_cue`）、主动看画面搭话（`watch_along` / `set_proactive`）与 `.vrm` 模型热上传接口（挂载在 `qq-call` `:3300`，零新增常驻进程）
+> - [`templates/video-call-ui.mjs`](./templates/video-call-ui.mjs)：手机优先全屏 FaceTime/微信视频风双引擎页面（默认 **Live2D Cubism 4** 零穿模二次元形象，顶部/抽屉一键无缝切换 **3D VRM**，100% 自托管资源，PWA 无地址栏体验）
+> - [`templates/call-engine.mjs`](./templates/call-engine.mjs)：视频通话隐形情绪/动作协议（14 档表情 + 16 种动作）、分句语气自动同步驱动、镜头画面主动搭话与 22 秒冷场自然破冰、手机手持近景防吐槽规则
+> - [`templates/qq-screen-adapter.mjs`](./templates/qq-screen-adapter.mjs) & [`templates/qq-call-adapter.mjs`](./templates/qq-call-adapter.mjs)：Endpoint A QQ 原生单向视频通话来电识别（兼容 `360×640` / `720×640` / `800×600` 窗口与 RGB 按钮质心定位）及低开销对方镜头抓帧
+> - [`templates/pet-portal.mjs`](./templates/pet-portal.mjs)：HTTPS 安全网关（`/video`、`/manifest-video.json`、自托管 `/vendor/live2d/` 与 `/vendor/three*`、受鉴权 `/live2d/*` 与预压缩 `/avatars/*.vrm.gz` 分发、`/ws/video` 同源加密代理）
 
 ---
 
-## 1. 为什么采用双端架构 + 客户端 3D VRM（而非云端 AI 视频流）
+## 1. 为什么采用双端架构 + 客户端 Live2D / 3D VRM 双引擎
 
-在 4 核 CPU / 无 GPU 的轻量云服务器上实现低延迟视频通话，需要同时解决**延迟、成本与画质**三个约束：
+在 4 核 CPU / 无 GPU 的轻量云服务器上实现低延迟视频通话，需要同时解决**延迟、成本、画质与恐怖谷效应**四个约束：
 
-| 方案维度 | 服务端 AI 视频生成 | 服务端虚拟摄像头软渲染进 QQ | **本方案：双端架构（Endpoint B 3D VRM + Endpoint A QQ 单向兼容）** |
+| 方案维度 | 服务端 AI 视频生成 | 服务端虚拟摄像头软渲染进 QQ | **本方案：双端架构（Live2D 默认 + 3D VRM 可切 + QQ 单向兼容）** |
 | --- | --- | --- | --- |
-| **端到端口型延迟** | 800–2500ms（易与声音脱节） | 400–900ms（CPU 满载易拖卡语音） | **<25ms**（客户端 WebAudio 频谱直驱 5 档元音口型，打断 0ms 瞬闭嘴） |
+| **端到端口型延迟** | 800–2500ms（易与声音脱节） | 400–900ms（CPU 满载易拖卡语音） | **<25ms**（客户端 WebAudio 时域 RMS + 频域共振峰直驱 5 档元音口型，打断 0ms 瞬闭嘴） |
 | **视频推理成本** | ¥0.3–1.2 / 分钟 | 服务器需升级 GPU（¥500+/月） | **¥0 / 分钟**（100% 跑在手机/电脑 GPU，服务器仅收发语音与关键帧） |
-| **原生 QQ 兼容性** | 需额外内核驱动 | 需编译 `v4l2loopback` + 特权容器 | **原生兼容**：Endpoint A 支持 QQ 直接打视频（你开镜她看你，她关镜免软渲）；看她动态 3D 进 `/video` |
-| **动作与换装自由度** | 头部微动，难做挥手/物理摆动 | 受限于服务端算力 | **60fps 骨骼动作 + 弹簧物理（发丝/丝带/鲸鱼尾）+ 一键上传任意 `.vrm` 换装** |
+| **视觉观感与穿模** | 偶发人脸扭曲/恐怖谷 | 3D 软渲帧率低且易头发穿模 | **默认 Live2D 2D 纸片人零恐怖谷、零穿模**（夸张星星眼/鼓腮/害羞都极可爱），同时支持 **一键切 3D VRM** 体验立体骨骼与自定义 `.vrm` 换装 |
+| **首屏加载体积** | 持续视频流带宽 | 持续视频流带宽 | **Live2D 约 3.4 MB 秒开**（2048px 优化贴图 + gzip），3D VRM 懒加载（仅切 3D 时才拉取 ~4.4 MB `.vrm.gz`） |
+| **原生 QQ 兼容性** | 需额外内核驱动 | 需编译 `v4l2loopback` + 特权容器 | **原生兼容**：Endpoint A 支持 QQ 直接打视频（你开镜她看你，她关镜免软渲）；看她动态形象进 `/video` |
 
 ---
 
@@ -28,16 +29,16 @@
 ```mermaid
 flowchart LR
   subgraph EndpointB["Endpoint B（主体验 · 手机/电脑浏览器 /video）"]
-    Phone["手机 / PC 浏览器 (PWA 全屏)<br/>• WebGL 60fps Three.js + @pixiv/three-vrm<br/>• WebAudio FFT 5 档共振峰口型 (<25ms)<br/>• 硬件 AEC 16kHz 麦 + 前后置镜头翻转"]
+    Phone["手机 / PC 浏览器 (PWA 全屏)<br/>• 默认 Live2D Cubism 4 (PixiJS 60fps · 零穿模 · 点击互动)<br/>• 一键切换 3D VRM (Three.js + three-vrm 60fps)<br/>• WebAudio 时域+频域 5 档口型 (<25ms) + 硬件 AEC 16kHz 麦"]
   end
 
   subgraph EndpointA["Endpoint A（QQ 原生单向视频兼容）"]
     QQ["好友 QQ 视频来电<br/>（你开镜 · 宠物关镜）"] --> X11["snowluma X11<br/>nice -n 15 轻量抓帧<br/>（AI 说话时自动暂停）"]
   end
 
-  Phone -->|"TLS 1.3 HTTPS + Cookie<br/>WSS /ws/video (PCM16 + JPEG + JSON)"| Portal["pet-portal (:8443)<br/>• /video + /manifest-video.json<br/>• 自托管 /vendor/ + 预压缩 /avatars/*.vrm.gz"]
+  Phone -->|"TLS 1.3 HTTPS + Cookie<br/>WSS /ws/video (PCM16 + JPEG + JSON)"| Portal["pet-portal (:8443)<br/>• /video + /manifest-video.json<br/>• 自托管 /vendor/live2d + /vendor/three<br/>• 受鉴权 /live2d/* + /avatars/*.vrm.gz"]
   Portal -->|"127.0.0.1:3300"| VideoEp["video-web-endpoint.mjs<br/>（挂在 qq-call，零新增进程）"]
-  X11 --> CallEng["RealtimeCallEngine + ScreenVisionEngine<br/>• 24kHz 原声 SSE 合成 & 0ms 打断<br/>• deepseek-flash 原生多模态看镜头 (~1.3s)<br/>• [EMO:...] / [ACT:...] 隐形驱动标签<br/>• 共享查梗 / 天气 / 联网 / 点歌 / 游戏旁路与记忆"]
+  X11 --> CallEng["RealtimeCallEngine + ScreenVisionEngine<br/>• 24kHz 原声 SSE 合成 & 0ms 打断<br/>• 分句自主表情/动作调度 (clause_cue)<br/>• 主动看镜头搭话 (watch_along + 22s 冷场破冰)<br/>• 共享查梗 / 天气 / 联网 / 点歌 / 游戏旁路与记忆"]
   VideoEp --> CallEng
 ```
 
@@ -45,52 +46,65 @@ flowchart LR
 
 ## 3. 核心技术设计
 
-### 3.1 100% 自托管资源与手机端极致加载优化
-- **零外部 CDN 依赖**：`three` 与 `@pixiv/three-vrm` 直接安装在 `/opt/qq-bridge/assets/vendor-pkg`，通过 `pet-portal` 的 `/vendor/three/` 与 `/vendor/three-vrm/` + `<script type="importmap">` 供应，国内 4G/5G 永不因海外 CDN 超时白屏。
-- **贴图瘦身 + 预压缩 `.vrm.gz` 零 CPU 分发**：将 4K 贴图按头部/皮肤 `1536px`、服饰/头发 `1024px` 重采样为移动优化版 `.vrm`（保留全部 53 根骨骼、SpringBone 物理与全部表情形态键），并提前生成同目录 `.vrm.gz`；首次打开仅需下载约 `4.4 MB`，配合弱 ETag 与 `Cache-Control: private, max-age=604800`，二次打开秒进（304 零流量）。
-- **鉴权保护**：`/avatars/*`、`/api/video/*` 与 `/ws/video` 均强制校验 `pet-portal` 登录态 Cookie 与同源 Origin，自定义模型与视频流绝不裸奔。
+### 3.1 Live2D Cubism 4 默认引擎 + 3D VRM 一键双切
+- **Live2D 60fps 实时参数直驱**：在 `pixi-live2d-display` 的 `internalModel.on('beforeModelUpdate')` 钩子中逐帧写入核心参数，零异步淡入延迟：
+  - **5 档元音口型**：`ParamA / ParamI / ParamU / ParamE / ParamO`，说话时情绪嘴型自动平滑让位给真实口型。
+  - **14 档夸张二次元表情**：驱动 `ParamEyeLOpen/ROpen`、`ParamEyeLSmile/RSmile`、`ParamEyeLForm/RForm`、`ParamEyeBallX/Y/Form`（震惊缩瞳）、`ParamEyeEffect`（星星眼高光）、`ParamCheek`（害羞/鼓腮腮红）、`ParamBrow*`、`ParamMouthUp/Down/Angry/AngryLine`、`ParamAngleX/Y/Z`、`ParamBodyAngleX/Y/Z`、`ParamLeftShoulderUp/RightShoulderUp`。
+  - **6 套专业原画动作 + 戳屏互动**：动作标签自动触发模型内置 `.motion3.json` 动画（挥棒/跃动/害羞轻晃/爱心魔法/治愈星光/惊喜小兔），轻点屏幕头部触发害羞脸红，轻点身体触发星星眼眨眼。
+- **3D VRM 懒加载与防穿模优化**：仅当用户点击顶部 `🎨 Live2D · 切3D` 或抽屉中切至 3D 时才加载 `.vrm`；使用明亮柔和棚拍布光（`NoToneMapping` + 柔化 MToon `shadingShiftFactor`）消除鼻尖暗影，并采用 `detail_*` 眼嘴解耦微表情 + 16 种全身/30 根手指骨骼手势 + 4 套轮换自然站姿。
+- **100% 自托管 + 鉴权**：`/vendor/live2d/`（`live2dcubismcore.min.js`、`pixi.min.js`、`cubism4.min.js`）与 `/vendor/three*` 全部自托管；`/live2d/*`、`/avatars/*`、`/api/video/*` 与 `/ws/video` 全部受 `pet-portal` 登录态 Cookie 与同源 Origin 保护。
 
-### 3.2 活人感 3D 驱动与 <25ms 口型同步
-- **自动构图与自然姿态**：加载 `.vrm` 后自动读取 `head` 归一化骨骼世界坐标构图（竖屏半身挥手 / 横屏亲切近景），并覆盖默认 T-pose 为自然垂臂站姿、呼吸起伏、视线跟随与随机眨眼。
-- **5 档共振峰口型 + 眼嘴解耦**：
-  - 浏览器端 `AudioContext` + `AnalyserNode(fftSize=256)` 实时按当前采样率自适应计算低频（190–680Hz）、中频（720–2100Hz）、高频（2150–4800Hz）能量比，驱动 VRM `aa / ih / ou / ee / oh` 5 档口型。
-  - 说话期间微笑优先走 `detail_happy_eye` 等眼部微表情，避免「微笑嘴」锁死口型；用户开口打断时收到 `clear_audio` 立即清空所有在播 `AudioBufferSourceNode`，0ms 闭嘴切入歪头倾听姿态。
-- **隐形标签驱动表情与动作**：
-  - 大脑在视频通话模式下可于句首附带 `[EMO:happy|laugh|shy|surprised|thinking|annoyed|sad|gentle]` 或 `[ACT:wave|nod|shake|lean_in|tilt]`；`call-engine.mjs` 会在送往 TTS 前彻底剥离标签（绝不念出），同时经 WS 下发给客户端触发平滑混合与程序化骨骼动作（如挥手、点头、摇头、前倾、歪头）。
+### 3.2 自主分句表演导演（告别「指令驱动木头人」）
+- **无需用户点名动作，按说话语气自动演**：`video-web-endpoint.mjs` 的 `inferClauseTone()` 在流式下发每一个 TTS 短句时，按累计播放时长计算 `delayMs`，自动结合句意标点与语气推送 `{ type: 'clause_cue', delayMs, emotion, action }`（如感叹惊喜→星星眼+双手挥舞、吐槽质疑→半眯眼+摊手耸肩、撒娇委屈→鼓腮叉腰、安慰温柔→轻歪头微笑）。
+- **双通道覆盖**：既支持大模型句首显式输出 `[EMO:...]` / `[ACT:...]`（送 TTS 前彻底剥离，绝不念出），也保证即使模型未写标签，整段对话依然每一句都带自然表情切换、眉眼微动与眼神扫视（Micro-saccades）。
 
-### 3.3 Endpoint A：QQ 原生单向视频通话兼容
-- `qq-call-adapter.mjs` 在来电视觉校验 JSON 中新增 `isVideoCall` 字段；识别为好友单聊视频来电后，仍走双层白名单校验并点击接听。
-- 若容器内无物理摄像头弹出「异常提示 / 我知道了」弹窗，自动点击消框并保持宠物端关镜（零额外编码与内核驱动负担）；同时以 `captureVideoCall: true` 启动 `qq-screen-adapter.mjs`，以 `nice -n 15` 轻量抓取对方摄像头画面送入 `ScreenVisionEngine`（宠物说话期间自动暂停抓帧让出 CPU 给 PulseAudio）。
+### 3.3 主动看画面搭话 & 自然手机镜头视角
+- **画面变化主动开口（`watch_along`）**：视频通话默认以 `watch_along` 模式运行 `ScreenVisionEngine`（16 秒冷却、`minChangeScore = 0.08`），当检测到用户换了场景、拿起物品、切换后置镜头展示新东西或表情动作大变化，且双方已安静 ≥ 8.5 秒时，主动看图并自然搭话（若画面平淡无变化则静默返回 `[SILENT]` 绝不强行尬聊）。
+- **22 秒静默自然破冰**：若通话中超过 22 秒没人开口（带 35 秒冷却），后台自动抓拍当前镜头并结合画面轻声找话题（如聊对方正在做的事、周围光线/物件或关心近况）；页面设置抽屉提供 **「看到新画面主动搭话」** 实时开关（`set_proactive`）。
+- **手机手持构图防误判**：系统提示词内置硬规则，明确手机前置视频通话里整张脸占画面大部分是完全正常的日常视角，禁止把普通手持自拍吐槽成「大脸怼镜头/离太近/角度刁钻」，也禁止把手机摄像头画面错说成「屏幕共享」。
+
+### 3.4 Endpoint A：QQ 原生单向视频通话兼容
+- `qq-call-adapter.mjs` 兼容 LinuxQQ 实际映射的 `360×640` / `720×640` / `800×600` 通话窗口，并通过 RGB 像素质心定位绿/红/蓝按钮（精准接听、挂断与消框）。
+- 识别为好友单聊视频来电后，经双层白名单校验自动接听，并保持宠物端关镜（免软渲染负担），同时以 `nice -n 15` 轻量抓取对方镜头送入 `ScreenVisionEngine`。
 
 ---
 
-## 4. 部署与获取开源 3D 模型
+## 4. 部署与开源模型版权署名
 
 ### 4.1 开源默认形象与版权署名
-本模块默认适配开源 3D VRM 1.0 模型 **DeepSeek-chan**（含鲸鱼尾巴与发丝物理骨骼、18 个标准表情 + 23 个精细微表情）：
-- **来源仓库**：[tegnike/deepseek-chan-vrm](https://github.com/tegnike/deepseek-chan-vrm)
-- **开源协议**：**CC BY-NC-SA 4.0**（署名-非商业性使用-相同方式共享；请仅用于个人非商业交流与展示，二次分发需保留原作者署名与相同协议）
-- 本代码仓库不提交大体积 `.vrm` 二进制文件，请在新环境中按下方命令独立拉取并放入 `/opt/qq-bridge/assets/avatars/`（或在 `/video` 页面右下角 ⚙️ 直接上传任意 `.vrm` 模型热换装）。
+本代码仓库**不提交**大体积 `.moc3` / `.png` / `.vrm` 模型二进制文件，请按各自许可协议独立部署到 `/opt/qq-bridge/assets/`：
 
-### 4.2 在服务端安装前端自托管依赖与默认模型
+1. **默认 2D Live2D 形象：Mao (`mao_pro`)**
+   - **版权与协议**：Live2D Inc. 官方 Cubism 4 Sample Model，受 **Live2D Free Material License Agreement** 约束（适用于个人/非商业及符合协议条款的小规模独立使用，部署前请阅读官方协议并保留版权声明）。
+   - **资源位置**：`/opt/qq-bridge/assets/live2d/mao_pro/`（建议将原始 4096×4096 贴图缩放至 2048×2048 RGBA PNG，体积从 ~7.8 MB 降至 ~2.5 MB，手机秒开且画质清晰）与 `/opt/qq-bridge/assets/vendor-live2d/`（`live2dcubismcore.min.js`、`pixi.min.js` `6.5.10`、`cubism4.min.js` `pixi-live2d-display@0.4.0`）。
+2. **可选 3D VRM 形象：DeepSeek-chan (`DeepSeek-chan.vrm`)**
+   - **来源仓库**：[tegnike/deepseek-chan-vrm](https://github.com/tegnike/deepseek-chan-vrm)
+   - **开源协议**：**CC BY-NC-SA 4.0**（署名-非商业性使用-相同方式共享；仅用于个人非商业交流与展示，二次分发需保留原作者署名与相同协议）。
+   - **资源位置**：`/opt/qq-bridge/assets/avatars/DeepSeek-chan.vrm` 及预压缩 `.vrm.gz`（或在 `/video` 页面切至 3D 后于右下角 ⚙️ 上传任意 `.vrm` 模型热换装）。
+
+### 4.2 服务端部署依赖与重启
 ```bash
-# 1. 安装自托管 Three.js 与 @pixiv/three-vrm（无需构建工具）
-mkdir -p /opt/qq-bridge/assets/vendor-pkg /opt/qq-bridge/assets/avatars
+# 1. 安装自托管 Three.js 与 @pixiv/three-vrm（用于 3D VRM 模式）
+mkdir -p /opt/qq-bridge/assets/vendor-pkg /opt/qq-bridge/assets/avatars \
+         /opt/qq-bridge/assets/vendor-live2d /opt/qq-bridge/assets/live2d
 cd /opt/qq-bridge/assets/vendor-pkg
 npm init -y >/dev/null
 npm install --omit=dev three @pixiv/three-vrm
 
-# 2. 拉取开源 DeepSeek-chan.vrm 并生成预压缩 .gz（建议先做贴图缩放至 1024–1536px 以加快手机首屏加载）
+# 2. 放置自托管 Live2D 运行时（live2dcubismcore.min.js / pixi.min.js / cubism4.min.js）
+#    至 /opt/qq-bridge/assets/vendor-live2d/，并放置 Cubism 4 模型目录至 /opt/qq-bridge/assets/live2d/mao_pro/
+
+# 3. （可选）拉取 DeepSeek-chan.vrm 并生成预压缩 .gz
 curl -fL "https://raw.githubusercontent.com/tegnike/deepseek-chan-vrm/main/DeepSeek-chan.vrm" \
   -o /opt/qq-bridge/assets/avatars/DeepSeek-chan.vrm
 gzip -6 -k -f /opt/qq-bridge/assets/avatars/DeepSeek-chan.vrm
 
-# 3. 同步模板文件到 /opt/qq-bridge/src/ 并重启服务
+# 4. 同步模板文件到 /opt/qq-bridge/src/ 并重启服务
 systemctl restart qq-call pet-portal
 ```
 
 ### 4.3 手机端使用方式（推荐添加到主屏幕）
-1. 手机浏览器访问 `https://<你的服务器IP或域名>:8443/video`（若未登录会自动引导至管理台登录并自动跳回 `/video`）；或登录管理台首页后点击顶部绿色 **「📹 3D视频通话」** 按钮。
-2. **iOS Safari**：点底部分享按钮 →「添加到主屏幕」，即可作为全屏独立 App 图标打开（无地址栏、安全区自动适配）。
-3. **Android Chrome/Edge**：点右上角菜单 →「添加到主屏幕 / 安装应用」。
-4. 底部 5 键控制：🎙️ 静音 · 🔄 翻转前后置镜头 · 📹 接通/挂断 · 📷 开关自己镜头（可纯语音看她） · ⚙️ 切换氛围背景 / 一键上传任意 `.vrm` 换装 / 文字消息输入框。
+1. 手机浏览器访问 `https://<你的服务器IP或域名>:8443/video`（未登录时自动引导至管理台登录并跳回 `/video`）；或从管理台首页点击顶部 **「📹 视频通话」** 按钮进入。
+2. **默认 Live2D 体验**：首屏直接展示零穿模 Live2D 形象，轻点她头部/身体有互动表情，点击左上角 **`🎨 Live2D · 切3D`** 可随时无缝切换 3D VRM。
+3. **iOS Safari / Android Chrome**：添加到主屏幕即可作为全屏独立 PWA App 打开（无地址栏、安全区自动适配）。
+4. **底部 5 键控制**：🎙️ 静音 · 🔄 翻转前后置镜头 · 📹 接通/挂断 · 📷 开关自己镜头 · ⚙️ 切换 2D/3D 引擎、开关主动看画面搭话、氛围背景、3D `.vrm` 热上传与文字输入。

@@ -214,7 +214,7 @@ async function inspectIncomingCallCard(win) {
   const key = readDashscopeKey();
   if (!key) return null;
   const imgPath = '/tmp/call_verify.png';
-  await dockerExec(`ffmpeg -y -loglevel error -f x11grab -video_size 360x640 -i :1+${win.x},${win.y} -vframes 1 ${imgPath}`);
+  await dockerExec(`ffmpeg -y -loglevel error -f x11grab -video_size 360x640 -i :1+${win.x},${win.y} -vf scale=720:-1:flags=lanczos -vframes 1 ${imgPath}`);
   const b64 = (await dockerExec(`base64 -w 0 ${imgPath}`)).trim();
   if (!b64) return null;
 
@@ -250,16 +250,74 @@ async function inspectIncomingCallCard(win) {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
+function normalizeCallName(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/[\s\u200b-\u200d\ufeff·•.,_~\-()（）【】[\]'"`!?！？，。]/g, '')
+    .trim();
+}
+
+function levenshteinDist(a, b) {
+  const m = a.length;
+  const n = b.length;
+  if (!m) return n;
+  if (!n) return m;
+  const dp = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const tmp = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = tmp;
+    }
+  }
+  return dp[n];
+}
+
 function matchCallerWhitelist(callerName, wlMap) {
   const clean = String(callerName || '').trim();
+  const normClean = normalizeCallName(clean);
   if (!clean) return null;
+
+  // 1. 精确 / 包含匹配（优先）
   for (const [uin, info] of wlMap.entries()) {
     for (const candidate of info.names) {
       if (!candidate) continue;
-      if (clean === candidate || clean.includes(candidate) || candidate.includes(clean)) {
-        return { uin, matchedName: candidate };
+      const normCand = normalizeCallName(candidate);
+      if (
+        clean === candidate ||
+        clean.includes(candidate) ||
+        candidate.includes(clean) ||
+        (normClean && normCand && (normClean === normCand || normClean.includes(normCand) || normCand.includes(normClean)))
+      ) {
+        return { uin, matchedName: candidate, fuzzyDist: 0 };
       }
     }
+  }
+
+  // 2. 形近字 OCR 容错匹配（如好友昵称因小字截屏被误识别 1 个形近字；接听后仍有 Layer-2 真实数字 UIN 硬复核兜底）
+  if (normClean.length >= 3) {
+    let best = null;
+    for (const [uin, info] of wlMap.entries()) {
+      for (const candidate of info.names) {
+        if (!candidate || /^\d{5,15}$/.test(candidate)) continue;
+        const normCand = normalizeCallName(candidate);
+        const maxLen = Math.max(normClean.length, normCand.length);
+        if (normCand.length < 3) continue;
+        const maxAllowed = maxLen >= 6 ? 2 : 1;
+        if (Math.abs(normClean.length - normCand.length) > maxAllowed) continue;
+        const dist = levenshteinDist(normClean, normCand);
+        if (dist <= maxAllowed) {
+          const score = 1 - dist / maxLen;
+          if (!best || score > best.score) {
+            best = { uin, matchedName: candidate, fuzzyDist: dist, score };
+          }
+        }
+      }
+    }
+    if (best) return { uin: best.uin, matchedName: best.matchedName, fuzzyDist: best.fuzzyDist };
   }
   return null;
 }

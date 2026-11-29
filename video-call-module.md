@@ -46,13 +46,16 @@ flowchart LR
 
 ## 3. 核心技术设计
 
-### 3.1 Live2D Cubism 4 默认引擎 + 3D VRM 一键双切
-- **Live2D 60fps 实时参数直驱**：在 `pixi-live2d-display` 的 `internalModel.on('beforeModelUpdate')` 钩子中逐帧写入核心参数，零异步淡入延迟：
-  - **5 档元音口型**：`ParamA / ParamI / ParamU / ParamE / ParamO`，说话时情绪嘴型自动平滑让位给真实口型。
-  - **14 档夸张二次元表情**：驱动 `ParamEyeLOpen/ROpen`、`ParamEyeLSmile/RSmile`、`ParamEyeLForm/RForm`、`ParamEyeBallX/Y/Form`（震惊缩瞳）、`ParamEyeEffect`（星星眼高光）、`ParamCheek`（害羞/鼓腮腮红）、`ParamBrow*`、`ParamMouthUp/Down/Angry/AngryLine`、`ParamAngleX/Y/Z`、`ParamBodyAngleX/Y/Z`、`ParamLeftShoulderUp/RightShoulderUp`。
-  - **6 套专业原画动作 + 戳屏互动**：动作标签自动触发模型内置 `.motion3.json` 动画（挥棒/跃动/害羞轻晃/爱心魔法/治愈星光/惊喜小兔），轻点屏幕头部触发害羞脸红，轻点身体触发星星眼眨眼。
+### 3.1 Live2D Cubism 4/5 默认引擎（DeepSeek-chan · 大肥鱼）+ 3D VRM 一键双切
+- **自动多模型适配（`DeepSeek-chan · 大肥鱼` 主推 + `Mao` 备选）**：
+  - 在 `pixi-live2d-display` 的 `internalModel.on('beforeModelUpdate')` 钩子中逐帧直驱核心参数，零异步淡入延迟。
+  - **DeepSeek-chan 专属高精表情与动作映射（509 参数）**：直接驱动原生原画情绪图层——爱心眼（`key4`）、`＞＜` 笑眼（`key5`）、屑屑眼（`key6`）、圈圈眼（`key3`）、流泪（`key2`）、脸红（`key7`）、黑脸（`key1`）、流冷汗（`key13`）、兔牙（`key9`）、前倾（`LeanInput`）、撅嘴（`Mouthpucker`），以及 **思考回复时头顶自动亮起的 DeepSeek 专属「加载中」光圈（`key8`）**！
+  - **5 档元音 + VBridger 口型**：同时驱动 `ParamMouthOpenY / ParamMouthForm / MouthSmile_L/R / Mouthpucker` 与 `ParamA/I/U/E/O`，说话时情绪嘴型平滑让位给真实口型。
+  - **Cubism 5.0 遮罩兼容性自动修复**：加载时自动识别使用黑底 `MultiplyColor + ScreenColor` 叠加的鼻影等微遮罩（兼容 `pixi-live2d-display@0.4.0`），彻底杜绝鼻尖黑块且不破坏任何原有面部遮罩。
+  - **成对动作回位 + 3 区分区戳屏互动**：挥手（举手/放下）、比耶/思考（竖手指/收回）、偷笑（狗尾草/收回）自动成对播完回位；戳头部触发害羞脸红/`＞＜`，戳身体触发爱心眼举手，戳裙摆鲸尾触发屑屑眼鼓腮。
+- **贴图极致瘦身**：原始 5 张 4096×4096 PNG 贴图（45.7 MB）在部署前缩放为 2048×2048 高质 WebP（`q=88`，alpha `q=95`），体积直降 **22.6× 至 ~2.0 MB**；配合预压缩 `.moc3.gz` 与 7 天本地私有缓存，手机端画质清晰且二次打开 0 KB 秒进。
 - **3D VRM 懒加载与防穿模优化**：仅当用户点击顶部 `🎨 Live2D · 切3D` 或抽屉中切至 3D 时才加载 `.vrm`；使用明亮柔和棚拍布光（`NoToneMapping` + 柔化 MToon `shadingShiftFactor`）消除鼻尖暗影，并采用 `detail_*` 眼嘴解耦微表情 + 16 种全身/30 根手指骨骼手势 + 4 套轮换自然站姿。
-- **100% 自托管 + 鉴权**：`/vendor/live2d/`（`live2dcubismcore.min.js`、`pixi.min.js`、`cubism4.min.js`）与 `/vendor/three*` 全部自托管；`/live2d/*`、`/avatars/*`、`/api/video/*` 与 `/ws/video` 全部受 `pet-portal` 登录态 Cookie 与同源 Origin 保护。
+- **100% 自托管 + 鉴权**：`/vendor/live2d/`（`live2dcubismcore.min.js` 5.1.0、`pixi.min.js`、`cubism4.min.js`）与 `/vendor/three*` 全部自托管；`/live2d/*`、`/avatars/*`、`/api/video/*` 与 `/ws/video` 全部受 `pet-portal` 登录态 Cookie 与同源 Origin 保护。
 
 ### 3.2 自主分句表演导演（告别「指令驱动木头人」）
 - **无需用户点名动作，按说话语气自动演**：`video-web-endpoint.mjs` 的 `inferClauseTone()` 在流式下发每一个 TTS 短句时，按累计播放时长计算 `delayMs`，自动结合句意标点与语气推送 `{ type: 'clause_cue', delayMs, emotion, action }`（如感叹惊喜→星星眼+双手挥舞、吐槽质疑→半眯眼+摊手耸肩、撒娇委屈→鼓腮叉腰、安慰温柔→轻歪头微笑）。
@@ -71,13 +74,19 @@ flowchart LR
 
 ## 4. 部署与开源模型版权署名
 
-### 4.1 开源默认形象与版权署名
-本代码仓库**不提交**大体积 `.moc3` / `.png` / `.vrm` 模型二进制文件，请按各自许可协议独立部署到 `/opt/qq-bridge/assets/`：
+### 4.1 开源/免费配布形象与版权署名
+本代码仓库**严格不提交、不二次分发**任何 `.moc3` / `.png` / `.webp` / `.vrm` 模型二进制文件，请按原作者规范自行从原始发布渠道获取后部署到你私人鉴权保护的 `/opt/qq-bridge/assets/`：
 
-1. **默认 2D Live2D 形象：Mao (`mao_pro`)**
+1. **默认 2D Live2D 形象：DeepSeek-chan（大肥鱼）**
+   - **模型名称**：DeepSeek-chan（大肥鱼）
+   - **原画及拆分**：神宫凉子（Bilibili：神宫凉子）
+   - **Live2D 建模**：霓虹猫_NeonNeko
+   - **模型来源与许可**：神宫凉子免费配布模型（参考公开仓库 `YJackie-Li/DeepSeek-chan` 及作者 B 站发布页）。允许个人直播、视频创作、日常自用与参数调整；**严禁二次销售、严禁擅自重新打包分发完整模型文件、严禁隐去原作者署名**，商业合作请联系原作者。
+   - **资源位置**：`/opt/qq-bridge/assets/live2d/deepseek_chan/`（建议将 5 张 4096px 贴图优化为 2048px WebP 并生成 `deepseek_chan.moc3.gz` 以兼顾清晰度与手机首屏速度）。
+2. **备选 2D Live2D 形象：Mao (`mao_pro`)**
    - **版权与协议**：Live2D Inc. 官方 Cubism 4 Sample Model，受 **Live2D Free Material License Agreement** 约束（适用于个人/非商业及符合协议条款的小规模独立使用，部署前请阅读官方协议并保留版权声明）。
-   - **资源位置**：`/opt/qq-bridge/assets/live2d/mao_pro/`（建议将原始 4096×4096 贴图缩放至 2048×2048 RGBA PNG，体积从 ~7.8 MB 降至 ~2.5 MB，手机秒开且画质清晰）与 `/opt/qq-bridge/assets/vendor-live2d/`（`live2dcubismcore.min.js`、`pixi.min.js` `6.5.10`、`cubism4.min.js` `pixi-live2d-display@0.4.0`）。
-2. **可选 3D VRM 形象：DeepSeek-chan (`DeepSeek-chan.vrm`)**
+   - **资源位置**：`/opt/qq-bridge/assets/live2d/mao_pro/` 与 `/opt/qq-bridge/assets/vendor-live2d/`（`live2dcubismcore.min.js`、`pixi.min.js` `6.5.10`、`cubism4.min.js` `pixi-live2d-display@0.4.0`）。
+3. **可选 3D VRM 形象：DeepSeek-chan (`DeepSeek-chan.vrm`)**
    - **来源仓库**：[tegnike/deepseek-chan-vrm](https://github.com/tegnike/deepseek-chan-vrm)
    - **开源协议**：**CC BY-NC-SA 4.0**（署名-非商业性使用-相同方式共享；仅用于个人非商业交流与展示，二次分发需保留原作者署名与相同协议）。
    - **资源位置**：`/opt/qq-bridge/assets/avatars/DeepSeek-chan.vrm` 及预压缩 `.vrm.gz`（或在 `/video` 页面切至 3D 后于右下角 ⚙️ 上传任意 `.vrm` 模型热换装）。

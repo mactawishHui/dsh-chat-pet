@@ -1502,6 +1502,7 @@ const STATIC_MIME = {
   '.moc3': 'application/octet-stream',
   '.wasm': 'application/wasm',
   '.png': 'image/png',
+  '.webp': 'image/webp',
   '.jpg': 'image/jpeg',
   '.svg': 'image/svg+xml'
 };
@@ -1790,10 +1791,10 @@ const server = https.createServer({ key: tlsInfo.key, cert: tlsInfo.cert }, asyn
     }
     if (req.method === 'GET' && pathname.startsWith('/live2d/')) {
       const relL2d = pathname.slice('/live2d/'.length);
-      const isPng = /\.png$/i.test(relL2d);
+      const isCompressedImg = /\.(png|webp|jpg|jpeg)$/i.test(relL2d);
       serveStaticFile(req, res, LIVE2D_DIR, relL2d, {
         cacheControl: 'private, max-age=604800',
-        compressible: !isPng
+        compressible: !isCompressedImg
       });
       return;
     }

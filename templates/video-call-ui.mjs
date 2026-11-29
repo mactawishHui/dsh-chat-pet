@@ -288,6 +288,10 @@ export function renderVideoCallHtml() {
     <button class="chipBtn bgBtn" data-bg="night">🌙 夜晚</button>
     <button class="chipBtn bgBtn" data-bg="ocean">🐳 深海</button>
   </div>
+  <div class="sheetRow" id="l2dPickerRow">
+    <span style="font-size:12px;color:var(--muted)">Live2D 形象：</span>
+    <select id="l2dSel" style="min-width:165px"></select>
+  </div>
   <div class="sheetRow" id="vrmPickerRow">
     <span style="font-size:12px;color:var(--muted)">3D 模型：</span>
     <select id="avatarSel" style="min-width:140px"></select>
@@ -408,32 +412,58 @@ let cachedLive2d = [];
 let pixiApp = null;
 let live2dModel = null;
 let live2dLoadedUrl = '';
+let l2dProfile = 'mao'; // 'deepseek' | 'mao'
+let l2dReturnTimer = null;
+let l2dPokeParity = 0;
 let l2dBaseWidth = 1000;
 let l2dBaseHeight = 1000;
 const l2dSmooth = {
   eyeLOpen: 1, eyeROpen: 1, eyeLSmile: 0, eyeRSmile: 0, eyeLForm: 0, eyeRForm: 0,
   eyeBallX: 0, eyeBallY: 0, eyeBallForm: 0, eyeEffect: 0, cheek: 0.25,
-  browLY: 0, browRY: 0, browLAngle: 0, browRAngle: 0, browLForm: 0, browRForm: 0,
+  browLY: 0, browRY: 0, browLAngle: 0, browRAngle: 0, browLForm: 0, browRForm: 0, browInnerUp: 0,
   mouthUp: 0.35, mouthDown: 0, mouthAngry: 0, mouthAngryLine: 0,
+  mouthOpenY: 0, mouthForm: 0.25, mouthSmileL: 0.25, mouthSmileR: 0.25, mouthPucker: 0,
   a: 0, i: 0, u: 0, e: 0, o: 0,
-  angleX: 0, angleY: 0, angleZ: 0, bodyX: 0, bodyY: 0, bodyZ: 0, shL: 0, shR: 0
+  angleX: 0, angleY: 0, angleZ: 0, bodyX: 0, bodyY: 0, bodyZ: 0, shL: 0, shR: 0, leanInput: 0,
+  key1: 0, key2: 0, key3: 0, key4: 0, key5: 0, key6: 0, key7: 0, key8: 0, key9: 0, key13: 0
 };
 
 function layoutLive2dModel(extraZoom = 0) {
   if (!live2dModel || !pixiApp) return;
   const w = window.innerWidth, h = window.innerHeight;
   const isPortrait = w / h < 0.75;
+  const isDs = l2dProfile === 'deepseek';
   const baseScale = isPortrait
     ? Math.min((w / l2dBaseWidth) * 2.15, (h / l2dBaseHeight) * 1.56)
-    : Math.min((w / l2dBaseWidth) * 1.25, (h / l2dBaseHeight) * 1.62);
+    : Math.min((w / l2dBaseWidth) * (isDs ? 1.28 : 1.25), (h / l2dBaseHeight) * (isDs ? 1.60 : 1.62));
   const zoomMul = Math.max(0.62, Math.min(1.55, 1 - (camZoomCur + extraZoom) * 0.62));
   live2dModel.scale.set(baseScale * zoomMul);
-  live2dModel.anchor.set(0.5, 0.42);
-  live2dModel.position.set(w * 0.5, h * (isPortrait ? 0.53 : 0.58));
+  live2dModel.anchor.set(0.5, isDs ? 0.37 : 0.42);
+  live2dModel.position.set(w * 0.5, h * (isPortrait ? (isDs ? 0.52 : 0.53) : (isDs ? 0.55 : 0.58)));
 }
 
 function triggerLive2dMotionForAction(act) {
   if (!live2dModel || renderMode !== 'live2d') return;
+  if (l2dProfile === 'deepseek') {
+    // deepseek_chan "" 组索引：0=举手, 1=放下手, 2=竖手指, 3=收回手指, 4=狗尾草, 5=收回狗尾草
+    const pairMap = {
+      wave: [0, 1, 2500], wave_left: [0, 1, 2500], wave_both: [0, 1, 2700], cheer: [0, 1, 2600],
+      peace: [2, 3, 2600], think_chin: [2, 3, 2800], shrug: [2, 3, 2300],
+      giggle: [4, 5, 2800]
+    };
+    const pair = pairMap[act];
+    if (pair) {
+      if (l2dReturnTimer) { clearTimeout(l2dReturnTimer); l2dReturnTimer = null; }
+      try { live2dModel.motion('', pair[0]); } catch {}
+      l2dReturnTimer = setTimeout(() => {
+        l2dReturnTimer = null;
+        if (live2dModel && renderMode === 'live2d' && l2dProfile === 'deepseek') {
+          try { live2dModel.motion('', pair[1]); } catch {}
+        }
+      }, pair[2]);
+    }
+    return;
+  }
   // mao_pro "" 组索引：0=mtn_02(俏皮挥棒), 1=mtn_03(开心跃动), 2=mtn_04(害羞轻晃), 3=special_01(爱心魔法), 4=special_02(治愈星光), 5=special_03(惊喜小兔)
   const map = {
     wave: 0, wave_left: 0, wave_both: 1, peace: 3, cheer: 3, giggle: 1,
@@ -446,7 +476,11 @@ function triggerLive2dMotionForAction(act) {
 
 async function loadLive2dAvatar(url) {
   if (!window.PIXI?.live2d?.Live2DModel) throw new Error('Live2D 引擎未加载');
-  $('statusText').textContent = '加载 Live2D 二次元形象中…';
+  const isDsHint = /deepseek|dafeiyu|whale/i.test(url);
+  $('statusText').textContent = isDsHint ? '加载 DeepSeek-chan Live2D 中…' : '加载 Live2D 二次元形象中…';
+  if (isDsHint && !$('overlayMask').classList.contains('hidden')) {
+    $('overlaySub').textContent = '正在加载 DeepSeek-chan (大肥鱼) 高精 Live2D 模型（首次加载约需几秒，后续自动缓存秒开）…';
+  }
   if (!pixiApp) {
     pixiApp = new window.PIXI.Application({
       view: $('l2dCanvas'),
@@ -457,17 +491,20 @@ async function loadLive2dAvatar(url) {
       backgroundAlpha: 0,
       antialias: true,
     });
-    // 点击人物头/身触发可爱互动反应
+    // 点击人物不同部位触发可爱互动反应（摸头脸红/＞＜、点身爱心眼举手、戳裙尾屑屑眼）
     $('l2dCanvas').addEventListener('pointerdown', (e) => {
       if (renderMode !== 'live2d' || !live2dModel) return;
       const rect = $('l2dCanvas').getBoundingClientRect();
       const ry = (e.clientY - rect.top) / Math.max(1, rect.height);
-      if (ry < 0.48) {
-        triggerEmotion('shy', 3200);
+      l2dPokeParity = (l2dPokeParity + 1) % 2;
+      if (ry < 0.42) {
+        triggerEmotion(l2dPokeParity ? 'shy' : 'laugh', 3200);
         triggerLive2dMotionForAction('shy');
+      } else if (ry < 0.72) {
+        triggerEmotion(l2dPokeParity ? 'excited' : 'wink', 3400);
+        triggerLive2dMotionForAction(l2dPokeParity ? 'wave' : 'peace');
       } else {
-        triggerEmotion('wink', 3200);
-        triggerLive2dMotionForAction('peace');
+        triggerEmotion(l2dPokeParity ? 'sus' : 'pout', 3200);
       }
     });
   }
@@ -475,6 +512,7 @@ async function loadLive2dAvatar(url) {
     layoutLive2dModel(0);
     return live2dModel;
   }
+  if (l2dReturnTimer) { clearTimeout(l2dReturnTimer); l2dReturnTimer = null; }
   if (live2dModel) {
     pixiApp.stage.removeChild(live2dModel);
     try { live2dModel.destroy(); } catch {}
@@ -483,12 +521,38 @@ async function loadLive2dAvatar(url) {
   const model = await window.PIXI.live2d.Live2DModel.from(url, { autoInteract: false });
   l2dBaseWidth = model.width || 1000;
   l2dBaseHeight = model.height || 1000;
+
+  // 自动识别 DeepSeek-chan (大肥鱼) 509 参数高精模型 vs Mao 通用模型
+  const cmRaw = model.internalModel?.coreModel?._model;
+  const paramIds = new Set(cmRaw?.parameters?.ids || []);
+  l2dProfile = (paramIds.has('key4') && paramIds.has('key8')) ? 'deepseek' : 'mao';
+
+  // 自动修复 Cubism 5.0 黑底叠加 ScreenColor 鼻影等遮罩层在 pixi-live2d-display 0.4.0 中发黑的问题
+  const screenOverlayIdxs = [];
+  if (cmRaw?.drawables?.multiplyColors && cmRaw?.drawables?.screenColors) {
+    const mc = cmRaw.drawables.multiplyColors;
+    const sc = cmRaw.drawables.screenColors;
+    for (let i = 0; i < cmRaw.drawables.count; i++) {
+      if (mc[i * 4] < 0.05 && mc[i * 4 + 1] < 0.05 && mc[i * 4 + 2] < 0.05 &&
+          (sc[i * 4] > 0.5 || sc[i * 4 + 1] > 0.5 || sc[i * 4 + 2] > 0.5)) {
+        screenOverlayIdxs.push(i);
+      }
+    }
+  }
+  if (screenOverlayIdxs.length) {
+    const origUpdate = model.internalModel.coreModel.update.bind(model.internalModel.coreModel);
+    model.internalModel.coreModel.update = () => {
+      origUpdate();
+      for (const idx of screenOverlayIdxs) cmRaw.drawables.opacities[idx] = 0;
+    };
+  }
+
   pixiApp.stage.addChild(model);
   live2dModel = model;
   live2dLoadedUrl = url;
   layoutLive2dModel(0);
 
-  // 每帧在 Cubism 渲染前注入：5 档元音口型 + 14 档饱满二次元表情 + 眼神微扫视 + 语流身体律动
+  // 每帧在 Cubism 渲染前注入：5 档元音/VBridger 口型 + 14 档饱满二次元表情 + 眼神微扫视 + 语流身体律动
   model.internalModel.on('beforeModelUpdate', () => {
     if (renderMode !== 'live2d' || !live2dModel) return;
     const c = model.internalModel.coreModel;
@@ -506,66 +570,92 @@ async function loadLive2dAvatar(url) {
       avatarState.emotion = 'neutral';
     }
     const emo = avatarState.emotion;
+    const isDs = l2dProfile === 'deepseek';
 
     // 1. 目标情绪参数（14 档二次元夸张生动表现，彻底零恐怖谷！）
     const tgt = {
       eyeLOpen: 1.0, eyeROpen: 1.0, eyeLSmile: 0.15, eyeRSmile: 0.15, eyeLForm: 0, eyeRForm: 0,
       eyeBallX: avatarState.saccadeX, eyeBallY: avatarState.saccadeY, eyeBallForm: 0, eyeEffect: 0, cheek: 0.22,
-      browLY: 0, browRY: 0, browLAngle: 0, browRAngle: 0, browLForm: 0, browRForm: 0,
+      browLY: 0, browRY: 0, browLAngle: 0, browRAngle: 0, browLForm: 0, browRForm: 0, browInnerUp: 0,
       mouthUp: 0.35, mouthDown: 0, mouthAngry: 0, mouthAngryLine: 0,
+      mouthForm: 0.25, mouthSmileL: 0.25, mouthSmileR: 0.25, mouthPucker: 0,
       angleX: Math.sin(t * 0.62) * 8, angleY: Math.sin(t * 1.1) * 4, angleZ: Math.cos(t * 0.78) * 5,
       bodyX: Math.sin(t * 0.55) * 4, bodyY: Math.sin(t * 1.8) * 2, bodyZ: Math.cos(t * 0.65) * 3,
-      shL: 0, shR: 0
+      shL: 0, shR: 0, leanInput: 0,
+      key1: 0, key2: 0, key3: 0, key4: 0, key5: 0, key6: 0, key7: 0.18, key8: 0, key9: 0, key13: 0
     };
 
     if (emo === 'happy') {
       tgt.eyeLSmile = 0.85; tgt.eyeRSmile = 0.85; tgt.eyeEffect = 0.45; tgt.cheek = 0.48;
-      tgt.mouthUp = 0.95; tgt.browLY = 0.35; tgt.browRY = 0.35;
+      tgt.mouthUp = 0.95; tgt.mouthForm = 0.9; tgt.mouthSmileL = 0.95; tgt.mouthSmileR = 0.95;
+      tgt.browLY = 0.35; tgt.browRY = 0.35; tgt.key7 = 0.48; tgt.key9 = 0.4;
     } else if (emo === 'laugh') {
-      tgt.eyeLOpen = 0.05; tgt.eyeROpen = 0.05; tgt.eyeLSmile = 1.0; tgt.eyeRSmile = 1.0;
-      tgt.cheek = 0.72; tgt.mouthUp = 1.0; tgt.angleY += 6; tgt.bodyY += Math.sin(t * 9) * 3;
+      tgt.eyeLOpen = isDs ? 1.0 : 0.05; tgt.eyeROpen = isDs ? 1.0 : 0.05;
+      tgt.eyeLSmile = 1.0; tgt.eyeRSmile = 1.0; tgt.cheek = 0.72; tgt.mouthUp = 1.0;
+      tgt.mouthForm = 1.0; tgt.mouthSmileL = 1.0; tgt.mouthSmileR = 1.0;
+      tgt.key5 = 1.0; tgt.key7 = 0.78; tgt.angleY += 6; tgt.bodyY += Math.sin(t * 9) * 3;
     } else if (emo === 'wink') {
-      tgt.eyeLOpen = 0.0; tgt.eyeLSmile = 1.0; tgt.eyeROpen = 1.18; tgt.eyeRSmile = 0.85;
+      tgt.eyeLOpen = 0.0; tgt.eyeLSmile = 1.0; tgt.eyeROpen = 1.15; tgt.eyeRSmile = 0.85;
       tgt.eyeEffect = 1.0; tgt.cheek = 0.78; tgt.mouthUp = 1.0;
-      tgt.angleZ = -14; tgt.angleX = 10;
+      tgt.mouthForm = 1.0; tgt.mouthSmileL = 1.0; tgt.mouthSmileR = 1.0;
+      tgt.key7 = 0.75; tgt.key9 = 1.0; tgt.angleZ = -13; tgt.angleX = 10;
     } else if (emo === 'excited') {
-      tgt.eyeLOpen = 1.22; tgt.eyeROpen = 1.22; tgt.eyeLSmile = 0.9; tgt.eyeRSmile = 0.9;
-      tgt.eyeEffect = 1.0; tgt.cheek = 0.65; tgt.mouthUp = 1.0; tgt.browLY = 0.7; tgt.browRY = 0.7;
+      tgt.eyeLOpen = 1.18; tgt.eyeROpen = 1.18; tgt.eyeLSmile = 0.9; tgt.eyeRSmile = 0.9;
+      tgt.eyeEffect = 1.0; tgt.cheek = 0.65; tgt.mouthUp = 1.0;
+      tgt.mouthForm = 1.0; tgt.mouthSmileL = 1.0; tgt.mouthSmileR = 1.0;
+      tgt.browLY = 0.65; tgt.browRY = 0.65; tgt.key4 = 1.0; tgt.key7 = 0.75;
       tgt.bodyY += Math.abs(Math.sin(t * 6.5)) * 5;
     } else if (emo === 'smirk') {
-      tgt.eyeROpen = 0.58; tgt.eyeLOpen = 1.05; tgt.browRAngle = -0.6; tgt.browLY = 0.45;
-      tgt.mouthUp = 0.9; tgt.eyeBallX = -0.5; tgt.angleX = 12; tgt.angleZ = -9;
+      tgt.eyeROpen = isDs ? 1.0 : 0.58; tgt.eyeLOpen = 1.05; tgt.browRAngle = -0.6; tgt.browLY = 0.45;
+      tgt.mouthUp = 0.9; tgt.mouthSmileL = 0.9; tgt.mouthSmileR = -0.1; tgt.mouthForm = 0.3;
+      tgt.key6 = 1.0; tgt.eyeBallX = -0.45; tgt.angleX = 12; tgt.angleZ = -9;
     } else if (emo === 'sus') {
-      tgt.eyeLOpen = 0.42; tgt.eyeROpen = 0.42; tgt.browLY = -0.45; tgt.browRY = -0.45;
-      tgt.mouthUp = -0.5; tgt.mouthAngry = 0.7; tgt.eyeBallX = 0.55; tgt.angleZ = 11;
+      tgt.eyeLOpen = isDs ? 1.0 : 0.42; tgt.eyeROpen = isDs ? 1.0 : 0.42;
+      tgt.browLY = -0.45; tgt.browRY = -0.45; tgt.browLAngle = -0.5; tgt.browRAngle = -0.5;
+      tgt.mouthUp = -0.5; tgt.mouthAngry = 0.7; tgt.mouthForm = -0.45; tgt.mouthSmileL = -0.2; tgt.mouthSmileR = -0.2;
+      tgt.key6 = 1.0; tgt.eyeBallX = 0.5; tgt.angleZ = 11;
     } else if (emo === 'sad') {
-      tgt.eyeLOpen = 0.54; tgt.eyeROpen = 0.54; tgt.eyeLForm = 0.85; tgt.eyeRForm = 0.85;
-      tgt.browLAngle = -1.0; tgt.browRAngle = -1.0; tgt.browLForm = -1.0; tgt.browRForm = -1.0;
-      tgt.mouthUp = -1.0; tgt.mouthDown = 1.0; tgt.cheek = 0.6;
-      tgt.angleY = -14 + Math.sin(t * 7.5) * 1.8; tgt.angleZ = 12;
+      tgt.eyeLOpen = 0.58; tgt.eyeROpen = 0.58; tgt.eyeLForm = 0.85; tgt.eyeRForm = 0.85;
+      tgt.browLAngle = -1.0; tgt.browRAngle = -1.0; tgt.browLForm = -1.0; tgt.browRForm = -1.0; tgt.browInnerUp = 1.0;
+      tgt.mouthUp = -1.0; tgt.mouthDown = 1.0; tgt.mouthForm = -1.0; tgt.mouthSmileL = -0.6; tgt.mouthSmileR = -0.6;
+      tgt.cheek = 0.6; tgt.key2 = 1.0; tgt.key7 = 0.62;
+      tgt.angleY = -13 + Math.sin(t * 7.5) * 1.8; tgt.angleZ = 11;
     } else if (emo === 'pout') {
-      tgt.eyeLForm = 1.0; tgt.eyeRForm = 1.0; tgt.browLAngle = -0.85; tgt.browRAngle = -0.85;
-      tgt.browLY = -0.55; tgt.browRY = -0.55; tgt.mouthUp = -1.0; tgt.mouthAngry = 1.0; tgt.mouthAngryLine = 1.0;
-      tgt.cheek = 0.92; tgt.eyeBallX = 0.6; tgt.angleX = -16; tgt.angleZ = 10;
+      tgt.eyeLForm = 1.0; tgt.eyeRForm = 1.0; tgt.browLAngle = -0.8; tgt.browRAngle = -0.8;
+      tgt.browLY = -0.5; tgt.browRY = -0.5; tgt.mouthUp = -1.0; tgt.mouthAngry = 1.0; tgt.mouthAngryLine = 1.0;
+      tgt.mouthForm = -0.7; tgt.mouthPucker = 1.0; tgt.mouthSmileL = -0.3; tgt.mouthSmileR = -0.3;
+      tgt.cheek = 0.92; tgt.key7 = 0.88; tgt.eyeBallX = 0.55; tgt.angleX = -15; tgt.angleZ = 10;
     } else if (emo === 'annoyed') {
       tgt.eyeLForm = 1.0; tgt.eyeRForm = 1.0; tgt.browLAngle = -1.0; tgt.browRAngle = -1.0;
       tgt.browLY = -0.75; tgt.browRY = -0.75; tgt.mouthUp = -1.0; tgt.mouthAngry = 0.95; tgt.mouthAngryLine = 0.9;
-      tgt.angleY = -7; tgt.bodyZ = -5;
+      tgt.mouthForm = -1.0; tgt.mouthSmileL = -0.7; tgt.mouthSmileR = -0.7;
+      tgt.key1 = 1.0; tgt.angleY = -7; tgt.bodyZ = -5;
     } else if (emo === 'surprised') {
-      tgt.eyeLOpen = 1.3; tgt.eyeROpen = 1.3; tgt.eyeBallForm = -1.0;
+      tgt.eyeLOpen = 1.25; tgt.eyeROpen = 1.25; tgt.eyeBallForm = -1.0;
       tgt.browLY = 1.0; tgt.browRY = 1.0; tgt.browLForm = 1.0; tgt.browRForm = 1.0;
-      tgt.mouthDown = 0.55; tgt.eyeBallX = 0; tgt.eyeBallY = 0; tgt.angleY = 10;
+      tgt.mouthDown = 0.55; tgt.mouthForm = -0.2; tgt.key3 = 1.0; tgt.key13 = 0.85;
+      tgt.eyeBallX = 0; tgt.eyeBallY = 0; tgt.angleY = 10;
     } else if (emo === 'shy') {
-      tgt.cheek = 1.0; tgt.browLAngle = -0.65; tgt.browRAngle = -0.65; tgt.browLForm = -0.6; tgt.browRForm = -0.6;
-      tgt.eyeBallX = -0.55; tgt.eyeBallY = -0.45; tgt.mouthUp = 0.6; tgt.angleY = -8; tgt.angleZ = 12;
+      tgt.cheek = 1.0; tgt.key7 = 1.0; tgt.browLAngle = -0.65; tgt.browRAngle = -0.65;
+      tgt.browLForm = -0.6; tgt.browRForm = -0.6; tgt.browInnerUp = 0.65;
+      tgt.eyeBallX = -0.55; tgt.eyeBallY = -0.45; tgt.mouthUp = 0.6; tgt.mouthForm = 0.4;
+      tgt.angleY = -8; tgt.angleZ = 11;
     } else if (emo === 'thinking') {
-      tgt.eyeBallX = 0.58; tgt.eyeBallY = 0.58; tgt.browLY = 0.45; tgt.browRAngle = -0.4;
-      tgt.angleX = 14; tgt.angleY = 8; tgt.angleZ = -10;
+      tgt.eyeBallX = 0.58; tgt.eyeBallY = 0.55; tgt.browLY = 0.45; tgt.browRAngle = -0.4;
+      tgt.key8 = 1.0; tgt.angleX = 13; tgt.angleY = 7; tgt.angleZ = -10;
     } else if (emo === 'sleepy') {
       tgt.eyeLOpen = 0.36; tgt.eyeROpen = 0.36; tgt.browLY = -0.3; tgt.browRY = -0.3;
       tgt.angleY = -10 + Math.sin(t * 1.1) * 4; tgt.angleZ = 11 + Math.cos(t * 0.8) * 4;
     } else if (emo === 'gentle') {
-      tgt.eyeLSmile = 0.72; tgt.eyeRSmile = 0.72; tgt.cheek = 0.45; tgt.mouthUp = 0.8; tgt.angleZ = 8;
+      tgt.eyeLSmile = 0.72; tgt.eyeRSmile = 0.72; tgt.cheek = 0.45; tgt.key7 = 0.42;
+      tgt.mouthUp = 0.8; tgt.mouthForm = 0.75; tgt.mouthSmileL = 0.8; tgt.mouthSmileR = 0.8; tgt.angleZ = 8;
+    }
+
+    // 思考回复期间自动在 DeepSeek-chan 头顶亮起专属“加载中”光圈！
+    if (isDs && avatarState.mode === 'thinking') {
+      tgt.key8 = 1.0;
+      tgt.eyeBallX = 0.45;
+      tgt.eyeBallY = 0.45;
     }
 
     // 2. 说话 / 倾听 / 触发动作动态头身叠加
@@ -575,8 +665,10 @@ async function loadLive2dAvatar(url) {
       tgt.bodyZ += Math.sin(t * 2.1) * 3.5 * lip.energy;
       tgt.browLY += lip.energy * 0.3; tgt.browRY += lip.energy * 0.3;
     } else if (avatarState.mode === 'listening') {
-      tgt.angleZ += 9; tgt.angleY += Math.max(0, Math.sin(t * 2.2)) * 4;
+      tgt.angleZ += 8; tgt.angleY += Math.max(0, Math.sin(t * 2.2)) * 4;
       tgt.mouthUp = Math.max(tgt.mouthUp, 0.5);
+      tgt.mouthSmileL = Math.max(tgt.mouthSmileL, 0.55);
+      tgt.mouthSmileR = Math.max(tgt.mouthSmileR, 0.55);
     }
 
     let extraZoom = 0;
@@ -591,17 +683,18 @@ async function loadLive2dAvatar(url) {
         else if (act === 'shake') tgt.angleX += Math.sin(p * Math.PI * 4) * 20 * env;
         else if (act === 'tilt') tgt.angleZ += 16 * env;
         else if (act === 'shrug') { tgt.shL = 0.9 * env; tgt.shR = 0.9 * env; tgt.angleZ += 14 * env; }
-        else if (act === 'flinch') { tgt.angleY += 12 * env; extraZoom = 0.14 * env; }
-        else if (act === 'lean_in') { tgt.angleY -= 5 * env; extraZoom = -0.14 * env; }
+        else if (act === 'flinch') { tgt.angleY += 12 * env; tgt.key13 = Math.max(tgt.key13, env); extraZoom = 0.14 * env; }
+        else if (act === 'lean_in') { tgt.angleY -= 5 * env; tgt.leanInput = -24 * env; extraZoom = -0.12 * env; }
         else if (act === 'wave' || act === 'wave_left' || act === 'wave_both') {
           tgt.bodyZ += Math.sin(p * Math.PI * 6) * 6 * env;
         }
       }
     }
 
-    // 自然眨眼（单眼 wink / 大笑闭眼时不冲突）
+    // 自然眨眼（单眼 wink / 大笑 / 特殊眼切换时不冲突）
     let blinkMul = 1;
-    if (emo !== 'wink' && emo !== 'laugh') {
+    const specialEyes = isDs && (tgt.key3 > 0.5 || tgt.key4 > 0.5 || tgt.key5 > 0.5 || tgt.key6 > 0.5);
+    if (emo !== 'wink' && emo !== 'laugh' && !specialEyes) {
       if (nowMs >= avatarState.blinkNextAt) {
         const bp = (nowMs - avatarState.blinkNextAt) / 150;
         if (bp <= 1) blinkMul = 1 - Math.sin(bp * Math.PI);
@@ -609,17 +702,21 @@ async function loadLive2dAvatar(url) {
       }
     }
 
-    // 3. 5 档元音口型目标（说话时让情绪嘴型平滑让位给真实口型）
+    // 3. 5 档元音 + VBridger 口型目标（说话时让情绪嘴型平滑让位给真实口型）
     const kExp = dt * 10;
     const kLip = dt * (lip.speakingNow ? 26 : 16);
     const mouthFree = Math.max(0, 1 - lip.energy * 3.0);
     const lipT = {
-      a: lip.speakingNow ? Math.min(1, lip.aa * 1.12) : (emo === 'laugh' ? 0.58 : (emo === 'wink' ? 0.42 : 0)),
+      a: lip.speakingNow ? Math.min(1, lip.aa * 1.12) : (emo === 'laugh' ? 0.58 : (emo === 'wink' ? 0.42 : (emo === 'excited' ? 0.65 : 0))),
       i: lip.speakingNow ? lip.ih : 0,
-      u: lip.speakingNow ? lip.ou : (emo === 'sad' ? 0.22 : 0),
+      u: lip.speakingNow ? lip.ou : (emo === 'sad' ? 0.22 : (emo === 'pout' ? 0.15 : 0)),
       e: lip.speakingNow ? lip.ee : 0,
       o: lip.speakingNow ? lip.oh : (emo === 'surprised' ? 0.85 : 0),
     };
+    const openTarget = lip.speakingNow
+      ? Math.min(1.0, Math.max(lip.aa * 1.08, lip.oh * 0.92, lip.ee * 0.78, lip.ih * 0.55, lip.ou * 0.62))
+      : (emo === 'laugh' ? 0.58 : (emo === 'excited' ? 0.68 : (emo === 'wink' ? 0.44 : (emo === 'surprised' ? 0.78 : (emo === 'sad' ? 0.24 : 0)))));
+    l2dSmooth.mouthOpenY = lerp(l2dSmooth.mouthOpenY, openTarget, kLip);
     for (const k of ['a', 'i', 'u', 'e', 'o']) l2dSmooth[k] = lerp(l2dSmooth[k], lipT[k], kLip);
     for (const k of Object.keys(tgt)) {
       if (k in l2dSmooth) l2dSmooth[k] = lerp(l2dSmooth[k], tgt[k], kExp);
@@ -628,25 +725,12 @@ async function loadLive2dAvatar(url) {
     const set = (id, v) => { try { c.setParameterValueById(id, v); } catch {} };
     set('ParamEyeLOpen', l2dSmooth.eyeLOpen * blinkMul);
     set('ParamEyeROpen', l2dSmooth.eyeROpen * (emo === 'wink' ? 1 : blinkMul));
-    set('ParamEyeLSmile', l2dSmooth.eyeLSmile);
-    set('ParamEyeRSmile', l2dSmooth.eyeRSmile);
-    set('ParamEyeLForm', l2dSmooth.eyeLForm);
-    set('ParamEyeRForm', l2dSmooth.eyeRForm);
     set('ParamEyeBallX', l2dSmooth.eyeBallX);
     set('ParamEyeBallY', l2dSmooth.eyeBallY);
-    set('ParamEyeBallForm', l2dSmooth.eyeBallForm);
-    set('ParamEyeEffect', l2dSmooth.eyeEffect);
-    set('ParamCheek', l2dSmooth.cheek);
     set('ParamBrowLY', l2dSmooth.browLY);
     set('ParamBrowRY', l2dSmooth.browRY);
     set('ParamBrowLAngle', l2dSmooth.browLAngle);
     set('ParamBrowRAngle', l2dSmooth.browRAngle);
-    set('ParamBrowLForm', l2dSmooth.browLForm);
-    set('ParamBrowRForm', l2dSmooth.browRForm);
-    set('ParamMouthUp', l2dSmooth.mouthUp * (0.35 + 0.65 * mouthFree));
-    set('ParamMouthDown', l2dSmooth.mouthDown * mouthFree);
-    set('ParamMouthAngry', l2dSmooth.mouthAngry * mouthFree);
-    set('ParamMouthAngryLine', l2dSmooth.mouthAngryLine * mouthFree);
     set('ParamA', l2dSmooth.a);
     set('ParamI', l2dSmooth.i);
     set('ParamU', l2dSmooth.u);
@@ -658,8 +742,44 @@ async function loadLive2dAvatar(url) {
     set('ParamBodyAngleX', l2dSmooth.bodyX);
     set('ParamBodyAngleY', l2dSmooth.bodyY);
     set('ParamBodyAngleZ', l2dSmooth.bodyZ);
-    set('ParamLeftShoulderUp', l2dSmooth.shL);
-    set('ParamRightShoulderUp', l2dSmooth.shR);
+    set('ParamBreath', 0.5 + Math.sin(t * 2.1) * 0.5);
+
+    if (isDs) {
+      set('EyeSmile', (l2dSmooth.eyeLSmile + l2dSmooth.eyeRSmile) * 0.5);
+      set('BrowInnerUp', l2dSmooth.browInnerUp);
+      set('ParamMouthOpenY', l2dSmooth.mouthOpenY);
+      set('ParamMouthForm', l2dSmooth.mouthForm * (0.45 + 0.55 * mouthFree) + (lip.speakingNow ? (lip.ih - lip.ou) * 0.55 : 0));
+      set('MouthSmile_L', l2dSmooth.mouthSmileL * (0.4 + 0.6 * mouthFree));
+      set('MouthSmile_R', l2dSmooth.mouthSmileR * (0.4 + 0.6 * mouthFree));
+      set('Mouthpucker', l2dSmooth.mouthPucker * mouthFree + (lip.speakingNow ? lip.ou * 0.65 : 0));
+      set('LeanInput', l2dSmooth.leanInput);
+      set('key1', l2dSmooth.key1);
+      set('key2', l2dSmooth.key2);
+      set('key3', l2dSmooth.key3);
+      set('key4', l2dSmooth.key4);
+      set('key5', l2dSmooth.key5);
+      set('key6', l2dSmooth.key6);
+      set('key7', l2dSmooth.key7);
+      set('key8', l2dSmooth.key8);
+      set('key9', l2dSmooth.key9);
+      set('key13', l2dSmooth.key13);
+    } else {
+      set('ParamEyeLSmile', l2dSmooth.eyeLSmile);
+      set('ParamEyeRSmile', l2dSmooth.eyeRSmile);
+      set('ParamEyeLForm', l2dSmooth.eyeLForm);
+      set('ParamEyeRForm', l2dSmooth.eyeRForm);
+      set('ParamEyeBallForm', l2dSmooth.eyeBallForm);
+      set('ParamEyeEffect', l2dSmooth.eyeEffect);
+      set('ParamCheek', l2dSmooth.cheek);
+      set('ParamBrowLForm', l2dSmooth.browLForm);
+      set('ParamBrowRForm', l2dSmooth.browRForm);
+      set('ParamMouthUp', l2dSmooth.mouthUp * (0.35 + 0.65 * mouthFree));
+      set('ParamMouthDown', l2dSmooth.mouthDown * mouthFree);
+      set('ParamMouthAngry', l2dSmooth.mouthAngry * mouthFree);
+      set('ParamMouthAngryLine', l2dSmooth.mouthAngryLine * mouthFree);
+      set('ParamLeftShoulderUp', l2dSmooth.shL);
+      set('ParamRightShoulderUp', l2dSmooth.shR);
+    }
 
     camZoomCur = lerp(camZoomCur, camZoomTarget, dt * 5);
     layoutLive2dModel(extraZoom);
@@ -676,6 +796,7 @@ function syncEngineVisibility() {
   renderer.domElement.style.display = isL2d ? 'none' : 'block';
   $('btnEngL2d').classList.toggle('active', isL2d);
   $('btnEngVrm').classList.toggle('active', !isL2d);
+  $('l2dPickerRow').style.display = isL2d && cachedLive2d.length ? 'flex' : 'none';
   $('vrmPickerRow').style.display = isL2d ? 'none' : 'flex';
   $('btnModeSwitch').textContent = isL2d ? '🎨 Live2D · 切3D' : '🧊 3D VRM · 切2D';
 }
@@ -685,8 +806,8 @@ async function switchRenderMode(nextMode) {
   localStorage.setItem('pet_video_mode', renderMode);
   syncEngineVisibility();
   if (renderMode === 'live2d') {
-    const url = cachedLive2d[0]?.url || '/live2d/mao_pro/mao_pro.model3.json';
-    await loadLive2dAvatar(url);
+    const chosenL2d = $('l2dSel')?.value || cachedLive2d[0]?.url || '/live2d/deepseek_chan/deepseek_chan.model3.json';
+    await loadLive2dAvatar(chosenL2d);
     if (!inCall) setStatus('', 'Live2D 形象就绪 · 点击开始视频');
   } else {
     const saved = localStorage.getItem('pet_video_avatar');
@@ -1845,14 +1966,22 @@ async function refreshAvatarsAndBoot() {
     const chosenVrm = cachedAvatars.find(a => a.url === saved)?.url || cachedAvatars[0]?.url;
     if (chosenVrm) sel.value = chosenVrm;
 
+    const l2dSel = $('l2dSel');
+    l2dSel.innerHTML = cachedLive2d.map(m => '<option value="' + m.url + '">' + (m.label || m.name) + '</option>').join('');
+    const savedL2d = localStorage.getItem('pet_video_l2d');
+    const chosenL2d = cachedLive2d.find(m => m.url === savedL2d)?.url || cachedLive2d[0]?.url;
+    if (chosenL2d) l2dSel.value = chosenL2d;
+
     if (!cachedLive2d.length && chosenVrm) renderMode = 'vrm';
     syncEngineVisibility();
 
-    if (renderMode === 'live2d' && cachedLive2d.length) {
-      await loadLive2dAvatar(cachedLive2d[0].url);
+    if (renderMode === 'live2d' && chosenL2d) {
+      await loadLive2dAvatar(chosenL2d);
       $('loadRing').style.display = 'none';
       $('overlayTitle').textContent = '小鲸鲸已就绪 🐳';
-      $('overlaySub').textContent = 'Live2D 二次元 60fps 零穿模 · 自主表情动作 · 看到新画面会主动搭话（左上角可一键切 3D）';
+      $('overlaySub').textContent = l2dProfile === 'deepseek'
+        ? 'DeepSeek-chan (大肥鱼) 60fps 零穿模 Live2D · 自主表情动作 · 看到新画面会主动搭话'
+        : 'Live2D 二次元 60fps 零穿模 · 自主表情动作 · 看到新画面会主动搭话（左上角可一键切 3D）';
       $('btnBigStart').style.display = 'inline-block';
       setStatus('', 'Live2D 形象就绪 · 点击开始视频');
     } else if (chosenVrm) {
@@ -1874,6 +2003,14 @@ async function refreshAvatarsAndBoot() {
     $('overlaySub').textContent = String(err?.message || err);
   }
 }
+
+$('l2dSel').onchange = async () => {
+  const url = $('l2dSel').value;
+  localStorage.setItem('pet_video_l2d', url);
+  toast('正在切换 Live2D 形象…');
+  await loadLive2dAvatar(url).catch(e => toast('加载失败：' + e.message));
+  toast('Live2D 形象已切换！');
+};
 
 $('avatarSel').onchange = async () => {
   const url = $('avatarSel').value;

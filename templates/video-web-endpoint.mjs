@@ -33,13 +33,18 @@ function listLive2dModels() {
       const files = fs.readdirSync(full);
       const modelJson = files.find((f) => f.endsWith('.model3.json'));
       if (modelJson) {
+        const label = /deepseek|dafeiyu|whale/i.test(dir)
+          ? 'DeepSeek-chan · 大肥鱼'
+          : (/mao/i.test(dir) ? 'Mao (魔法小猫)' : dir);
         out.push({
           name: dir,
+          label,
           url: `/live2d/${encodeURIComponent(dir)}/${encodeURIComponent(modelJson)}`,
         });
       }
     }
-    return out.sort((a, b) => (/mao/i.test(a.name) ? 0 : 1) - (/mao/i.test(b.name) ? 0 : 1));
+    const rank = (n) => (/deepseek|dafeiyu|whale/i.test(n) ? 0 : (/mao/i.test(n) ? 1 : 2));
+    return out.sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
   } catch {
     return [];
   }

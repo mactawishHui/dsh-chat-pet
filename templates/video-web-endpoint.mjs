@@ -178,6 +178,9 @@ export function attachVideoWebEndpoint(httpServer, {
           onStateChange: (state, detail = {}) => {
             sendJsonWs(ws, { type: 'state', state, ...detail });
           },
+          onClauseCue: (cue) => {
+            sendJsonWs(ws, { type: 'clause_cue', ...cue });
+          },
           onUserTranscript: (text) => {
             sendJsonWs(ws, { type: 'user_text', text });
           },

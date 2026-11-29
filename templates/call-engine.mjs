@@ -89,8 +89,62 @@ function cleanSpokenText(raw) {
 }
 
 /**
- * 视频通话 3D 表情与动作双保险推理（优先采纳大脑显式 [EMO]/[ACT]，遗漏时按用户指令与回复情绪零延迟补齐）
+ * 视频通话 3D 表情与动作自主表演导演（支持 14 种细腻情绪 × 16 种全身手势，按语气与分句转折自动表演）
  */
+function inferClauseTone(clause, fallbackEmo = '') {
+  const c = String(clause || '');
+  // 0. 列举表情/动作名称时不误触发“委屈/哭/生气”（例如“笑、愣住、委屈、害羞、生气”）
+  if (/([笑哭愣委屈害羞生气想事][、,，]\s*){2,}/.test(c) || /(可多了|我都会|随便点|挨个给你演)/.test(c)) {
+    return { emotion: 'wink', action: 'peace' };
+  }
+  if (/(困了|睡觉|晚安|好梦|躺平|睁不开眼|眯上了|打瞌睡)/.test(c)) {
+    return { emotion: 'sleepy', action: /(晚安|好梦)/.test(c) ? 'wave' : 'tilt' };
+  }
+  if (/(哭给你看|眼眶.*红|委屈|可怜|嘴一瘪|呜呜|难过|心碎|好惨)/.test(c) && !/(别哭|不哭|没哭)/.test(c)) {
+    return { emotion: 'sad', action: 'cry' };
+  }
+  if (/(发火|变凶|生气|气死|烦死|哼[！!，,。]?|欠揍|讨厌)/.test(c)) {
+    return { emotion: 'annoyed', action: 'hands_hips' };
+  }
+  if (/(吓|抖了一下|定住了|愣住|哇[！!，,。]?|嚯|卧槽|哎哟|天哪|真的假的|居然|没想到)/.test(c)) {
+    return { emotion: 'surprised', action: 'flinch' };
+  }
+  if (/(无语|啥感|伪人|恐怖谷|抠啥|说清楚点|搞不懂|服了|这都啥|懒得理|行吧行吧)/.test(c)) {
+    return { emotion: 'sus', action: 'shrug' };
+  }
+  if (/(刁钻|怼到镜头|大脸|下巴|偷笑|坏笑|看好了啊|小样|切[，,]|才怪|嘚瑟|派活儿|变得也太快)/.test(c)) {
+    return { emotion: 'smirk', action: 'tilt' };
+  }
+  if (/(哈哈|笑死|乐死|笑一个|嘻嘻|太逗了|好玩)/.test(c)) {
+    return { emotion: 'laugh', action: 'giggle' };
+  }
+  if (/(害羞|脸红|不好意思|夸我|真好看|可爱|怪不好意思)/.test(c)) {
+    return { emotion: 'shy', action: 'tilt' };
+  }
+  if (/(琢磨|想想|让我想|算一下|思考|怎么说呢|按理说|大概)/.test(c)) {
+    return { emotion: 'thinking', action: 'think_chin' };
+  }
+  if (/(太棒了|好耶|加油|冲|厉害|绝了|牛|赢了|太帅了)/.test(c)) {
+    return { emotion: 'excited', action: 'cheer' };
+  }
+  if (/(别硬撑|早点睡|没事|别担心|慢慢来|放心|乖)/.test(c)) {
+    return { emotion: 'gentle', action: 'nod' };
+  }
+  if (/(挥手|挥了|晃给你看|拜拜|先撤|回头聊)/.test(c)) {
+    return { emotion: 'happy', action: /(一块儿|双手|两只手)/.test(c) ? 'wave_both' : (/(左手)/.test(c) ? 'wave_left' : 'wave') };
+  }
+  if (/(行|嗯|对|没错|好的|可以|听得见|不错|喜欢|喜庆|挺好看)/.test(c)) {
+    return { emotion: fallbackEmo || 'happy', action: 'nod' };
+  }
+  if (/(才不|哪有|没有|不是|不行|别闹|才不是)/.test(c)) {
+    return { emotion: 'pout', action: 'shake' };
+  }
+  if (/[？?]$/.test(c)) {
+    return { emotion: fallbackEmo || 'thinking', action: 'tilt' };
+  }
+  return { emotion: fallbackEmo || 'happy', action: '' };
+}
+
 function inferVideoCues(userText, spoken, { explicitEmo = '', explicitAct = '', isGreeting = false, wantHangup = false } = {}) {
   let emotion = String(explicitEmo || '').toLowerCase().trim();
   let action = String(explicitAct || '').toLowerCase().trim();
@@ -98,57 +152,50 @@ function inferVideoCues(userText, spoken, { explicitEmo = '', explicitAct = '', 
   const a = String(spoken || '');
 
   if (isGreeting) {
-    if (!emotion) emotion = 'happy';
-    if (!action) action = 'wave';
-    return { emotion, action };
+    return { emotion: emotion || 'happy', action: action || 'wave' };
   }
   if (wantHangup) {
-    if (!emotion) emotion = 'gentle';
-    if (!action) action = 'wave';
-    return { emotion, action };
+    return { emotion: emotion || (/(困|晚安|睡)/.test(u + a) ? 'sleepy' : 'gentle'), action: action || 'wave' };
   }
 
-  // 1. 用户显式点单表情/动作（100% 必响应，绝不“嘴上说做了实际没动”）
-  if (!action) {
-    if (/(挥手|挥挥手|招手|招招手|打个招呼|拜拜)/.test(u) || /(挥了|挥挥|拜拜|先撤)/.test(a)) {
-      action = 'wave';
-    } else if (/(往后退|退后|后退|离远|头.*太大|凑.*太近|挪远|退一点|推后)/.test(u) || /(往后挪|退后一点|挪了|离远)/.test(a)) {
-      action = 'step_back';
-    } else if (/(凑近|靠近|近一点|过来点|看仔细)/.test(u) || /(凑近|靠近看看)/.test(a)) {
-      action = 'lean_in';
-    } else if (/(哭|委屈|难过|哭一个|掉眼泪)/.test(u) && !/(别哭|不要哭)/.test(u)) {
-      action = 'cry';
-    } else if (/(点头|点点头)/.test(u)) {
-      action = 'nod';
-    } else if (/(摇头|摇摇头)/.test(u)) {
-      action = 'shake';
-    } else if (/(歪头|歪歪头|卖萌)/.test(u)) {
-      action = 'tilt';
-    }
+  // 1. 用户明确点单具体肢体动作（区分左手 / 右手 / 双手 / 凑近 / 退远 / 摊手 / 托腮 / 比耶）
+  if (/(左手.*挥|挥.*左手|抬左手)/.test(u) || /(左手.*抬起来|左手.*晃)/.test(a)) {
+    action = /(一块儿|一起|右手)/.test(a) ? 'wave_both' : 'wave_left';
+  } else if (/(双手.*挥|两只手|一块儿晃)/.test(u + a)) {
+    action = 'wave_both';
+  } else if (!action) {
+    if (/(挥手|挥挥手|招手|招招手|打个招呼|拜拜|看不到你的手)/.test(u)) action = 'wave';
+    else if (/(往后退|退后|后退|离远|头.*太大|凑.*太近|挪远|退一点|推后)/.test(u)) action = 'step_back';
+    else if (/(靠近|凑近|再近|近一点|过来点)/.test(u)) action = 'lean_in';
+    else if (/(比耶|剪刀手|卖萌|眨眼|wink)/i.test(u)) { action = 'peace'; if (!emotion) emotion = 'wink'; }
+    else if (/(摊手|耸肩)/.test(u)) action = 'shrug';
+    else if (/(叉腰)/.test(u)) action = 'hands_hips';
+    else if (/(托腮|思考|想事)/.test(u)) { action = 'think_chin'; if (!emotion) emotion = 'thinking'; }
+    else if (/(哭|委屈|大声哭|哭一个)/.test(u) && !/(别哭|不要哭|什么表情)/.test(u)) { action = 'cry'; if (!emotion) emotion = 'sad'; }
+    else if (/(点头|点点头)/.test(u)) action = 'nod';
+    else if (/(摇头|摇摇头)/.test(u)) action = 'shake';
+    else if (/(歪头|歪歪头)/.test(u)) action = 'tilt';
   }
 
+  // 2. 即使对方没有点单，也根据她自己这句话的真实语气自动演绎表情与肢体动作！
+  const tone = inferClauseTone(a, emotion);
   if (!emotion) {
-    if (/(哭|委屈|难过|哭一个|眼眶.*红|呜呜)/.test(u + a) && !/(别哭|不哭|没哭)/.test(a)) {
-      emotion = 'sad';
-    } else if (/(大笑|笑一个|哈哈|嘻嘻|笑死|乐死|开心点)/.test(u + a)) {
-      emotion = /(哈哈|笑死|大笑)/.test(u + a) ? 'laugh' : 'happy';
-    } else if (/(生气|哼|烦死|气死|凶一下|怒)/.test(u + a)) {
-      emotion = 'annoyed';
-    } else if (/(惊讶|哇|嚯|卧槽|哎哟|天哪|真的假的|居然)/.test(a) || /(惊讶|吓一跳)/.test(u)) {
-      emotion = 'surprised';
-    } else if (/(害羞|脸红|不好意思|夸你|真好看|可爱)/.test(u + a)) {
-      emotion = 'shy';
-    } else if (/(行|好|嗯|不错|喜欢|棒|有意思|挺好看|喜庆)/.test(a)) {
-      emotion = 'happy';
-    }
+    if (/(愣住|惊讶|吓一跳)/.test(u) && !/(什么表情)/.test(u)) emotion = 'surprised';
+    else if (/(生气|凶一下)/.test(u) && !/(什么表情)/.test(u)) emotion = 'annoyed';
+    else if (/(害羞|脸红)/.test(u) && !/(什么表情)/.test(u)) emotion = 'shy';
+    else if (/(笑一下|笑一个|大笑)/.test(u) && !/(什么表情)/.test(u)) emotion = 'laugh';
+    else emotion = tone.emotion;
   }
-
-  // 2. 日常自然伴随动作（杜绝僵硬站桩）
   if (!action) {
     if (emotion === 'sad') action = 'cry';
-    else if (/(行|嗯|对|没错|好的|行吧|确实|是啊|了解)/.test(a)) action = 'nod';
-    else if (/(才不|哪有|没有|不是|不行|别闹)/.test(a)) action = 'shake';
-    else if (/[？?]$/.test(a)) action = 'tilt';
+    else if (emotion === 'annoyed') action = 'hands_hips';
+    else if (emotion === 'surprised') action = 'flinch';
+    else if (emotion === 'laugh') action = 'giggle';
+    else if (emotion === 'wink') action = 'peace';
+    else if (emotion === 'sus') action = 'shrug';
+    else if (emotion === 'thinking') action = 'think_chin';
+    else if (emotion === 'excited') action = 'cheer';
+    else action = tone.action || 'nod';
   }
 
   return { emotion, action };
@@ -697,6 +744,7 @@ export class RealtimeCallEngine {
     this.onSidecarTask = typeof opts.onSidecarTask === 'function' ? opts.onSidecarTask : null;
     this.getGameStatus = typeof opts.getGameStatus === 'function' ? opts.getGameStatus : null;
     this.onStateChange = typeof opts.onStateChange === 'function' ? opts.onStateChange : null;
+    this.onClauseCue = typeof opts.onClauseCue === 'function' ? opts.onClauseCue : null;
     this.onUserTranscript = typeof opts.onUserTranscript === 'function' ? opts.onUserTranscript : null;
     this.onAiTranscript = typeof opts.onAiTranscript === 'function' ? opts.onAiTranscript : null;
     this.isVideoCall = opts.isVideoCall === true;
@@ -987,7 +1035,9 @@ export class RealtimeCallEngine {
   3) 如果对方点的是**不在曲库里的新歌、整首或续唱**：**必须先如实告知需要等一两分钟**（例如“这首我现找下伴奏准备一下，大概得等两三分钟呢，咱们先聊点别的，弄好了我直接唱给你听；要是等不及挂了电话我录完发你 QQ 语音”），绝不要说“这就来了你听听看”让对方干等！
   4) **严禁幻觉说“唱完啦”**：只要系统提示歌曲“仍在后台准备中”，说明一秒都还没开唱，绝对不要说“唱完啦/咋样/刚刚唱的”，也不要重复输出 [SING:...]！只有真正唱进听筒并收到“已完整唱完”提示后才能聊唱后感。
 - 【一起打游戏联动（Minecraft / 小丑牌等）】：如果系统提示你正连着游戏，且对方让你在游戏里做具体动作（如“跟我走/砍点木头/挖矿/把铁矿给我/过来救我/保护我/回家/开一下MC服/出这手牌”），正常自然答应一句，并在回复最末尾悄悄附 [GAME:简洁具体动作指令]（例如 [GAME:砍6根木头] 或 [GAME:保护主人]），系统会立刻操控你的游戏角色执行！${this.isVideoCall ? `
-- 【面对面视频通话表情与动作（3D 形象实时同步）】：你们正在打视频通话，对方能直接看到你的 3D 形象！每当你的语气带有明显情绪、或者对方让你做表情/动作（比如笑、哭、挥手、点头、摇头、歪头、往后退一点、凑近一点），**务必**在回复最末尾悄悄附带 [EMO:情绪]（happy/laugh/shy/surprised/thinking/annoyed/sad/gentle）和 [ACT:动作]（wave/nod/shake/tilt/lean_in/step_back/cry），系统会自动剥离绝不念出，并立刻控制你的 3D 角色做出来！` : ''}`
+- 【面对面视频通话自主表演导演（3D 形象实时活人感同步）】：你们正在打视频通话，对方能看见你全身的 3D 动作与微表情！**千万不要等对方点单才做表情**，你**每一句**回复都要根据自己这句话本身的真实语气（调侃、无语、开心、委屈、傲娇、惊讶、困倦、认真想事等），在回复最末尾悄悄附带最贴切的 [EMO:情绪] 和 [ACT:动作]（系统会自动剥离绝不念出）：
+  · 可选情绪：happy(开心) / laugh(大笑) / wink(俏皮眨眼) / smirk(坏笑调侃) / sus(无语半眯眼吐槽) / sad(委屈哭) / pout(鼓嘴傲娇) / annoyed(生气凶) / surprised(惊讶愣住) / shy(害羞) / thinking(琢磨) / sleepy(困倦晚安) / gentle(温柔) / excited(激动)
+  · 可选动作：wave(右手挥) / wave_left(左手挥) / wave_both(双手挥) / nod(点头) / shake(摇头) / tilt(歪头) / shrug(无奈摊手耸肩) / hands_hips(叉腰) / think_chin(托腮思考) / giggle(捂嘴笑) / peace(眨眼比耶) / cry(委屈低头搓眼) / flinch(吓一跳后仰) / lean_in(凑近镜头) / step_back(退后离远) / cheer(开心欢呼)` : ''}`
     ];
     if (ctx?.impression) {
       parts.push(`【你对「${this.callerName}」的长期印象（历史累积，注意核对日期）】\n${ctx.impression}`);
@@ -1978,6 +2028,14 @@ export class RealtimeCallEngine {
         for (let ci = 0; ci < clauses.length; ci++) {
           if (mySeq !== this._turnSeq || ac.signal.aborted) break;
           const clause = clauses[ci];
+          // 多分句语气实时转场：从第 2 句起按当句语气向 3D 前端下发与音频队列精准对齐的表情/动作切换
+          if (this.isVideoCall && ci > 0 && this.onClauseCue) {
+            const nextCue = inferClauseTone(clause, '');
+            if (nextCue.emotion && (nextCue.emotion !== cueEmotion || (nextCue.action && nextCue.action !== cueAction))) {
+              const delayMs = Math.max(0, Math.round(this._playQueueBytes / PCM24K_BYTES_PER_MS));
+              this.onClauseCue({ emotion: nextCue.emotion, action: nextCue.action, delayMs, clauseIdx: ci });
+            }
+          }
           const tTtsStart = Date.now();
           await streamDashscopeTts({
             text: clause,
@@ -2107,7 +2165,7 @@ export class RealtimeCallEngine {
       const primerParts = [];
       if (this._cachedContextPrimer) primerParts.push(this._cachedContextPrimer);
       if (recentRecap) {
-        primerParts.push(`[正在进行的${this.isVideoCall ? '3D 视频' : '语音/看屏'}通话前情（系统已自动卸掉之前看过的历史截图以保持极速响应，无缝自然接着聊，绝不要重新打招呼${this.isVideoCall ? '；做表情或动作时继续在句尾悄悄附 [EMO:happy/laugh/sad/shy/surprised/annoyed] 和 [ACT:wave/nod/shake/tilt/lean_in/step_back/cry]' : ''}）：\n${recentRecap}]`);
+        primerParts.push(`[正在进行的${this.isVideoCall ? '3D 视频' : '语音/看屏'}通话前情（系统已自动卸掉之前看过的历史截图以保持极速响应，无缝自然接着聊，绝不要重新打招呼${this.isVideoCall ? '；每句话根据真实语气继续在句尾附 [EMO:happy/laugh/wink/smirk/sus/sad/pout/annoyed/surprised/shy/thinking/sleepy/gentle/excited] 和 [ACT:wave/wave_left/wave_both/nod/shake/tilt/shrug/hands_hips/think_chin/giggle/peace/cry/flinch/lean_in/step_back/cheer]' : ''}）：\n${recentRecap}]`);
       }
 
       this.dshSessionId = newSid;

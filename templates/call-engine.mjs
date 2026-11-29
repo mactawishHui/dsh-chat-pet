@@ -75,8 +75,8 @@ function calcRms(buf) {
 function cleanSpokenText(raw) {
   let s = String(raw || '');
   s = s.replace(/\[(?:HANGUP|SILENT)\]/gi, '');
-  // 剥离大脑自发隐形工具标签（[LOOKUP:...] / [SEARCH:...] / [SING:...] / [GAME:...]），绝不念出来
-  s = s.replace(/\[(?:LOOKUP|SEARCH|SING|GAME)\s*:[^\]]*\]/gi, '');
+  // 剥离大脑自发隐形工具标签与视频通话表情/动作标签，绝不念出来
+  s = s.replace(/\[(?:LOOKUP|SEARCH|SING|GAME|EMO|ACT)\s*:[^\]]*\]/gi, '');
   // 剥离模型偶发幻觉吐出的裸 XML/JSON 工具调用标签，避免 TTS 把代码念出来
   s = s.replace(/<(?:tool_?call|search|function|invoke|call|thought|think)[\s\S]*$/i, '');
   s = s.replace(/\{[\s\S]*"(?:keyword|query|url|command)"[\s\S]*\}\s*$/i, '');
@@ -630,6 +630,10 @@ export class RealtimeCallEngine {
     this.onSummary = opts.onSummary || (async () => {});
     this.onSidecarTask = typeof opts.onSidecarTask === 'function' ? opts.onSidecarTask : null;
     this.getGameStatus = typeof opts.getGameStatus === 'function' ? opts.getGameStatus : null;
+    this.onStateChange = typeof opts.onStateChange === 'function' ? opts.onStateChange : null;
+    this.onUserTranscript = typeof opts.onUserTranscript === 'function' ? opts.onUserTranscript : null;
+    this.onAiTranscript = typeof opts.onAiTranscript === 'function' ? opts.onAiTranscript : null;
+    this.isVideoCall = opts.isVideoCall === true;
     this.defaultCity = String(opts.defaultCity || '').trim();
     this.screenEngine = opts.screenEngine || null;
     this.log = opts.log || console.log;
@@ -824,6 +828,9 @@ export class RealtimeCallEngine {
     this._pacerTimer = setInterval(() => {
       if (!this.active || this._ending) return;
       if (this._playQueueBytes <= 0) {
+        if (this._pacerActive && !this._ttsStreaming && !this._aiThinking && !this._inSpeech) {
+          this.onStateChange?.('idle', {});
+        }
         this._pacerActive = false;
         if (this._playingSongLabel) {
           const finishedLabel = this._playingSongLabel;
@@ -913,7 +920,8 @@ export class RealtimeCallEngine {
   2) 如果对方点的是上面**已在秒唱曲库里且模式与篇幅一致**的歌：直接自然简短答应一声（如“好，这首我熟”），说完 0 秒直接开唱。
   3) 如果对方点的是**不在曲库里的新歌、整首或续唱**：**必须先如实告知需要等一两分钟**（例如“这首我现找下伴奏准备一下，大概得等两三分钟呢，咱们先聊点别的，弄好了我直接唱给你听；要是等不及挂了电话我录完发你 QQ 语音”），绝不要说“这就来了你听听看”让对方干等！
   4) **严禁幻觉说“唱完啦”**：只要系统提示歌曲“仍在后台准备中”，说明一秒都还没开唱，绝对不要说“唱完啦/咋样/刚刚唱的”，也不要重复输出 [SING:...]！只有真正唱进听筒并收到“已完整唱完”提示后才能聊唱后感。
-- 【一起打游戏联动（Minecraft / 小丑牌等）】：如果系统提示你正连着游戏，且对方让你在游戏里做具体动作（如“跟我走/砍点木头/挖矿/把铁矿给我/过来救我/保护我/回家/开一下MC服/出这手牌”），正常自然答应一句，并在回复最末尾悄悄附 [GAME:简洁具体动作指令]（例如 [GAME:砍6根木头] 或 [GAME:保护主人]），系统会立刻操控你的游戏角色执行！`
+- 【一起打游戏联动（Minecraft / 小丑牌等）】：如果系统提示你正连着游戏，且对方让你在游戏里做具体动作（如“跟我走/砍点木头/挖矿/把铁矿给我/过来救我/保护我/回家/开一下MC服/出这手牌”），正常自然答应一句，并在回复最末尾悄悄附 [GAME:简洁具体动作指令]（例如 [GAME:砍6根木头] 或 [GAME:保护主人]），系统会立刻操控你的游戏角色执行！${this.isVideoCall ? `
+- 【面对面视频通话表情与动作（3D 形象同步）】：你们正在打视频通话，对方能看见你的 3D 形象！你可以根据当下真情实感，在回复最末尾悄悄附带 [EMO:情绪]（可选 happy/laugh/shy/surprised/thinking/annoyed/sad/gentle）和可选 [ACT:动作]（可选 nod/shake/wave/lean_in/tilt），系统会自动剥离绝不念出，并让你的 3D 形象实时同步笑、脸红、惊讶、点头、挥手或凑近看镜头。平淡闲聊时可以不加，绝不要机械每句硬加。` : ''}`
     ];
     if (ctx?.impression) {
       parts.push(`【你对「${this.callerName}」的长期印象（历史累积，注意核对日期）】\n${ctx.impression}`);
@@ -1144,6 +1152,7 @@ export class RealtimeCallEngine {
     }
     // 用户刚开口的瞬间，主动通知看屏端立刻抓一帧此刻最新画面，彻底消灭画面滞后
     this.screenEngine?.requestFreshFrame('voice_start');
+    this.onStateChange?.('listening', {});
 
     const asr = new ParaformerStream({
       apiKey: this._apiKey(),
@@ -1183,6 +1192,7 @@ export class RealtimeCallEngine {
     this._ttsStreaming = false;
     this._aiHasSpokenThisTurn = false;
     this._clearPlaybackQueue();
+    this.onStateChange?.('interrupted', { wasAudiblySpeaking });
     if (this.dshPendingTurn) {
       const p = this.dshPendingTurn;
       this.dshPendingTurn = null;
@@ -1220,6 +1230,8 @@ export class RealtimeCallEngine {
 
     this.log(`[call-engine] 👤 ${this.callerName}: "${text}" (asr=${asrMs}ms)`);
     this.transcript.push({ role: 'user', text, ts: Date.now() });
+    this.onUserTranscript?.(text);
+    this.onStateChange?.('thinking', { userText: text });
     this._lastActivityAt = Date.now();
 
     // 构造发给大脑的本轮输入（含打断感知、本地 0ms 梗库命中、异步旁路工具、60分钟软提醒）
@@ -1837,6 +1849,10 @@ export class RealtimeCallEngine {
       const recentCtx = this.transcript.filter((x) => x.role === 'user').slice(-3).map((x) => x.text).join(' | ');
       const brainSidecar = !isGreeting && !isWatchAlong ? parseBrainSidecarTag(fullReply, recentCtx) : null;
       const sidecarAction = brainSidecar ? this._dispatchBrainSidecar(brainSidecar) : null;
+      const emoM = fullReply.match(/\[EMO\s*:\s*([a-z_]+)\]/i);
+      const actM = fullReply.match(/\[ACT\s*:\s*([a-z_]+)\]/i);
+      const cueEmotion = emoM ? emoM[1].toLowerCase() : '';
+      const cueAction = actM ? actM[1].toLowerCase() : (isGreeting ? 'wave' : (wantHangup ? 'wave' : ''));
       let spoken = cleanSpokenText(fullReply);
       if (!spoken) {
         if (fillerTimer) clearTimeout(fillerTimer);
@@ -1870,6 +1886,8 @@ export class RealtimeCallEngine {
 
       this._pendingUserUtterance = '';
       this.transcript.push({ role: 'assistant', text: spoken, ts: Date.now() });
+      this.onAiTranscript?.(spoken, { emotion: cueEmotion, action: cueAction });
+      this.onStateChange?.('speaking', { text: spoken, emotion: cueEmotion, action: cueAction });
       if (this.screenEngine && (imageParts.length || isWatchAlong)) {
         this.screenEngine.recordAiComment(spoken, isWatchAlong ? 'watch_along' : 'screen_reply');
       }
@@ -2041,6 +2059,7 @@ export class RealtimeCallEngine {
     if (this._hangupTimer) { clearTimeout(this._hangupTimer); this._hangupTimer = null; }
     if (this._rotateTimer) { clearTimeout(this._rotateTimer); this._rotateTimer = null; }
     this._clearPlaybackQueue();
+    this.onStateChange?.('ended', {});
     this._turnAc?.abort();
     this._activeAsr?.abort();
     this.dshStreamAc?.abort();

@@ -50,6 +50,7 @@ export class QQScreenShareAdapter {
     this._callWid = '';
     this._baselineWids = new Set();
     this._activeShareWin = null;
+    this._captureVideoCall = false;
   }
 
   async _dockerCmd(cmd, timeoutMs = 5000) {
@@ -129,24 +130,29 @@ export class QQScreenShareAdapter {
     };
   }
 
-  async start(callWid = '', { forceShareWin = null } = {}) {
+  async start(callWid = '', { forceShareWin = null, captureVideoCall = false } = {}) {
     if (this._running) {
       if (forceShareWin) {
         this._forceShareWin = forceShareWin;
         this._activeShareWin = forceShareWin;
+      }
+      if (captureVideoCall) {
+        this._captureVideoCall = true;
       }
       return;
     }
     this._running = true;
     this._callWid = String(callWid || '');
     this._forceShareWin = forceShareWin || null;
+    this._captureVideoCall = Boolean(captureVideoCall);
     const wins = await this._listQQWindows();
     this._baselineWids = new Set(wins.filter((w) => !forceShareWin || w.wid !== forceShareWin.wid).map((w) => w.wid));
     this._activeShareWin = forceShareWin || null;
-    this.log(`[qq-screen] 已挂载通话屏幕共享监测 (baseline=${this._baselineWids.size} 窗口, callWid=${this._callWid || '?'}${forceShareWin ? `, locked=${forceShareWin.wid}(${forceShareWin.w}x${forceShareWin.h})` : ''})`);
+    this.log(`[qq-screen] 已挂载通话画面监测 (baseline=${this._baselineWids.size} 窗口, callWid=${this._callWid || '?'}${this._captureVideoCall ? ', videoCall=on' : ''}${forceShareWin ? `, locked=${forceShareWin.wid}(${forceShareWin.w}x${forceShareWin.h})` : ''})`);
     this._timer = setInterval(() => this._tick(), this.pollIntervalMs);
     this._timer.unref?.();
     if (forceShareWin) setTimeout(() => this._tick(), 300);
+    else if (this._captureVideoCall) setTimeout(() => this._tick(), 1200);
   }
 
   stop() {
@@ -155,6 +161,7 @@ export class QQScreenShareAdapter {
     if (this._timer) { clearInterval(this._timer); this._timer = null; }
     this._activeShareWin = null;
     this._forceShareWin = null;
+    this._captureVideoCall = false;
     if (this.screenEngine.getLatestFrame()?.source === 'qq-screen') {
       this.screenEngine.clear('qq_call_ended');
     }
@@ -179,6 +186,11 @@ export class QQScreenShareAdapter {
     if (this._callWid) {
       const expanded = wins.find((w) => w.wid === this._callWid && (w.w >= 450 || w.h >= 680));
       if (expanded) return expanded;
+    }
+    // 4. Endpoint A：QQ 原生单向视频通话兼容模式（用户开镜头、小鲸鲸不开镜头），直接抓取通话窗对方视频画面
+    if (this._captureVideoCall && this._callWid) {
+      const videoWin = wins.find((w) => w.wid === this._callWid && w.w >= 260 && w.h >= 260);
+      if (videoWin) return videoWin;
     }
     return null;
   }
@@ -210,15 +222,16 @@ export class QQScreenShareAdapter {
         }
         return;
       }
+      const isVideoFeed = Boolean(this._captureVideoCall && target.wid === this._callWid && !/共享|screen/i.test(target.title));
       if (!this._activeShareWin || this._activeShareWin.wid !== target.wid) {
-        this.log(`[qq-screen] 检测到 QQ 屏幕共享画面: wid=${target.wid} "${target.title}" ${target.w}x${target.h}+${target.x}+${target.y}`);
+        this.log(`[qq-screen] 检测到 ${isVideoFeed ? 'QQ 视频通话对方镜头' : 'QQ 屏幕共享'}画面: wid=${target.wid} "${target.title}" ${target.w}x${target.h}+${target.x}+${target.y}`);
       }
       this._activeShareWin = target;
       const jpeg = await this._captureWindowJpeg(target);
       if (jpeg) {
         this.screenEngine.pushFrame(jpeg, {
           source: 'qq-screen',
-          label: 'QQ屏幕共享',
+          label: isVideoFeed ? 'QQ视频通话对方镜头' : 'QQ屏幕共享',
           width: target.w,
           height: target.h
         });

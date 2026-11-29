@@ -14,11 +14,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { WebSocket, WebSocketServer } from 'ws';
+import { renderVideoCallHtml } from './video-call-ui.mjs';
 
 const BRIDGE_CONFIG_PATH = process.env.QQ_BRIDGE_CONFIG || '/opt/qq-bridge/config.json';
 const STATE_DIR = process.env.QQ_BRIDGE_STATE_DIR || '/opt/qq-bridge/state';
+const ASSETS_DIR = process.env.PET_ASSETS_DIR || '/opt/qq-bridge/assets';
+const VENDOR_THREE_DIR = path.join(ASSETS_DIR, 'vendor-pkg', 'node_modules', 'three');
+const VENDOR_VRM_DIR = path.join(ASSETS_DIR, 'vendor-pkg', 'node_modules', '@pixiv', 'three-vrm');
+const AVATARS_DIR = process.env.PET_AVATARS_DIR || path.join(ASSETS_DIR, 'avatars');
 const CONSOLE_TOKEN_PATH = path.join(STATE_DIR, 'console-token');
 const AUTH_FILE_PATH = path.join(STATE_DIR, 'portal-auth.json');
 const TLS_DIR = path.join(STATE_DIR, 'portal-tls');
@@ -282,9 +288,11 @@ function renderPortalHtml() {
   .pill.warn { color:var(--warn); border-color:#e6a23c55; background:#e6a23c14; }
   .pill.accent { color:#8bc2ff; border-color:#4e9eff55; background:#4e9eff14; }
 
-  .tabs { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; background:var(--card); border:1px solid var(--line); padding:6px; border-radius:14px; margin-bottom:16px; position:sticky; top:8px; z-index:20; backdrop-filter:blur(10px); }
-  .tabBtn { background:transparent; border:1px solid transparent; padding:10px 8px; border-radius:10px; color:var(--muted); font-size:14px; font-weight:600; }
+  .tabs { display:grid; grid-template-columns:repeat(auto-fit,minmax(108px,1fr)); gap:8px; background:var(--card); border:1px solid var(--line); padding:6px; border-radius:14px; margin-bottom:16px; position:sticky; top:8px; z-index:20; backdrop-filter:blur(10px); }
+  .tabBtn { background:transparent; border:1px solid transparent; padding:10px 8px; border-radius:10px; color:var(--muted); font-size:14px; font-weight:600; text-decoration:none; text-align:center; display:inline-flex; align-items:center; justify-content:center; }
   .tabBtn.active { background:linear-gradient(135deg,#214175,#2d2b66); border-color:#4e9eff66; color:#fff; }
+  .tabBtn.videoLink { background:linear-gradient(135deg,#174a38,#1c4b6e); border-color:#36c76c55; color:#d8ffe9; }
+  .tabBtn.videoLink:hover { border-color:#36c76c; color:#fff; }
 
   .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; margin-bottom:14px; }
   .card h2 { margin:0 0 6px; font-size:16px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
@@ -376,6 +384,7 @@ function renderPortalHtml() {
 
   <div class="tabs">
     <button class="tabBtn active" data-tab="wl">👥 白名单</button>
+    <a class="tabBtn videoLink" href="/video">📹 3D视频通话</a>
     <button class="tabBtn" data-tab="screen">🖥️ 看屏三通道</button>
     <button class="tabBtn" data-tab="game">🎮 游戏伴侣</button>
     <button class="tabBtn" data-tab="status">⚙️ 状态与安全</button>
@@ -659,10 +668,10 @@ function showApp() {
 
 // Tab 切换
 let gamePollTimer = null;
-document.querySelectorAll('.tabBtn').forEach(btn => {
+document.querySelectorAll('.tabBtn[data-tab]').forEach(btn => {
   btn.onclick = () => {
     const t = btn.dataset.tab;
-    document.querySelectorAll('.tabBtn').forEach(b => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.tabBtn[data-tab]').forEach(b => b.classList.toggle('active', b === btn));
     ['wl', 'screen', 'game', 'status'].forEach(id => $('tab-' + id).classList.toggle('hidden', id !== t));
     if (t === 'status') loadOverview();
     if (t === 'wl') loadWhitelists();
@@ -687,6 +696,11 @@ $('loginForm').onsubmit = async (e) => {
       body: JSON.stringify({ username: $('loginUser').value.trim(), password: $('loginPass').value })
     });
     $('loginPass').value = '';
+    const nextPath = new URLSearchParams(location.search).get('next') || '';
+    if (nextPath && nextPath.startsWith('/') && !nextPath.startsWith('//')) {
+      location.href = nextPath;
+      return;
+    }
     toast('登录成功');
     showApp();
   } catch (err) {
@@ -1476,16 +1490,137 @@ function isIpLocked(ip) {
   return cur.count >= LOGIN_MAX_FAILS;
 }
 
+const STATIC_MIME = {
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.vrm': 'model/gltf-binary',
+  '.glb': 'model/gltf-binary',
+  '.wasm': 'application/wasm',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.svg': 'image/svg+xml'
+};
+
+function serveStaticFile(req, res, rootDir, rawRelPath, { cacheControl = 'public, max-age=604800', compressible = true } = {}) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(String(rawRelPath || '')).replace(/^\/+/, '');
+  } catch {
+    sendJson(res, { ok: false, error: 'bad path' }, 400);
+    return;
+  }
+  if (!decoded || decoded.includes('\0')) {
+    sendJson(res, { ok: false, error: 'not found' }, 404);
+    return;
+  }
+  const absRoot = path.resolve(rootDir);
+  const absFile = path.resolve(absRoot, decoded);
+  if (absFile !== absRoot && !absFile.startsWith(absRoot + path.sep)) {
+    sendJson(res, { ok: false, error: 'forbidden' }, 403);
+    return;
+  }
+  let st;
+  try {
+    st = fs.statSync(absFile);
+    if (!st.isFile()) throw new Error('not a file');
+  } catch {
+    sendJson(res, { ok: false, error: 'not found' }, 404);
+    return;
+  }
+
+  const ext = path.extname(absFile).toLowerCase();
+  const mime = STATIC_MIME[ext] || 'application/octet-stream';
+  const etag = `W/"${st.size}-${Math.floor(st.mtimeMs)}"`;
+
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cache-Control', cacheControl);
+  res.setHeader('ETag', etag);
+
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304);
+    res.end();
+    return;
+  }
+
+  const acceptGzip = compressible && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+  if (acceptGzip) {
+    const gzFile = `${absFile}.gz`;
+    let gzStat = null;
+    try {
+      const s = fs.statSync(gzFile);
+      if (s.isFile() && s.mtimeMs >= st.mtimeMs) gzStat = s;
+    } catch {}
+    res.setHeader('Vary', 'Accept-Encoding');
+    if (gzStat) {
+      res.writeHead(200, {
+        'content-type': mime,
+        'content-encoding': 'gzip',
+        'content-length': gzStat.size
+      });
+      fs.createReadStream(gzFile).pipe(res);
+      return;
+    }
+    res.writeHead(200, {
+      'content-type': mime,
+      'content-encoding': 'gzip'
+    });
+    fs.createReadStream(absFile).pipe(zlib.createGzip({ level: 6 })).pipe(res);
+    return;
+  }
+
+  res.writeHead(200, {
+    'content-type': mime,
+    'content-length': st.size
+  });
+  fs.createReadStream(absFile).pipe(res);
+}
+
 const server = https.createServer({ key: tlsInfo.key, cert: tlsInfo.cert }, async (req, res) => {
   try {
     const urlObj = new URL(req.url || '/', `https://${req.headers.host || 'localhost'}`);
     const pathname = urlObj.pathname;
 
-    // 1. 主页 HTML
+    // 1. 主页 HTML / 手机 3D 视频通话全屏页 / PWA Manifest / 自托管 3D 引擎库
     if (req.method === 'GET' && (pathname === '/' || pathname === '/screen')) {
       setSecurityHeaders(res, true);
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(renderPortalHtml());
+      return;
+    }
+    if (req.method === 'GET' && pathname === '/video') {
+      setSecurityHeaders(res, true);
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(renderVideoCallHtml());
+      return;
+    }
+    if (req.method === 'GET' && pathname === '/manifest-video.json') {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.writeHead(200, { 'content-type': 'application/manifest+json; charset=utf-8' });
+      res.end(JSON.stringify({
+        name: '小鲸鲸 · 3D 视频通话',
+        short_name: '小鲸鲸视频',
+        start_url: '/video',
+        display: 'standalone',
+        orientation: 'portrait',
+        background_color: '#0b1020',
+        theme_color: '#0b1020'
+      }, null, 2));
+      return;
+    }
+    if (req.method === 'GET' && pathname.startsWith('/vendor/three/')) {
+      serveStaticFile(req, res, VENDOR_THREE_DIR, pathname.slice('/vendor/three/'.length), {
+        cacheControl: 'public, max-age=604800'
+      });
+      return;
+    }
+    if (req.method === 'GET' && pathname.startsWith('/vendor/three-vrm/')) {
+      serveStaticFile(req, res, VENDOR_VRM_DIR, pathname.slice('/vendor/three-vrm/'.length), {
+        cacheControl: 'public, max-age=604800'
+      });
       return;
     }
 
@@ -1637,7 +1772,39 @@ const server = https.createServer({ key: tlsInfo.key, cert: tlsInfo.cert }, asyn
       return sendJson(res, upd.json);
     }
 
-    // 5. 看屏 HTTP 接口透传（仅限安全子路径）
+    // 5. 看屏与 3D 视频通话 HTTP 接口与模型分发（严格鉴权）
+    if (req.method === 'GET' && pathname.startsWith('/avatars/')) {
+      serveStaticFile(req, res, AVATARS_DIR, pathname.slice('/avatars/'.length), {
+        cacheControl: 'private, max-age=604800'
+      });
+      return;
+    }
+    if (req.method === 'GET' && (pathname === '/api/video/status' || pathname === '/api/video/avatars')) {
+      const r = await fetchJsonSafe(`${cur.callBase}${pathname}`, { headers: internalHeaders });
+      return sendJson(res, r.json || { ok: false, error: 'qq-call 未响应' }, r.status || 502);
+    }
+    if (req.method === 'POST' && pathname === '/api/video/avatars/upload') {
+      if (!checkSameOrigin(req)) return sendJson(res, { ok: false, error: '非法来源' }, 403);
+      const upReq = http.request({
+        hostname: '127.0.0.1',
+        port: cur.callPort,
+        path: `${pathname}${urlObj.search}`,
+        method: 'POST',
+        headers: {
+          ...(internalTok ? { 'X-Console-Token': internalTok } : {}),
+          ...(req.headers['x-avatar-filename'] ? { 'X-Avatar-Filename': req.headers['x-avatar-filename'] } : {}),
+          'content-type': req.headers['content-type'] || 'application/octet-stream',
+          ...(req.headers['content-length'] ? { 'content-length': req.headers['content-length'] } : {})
+        }
+      }, (upRes) => {
+        setSecurityHeaders(res, false);
+        res.writeHead(upRes.statusCode || 200, { 'content-type': upRes.headers['content-type'] || 'application/json; charset=utf-8' });
+        upRes.pipe(res);
+      });
+      upReq.on('error', () => sendJson(res, { ok: false, error: 'qq-call 未运行' }, 502));
+      req.pipe(upReq);
+      return;
+    }
     if (pathname === '/api/screen/status' && req.method === 'GET') {
       const r = await fetchJsonSafe(`${cur.callBase}/api/screen/status`, { headers: internalHeaders });
       return sendJson(res, r.json || { ok: false }, r.status);
@@ -1707,15 +1874,16 @@ const wss = new WebSocketServer({ noServer: true, maxPayload: 3 * 1024 * 1024 })
 
 server.on('upgrade', (req, socket, head) => {
   const urlObj = new URL(req.url || '/', 'https://localhost');
-  if (urlObj.pathname === '/ws/screen') {
+  if (urlObj.pathname === '/ws/screen' || urlObj.pathname === '/ws/video') {
     const session = getValidSession(req);
     if (!session || !checkSameOrigin(req)) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       socket.destroy();
       return;
     }
+    const ch = urlObj.pathname === '/ws/video' ? 'video' : 'screen';
     wss.handleUpgrade(req, socket, head, (clientWs) => {
-      wss.emit('connection', clientWs, req, 'screen');
+      wss.emit('connection', clientWs, req, ch);
     });
     return;
   }
@@ -1742,7 +1910,9 @@ wss.on('connection', (clientWs, req, channel = 'screen') => {
   const tok = readConsoleToken();
   const upstreamUrl = channel === 'neuro'
     ? `ws://127.0.0.1:${cur.gamePort}/ws/neuro?token=${encodeURIComponent(tok)}`
-    : `ws://127.0.0.1:${cur.callPort}/ws/screen?token=${encodeURIComponent(tok)}`;
+    : channel === 'video'
+      ? `ws://127.0.0.1:${cur.callPort}/ws/video?token=${encodeURIComponent(tok)}`
+      : `ws://127.0.0.1:${cur.callPort}/ws/screen?token=${encodeURIComponent(tok)}`;
   const upstreamWs = new WebSocket(upstreamUrl, { maxPayload: 3 * 1024 * 1024 });
   const pendingToUp = [];
 

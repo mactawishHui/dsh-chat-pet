@@ -19,6 +19,7 @@ import { lookupMeme } from './surf-kb.mjs';
 import { serperGoogleSearch } from './reverse-image.mjs';
 import { ScreenVisionEngine } from './screen-vision-engine.mjs';
 import { attachScreenWebEndpoint } from './screen-web-endpoint.mjs';
+import { attachVideoWebEndpoint } from './video-web-endpoint.mjs';
 import { QQScreenShareAdapter } from './qq-screen-adapter.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -232,7 +233,7 @@ async function inspectIncomingCallCard(win) {
             { type: 'image_url', image_url: { url: `data:image/png;base64,${b64}` } },
             {
               type: 'text',
-              text: '这是 QQ 来电界面截图。请严格只输出 JSON 对象：{"isIncoming": 布尔值(底部是否有绿色接听按钮), "isGroupCall": 布尔值(是否为多人/群通话邀请), "callerName": "头像下方显示的来电人昵称文字（原样照抄，看不到留空）", "hasErrorModal": 布尔值(是否有“异常提示/我知道了”白框弹窗)}。只输出 JSON。'
+              text: '这是 QQ 来电界面截图。请严格只输出 JSON 对象：{"isIncoming": 布尔值(底部是否有绿色接听按钮), "isVideoCall": 布尔值(是否显示“视频通话”字样或摄像头图标), "isGroupCall": 布尔值(是否为多人/群通话邀请), "callerName": "头像下方显示的来电人昵称文字（原样照抄，看不到留空）", "hasErrorModal": 布尔值(是否有“异常提示/我知道了”白框弹窗)}。只输出 JSON。'
             }
           ]
         }
@@ -375,6 +376,7 @@ class NativeQQCallDaemon {
 
   _startHttpServer(port, cfg) {
     let handleScreenHttp = null;
+    let handleVideoHttp = null;
     const srv = http.createServer(async (req, res) => {
       try {
         const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
@@ -395,7 +397,8 @@ class NativeQQCallDaemon {
             dailyLimitMin: curCfg.dailyLimitMin,
             currentCall: this.currentCall,
             recentCalls: this.recentCalls.slice(-10),
-            screen: this.screenEngine.getStatus()
+            screen: this.screenEngine.getStatus(),
+            videoCall: handleVideoHttp?.getStatus ? handleVideoHttp.getStatus() : { active: false }
           }, null, 2));
           return;
         }
@@ -487,13 +490,17 @@ class NativeQQCallDaemon {
           const chunks = [];
           for await (const c of req) chunks.push(c);
           const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-          const spoken = this.state === 'in_call' && this.engine
-            ? await this.engine.handleGameEvent(body).catch(() => false)
+          const activeEng = (this.state === 'in_call' && this.engine)
+            ? this.engine
+            : (handleVideoHttp?.getActiveEngine?.() || null);
+          const spoken = activeEng
+            ? await activeEng.handleGameEvent(body).catch(() => false)
             : false;
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: true, inCall: this.state === 'in_call', spoken: Boolean(spoken) }));
+          res.end(JSON.stringify({ ok: true, inCall: Boolean(activeEng), spoken: Boolean(spoken) }));
           return;
         }
+        if (handleVideoHttp && await handleVideoHttp(req, res)) return;
         if (handleScreenHttp && await handleScreenHttp(req, res)) return;
         res.writeHead(404);
         res.end('not found');
@@ -513,8 +520,25 @@ class NativeQQCallDaemon {
       ttsUrl: String(cfg.raw.draw?.serviceUrl || 'http://127.0.0.1:3210'),
       log
     });
+    handleVideoHttp = attachVideoWebEndpoint(srv, {
+      getConfig: () => loadConfig(),
+      getToken: () => readConsoleToken(),
+      isQqCallBusy: () => this.state === 'in_call' || this.state === 'ringing',
+      getGameStatus: () => this._getGameStatus(loadConfig()),
+      getContext: (qq) => this._getBridgeContext(loadConfig(), qq),
+      onSummary: (report) => this._reportCallSummary(loadConfig(), report),
+      onSidecarTask: (task, ctx) => this._runSidecarTask(task, {
+        uin: ctx.uin,
+        callerName: ctx.callerName,
+        originEngine: ctx.engine,
+        cfg: loadConfig(),
+        isQqNative: false
+      }),
+      dashscopeKeyFile: DASHSCOPE_KEY_PATH,
+      log
+    });
     srv.listen(port, '127.0.0.1', () => {
-      log(`[call-adapter] 状态与看屏控制台监听 http://127.0.0.1:${port}/health | /screen`);
+      log(`[call-adapter] 状态、看屏与 3D 视频通话引擎监听 http://127.0.0.1:${port}/health | /screen | /ws/video`);
     });
   }
 
@@ -635,22 +659,41 @@ class NativeQQCallDaemon {
       return;
     }
 
+    const isVideoCall = Boolean(card.isVideoCall);
+
     // 模拟真人接听节奏（额外随机延迟 400–1100ms）
     const extraDelay = 400 + Math.floor(Math.random() * 700);
     await sleep(extraDelay);
 
     const accX = stillThere.x + 114;
     const accY = stillThere.y + 508;
-    log(`[call-adapter] ✅ 白名单命中 ${matched.uin} (${matched.matchedName})，点击接听 (${accX}, ${accY})`);
+    log(`[call-adapter] ✅ 白名单命中 ${matched.uin} (${matched.matchedName}) [${isVideoCall ? 'QQ单向视频通话' : 'QQ语音通话'}]，点击接听 (${accX}, ${accY})`);
     await dockerExec(`DISPLAY=:1 xdotool windowactivate --sync ${stillThere.wid} 2>/dev/null || true; sleep 0.1; DISPLAY=:1 xdotool mousemove ${accX} ${accY} click 1`);
     await sleep(1600);
 
-    // 确认接通（窗口仍存在）
-    const activeWin = await findCallWindow();
+    // 确认接通（窗口仍存在；视频来电若因容器无摄像头弹出“异常提示/我知道了”白框则顺手点掉，保持小鲸鲸关镜只看对方）
+    let activeWin = await findCallWindow();
+    if (!activeWin && isVideoCall) {
+      const probe = await this.qqScreenAdapter.probe();
+      const bigWin = (probe.windows || [])
+        .filter((w) => w.wid === stillThere.wid || (w.w >= 340 && w.h >= 500))
+        .sort((a, b) => (b.w * b.h) - (a.w * a.h))[0];
+      if (bigWin) activeWin = { wid: bigWin.wid, x: bigWin.x, y: bigWin.y, w: bigWin.w, h: bigWin.h };
+    }
     if (!activeWin) {
       log('[call-adapter] 点击接听后窗口消失，可能已超时');
       this.state = 'idle';
       return;
+    }
+    if (isVideoCall) {
+      const postCard = await inspectIncomingCallCard(activeWin).catch(() => null);
+      if (postCard?.hasErrorModal) {
+        const postOkX = activeWin.x + 288;
+        const postOkY = activeWin.y + 374;
+        log(`[call-adapter] 视频通话接听后检测到无摄像头提示弹窗，自动点击「我知道了」(${postOkX}, ${postOkY})`);
+        await dockerExec(`DISPLAY=:1 xdotool windowactivate --sync ${activeWin.wid} 2>/dev/null || true; sleep 0.1; DISPLAY=:1 xdotool mousemove ${postOkX} ${postOkY} click 1`).catch(() => {});
+        await sleep(350);
+      }
     }
 
     // 启动全双工音频管道与通话引擎
@@ -659,7 +702,8 @@ class NativeQQCallDaemon {
     this.currentCall = {
       uin: matched.uin,
       callerName: matched.matchedName,
-      startedAt: new Date().toISOString()
+      startedAt: new Date().toISOString(),
+      mode: isVideoCall ? 'qq_video' : 'qq_voice'
     };
 
     // Layer-2 接听后 3 秒做 UIN 二次防伪复核
@@ -675,7 +719,7 @@ class NativeQQCallDaemon {
       }
     }, 3000).unref?.();
 
-    await this._startEngineAndAudio(matched.uin, matched.matchedName, cfg);
+    await this._startEngineAndAudio(matched.uin, matched.matchedName, cfg, { captureVideoCall: isVideoCall });
   }
 
   /**
@@ -818,7 +862,208 @@ class NativeQQCallDaemon {
     return p;
   }
 
-  async _startEngineAndAudio(uin, callerName, cfg, { forceShareWin = null } = {}) {
+  async _getGameStatus(cfg) {
+    try {
+      const gameBase = `http://127.0.0.1:${Number(cfg.raw?.game?.port || 3350)}`;
+      const token = readConsoleToken();
+      const r = await fetch(`${gameBase}/api/game/status`, {
+        headers: token ? { 'X-Console-Token': token } : {},
+        signal: AbortSignal.timeout(800),
+      });
+      if (r.ok) return await r.json();
+    } catch {}
+    return null;
+  }
+
+  async _getBridgeContext(cfg, qq) {
+    try {
+      const token = readConsoleToken();
+      const res = await fetch(`${cfg.bridgeBase}/api/call/context?qq=${encodeURIComponent(qq)}`, {
+        headers: token ? { 'X-Console-Token': token } : {},
+        signal: AbortSignal.timeout(5000)
+      });
+      if (res.ok) return await res.json();
+    } catch (err) {
+      log(`[call-adapter] 拉取 qq-bridge 上下文失败: ${err?.message ?? err}`);
+    }
+    return {};
+  }
+
+  async _reportCallSummary(cfg, report) {
+    this.recentCalls.push({
+      callerId: report.callerId,
+      callerName: report.callerName,
+      startedAt: report.startedAt,
+      durationSec: report.durationSec,
+      turns: report.turns,
+      avgLatencyMs: report.avgLatencyMs,
+      summary: report.summary
+    });
+    if (this.recentCalls.length > 20) this.recentCalls = this.recentCalls.slice(-20);
+    try {
+      const token = readConsoleToken();
+      await fetch(`${cfg.bridgeBase}/api/call/summary`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(token ? { 'X-Console-Token': token } : {})
+        },
+        body: JSON.stringify(report),
+        signal: AbortSignal.timeout(8000)
+      });
+    } catch (err) {
+      log(`[call-adapter] 写回通话摘要到 qq-bridge 失败: ${err?.message ?? err}`);
+    }
+  }
+
+  async _runSidecarTask(task, { uin, callerName, originEngine, cfg, isQqNative = true }) {
+    if (task.kind === 'game' || task.kind === 'game_fast') {
+      try {
+        const gameBase = `http://127.0.0.1:${Number(cfg.raw?.game?.port || 3350)}`;
+        const token = readConsoleToken();
+        const r = await fetch(`${gameBase}/api/game/command`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            ...(token ? { 'X-Console-Token': token } : {}),
+          },
+          body: JSON.stringify({
+            from: callerName,
+            text: task.query,
+            via: task.kind === 'game_fast' ? 'voice_fast' : 'voice',
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const d = await r.json().catch(() => null);
+        if (d?.needsVoiceReport && d?.reply) return d.reply;
+        return '';
+      } catch (err) {
+        log(`[call-adapter] 游戏指令转发失败: ${err?.message ?? err}`);
+        return '';
+      }
+    }
+    if (task.kind === 'remember') {
+      const token = readConsoleToken();
+      const res = await fetch(`${cfg.bridgeBase}/api/call/note`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(token ? { 'X-Console-Token': token } : {})
+        },
+        body: JSON.stringify({ callerId: uin, callerName, text: task.query }),
+        signal: AbortSignal.timeout(4000)
+      });
+      if (res.ok) return `已把「${task.query}」记进长期提醒事项，之后聊 QQ 也能记得`;
+      return '';
+    }
+    if (task.kind === 'weather') {
+      const w = await fetchCityWeather(task.city);
+      return w?.summary || `暂时没查到${task.city}的实时天气`;
+    }
+    if (task.kind === 'meme') {
+      const r = await lookupMeme(task.query, { allowLive: true, fetchImage: false, context: task.context || '', log });
+      const top = r?.items?.[0];
+      if (!top) return `没查到「${task.query}」的确切出处`;
+      const rep = Array.isArray(top.replies) && top.replies.length ? `；常用接梗：${top.replies[0]}` : '';
+      return `「${top.name}」：${top.meaning || top.origin || ''}${rep}`.slice(0, 200);
+    }
+    if (task.kind === 'web_search') {
+      const hits = await serperGoogleSearch(task.query, { num: 3 });
+      if (!Array.isArray(hits) || !hits.length) return `网上暂时没搜到「${task.query}」的明确结果`;
+      return hits.slice(0, 2).map((h) => `${h.title}（${String(h.snippet || '').slice(0, 70)}）`).join('；');
+    }
+    if (task.kind === 'sing') {
+      const targetUin = uin;
+      const ttsSvc = String(cfg.raw?.sing?.serviceUrl || 'http://127.0.0.1:3210').replace(/\/+$/, '');
+      const endpoint = task.isOriginal ? `${ttsSvc}/song` : `${ttsSvc}/cover`;
+      const payload = task.isOriginal
+        ? {
+            lyrics: '[verse]\n晚风轻轻吹过窗台\n和你电话里聊着天发呆\n[chorus]\n今天也要开开心心呀\n跑调了也不许笑我啦',
+            tags: 'chinese pop, cute sweet female vocal, light and fresh, acoustic guitar and ukulele, gentle, warm, 92bpm',
+            duration: 46,
+            mode: task.mode || 'bedroom_bgm',
+            level: 'natural',
+            framing: false,
+          }
+        : {
+            song: task.song,
+            artist: task.artist || '',
+            bvid: task.bvid || '',
+            mode: task.mode || 'bedroom_bgm',
+            length: task.length || 'half',
+            continueFromSec: task.continueFromSec ?? null,
+            pitchChange: task.pitchChange !== undefined && task.pitchChange !== null ? Number(task.pitchChange) : null,
+            level: 'natural',
+            framing: false,
+            useCache: true,
+          };
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(780000),
+      });
+      const gen = await res.json().catch(() => ({}));
+      if (!res.ok || !gen.ok || !gen.file) {
+        const errMsg = String(gen?.error || `HTTP ${res.status}`).slice(0, 180);
+        log(`[call-adapter] 唱歌接口返回失败 (${task.label}): ${errMsg}`);
+        if (/唱到最后一句|没有后面/.test(errMsg)) return errMsg;
+        if (/未找到|搜不到|暂无|歌名|找不到/.test(errMsg)) {
+          return `刚搜了一圈没找着${task.song ? `《${task.song}》` : '这首歌'}的原唱伴奏，要不换一首？`;
+        }
+        return `刚准备${task.song ? `《${task.song}》` : '这首歌'}的时候云端处理卡壳超时了，这首我先欠着，要不你先点首我曲库里熟的歌`;
+      }
+      const stillInSameCall = isQqNative
+        ? (this.state === 'in_call' && this.engine === originEngine)
+        : Boolean(originEngine?.active);
+      if (stillInSameCall) {
+        return {
+          type: 'audio',
+          file: gen.file,
+          cached: Boolean(gen.cached),
+          durationSec: Number(gen.durationSec) || 0,
+          songEndSec: Number(gen.songEndSec) || 0,
+          totalDurSec: Number(gen.totalDurSec) || 0,
+          hasMoreAfter: Boolean(gen.hasMoreAfter),
+          pitchChange: Number.isFinite(gen.pitchChange) ? gen.pitchChange : null,
+          bvid: gen.bvid || '',
+          artist: gen.artist || '',
+          label: task.label,
+        };
+      }
+      if (task.seq && originEngine && task.seq !== originEngine._singSeq) {
+        log(`[call-adapter] 电话已挂断，跳过已被覆盖的旧点歌 ${task.label} (seq=${task.seq}/${originEngine._singSeq})`);
+        return '';
+      }
+      if (/^\d{5,15}$/.test(String(targetUin || ''))) {
+        try {
+          const token = readConsoleToken();
+          const segs = Array.isArray(gen.segments) && gen.segments.length ? gen.segments : [gen.file];
+          let allOk = true;
+          for (let si = 0; si < segs.length; si++) {
+            if (si > 0) await sleep(800);
+            const sendRes = await fetch(`${cfg.bridgeBase}/api/send/voice`, {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                ...(token ? { 'X-Console-Token': token } : {}),
+              },
+              body: JSON.stringify({ target: `private:${targetUin}`, file: segs[si] }),
+              signal: AbortSignal.timeout(30000),
+            });
+            if (!sendRes.ok) allOk = false;
+          }
+          log(`[call-adapter] 电话已挂断，已把刚录好的${task.label}转成 ${segs.length} 条 QQ 语音发给 ${targetUin} (ok=${allOk})`);
+        } catch (err) {
+          log(`[call-adapter] 挂断后转 QQ 语音失败: ${err?.message ?? err}`);
+        }
+      }
+      return '';
+    }
+    return '';
+  }
+
+  async _startEngineAndAudio(uin, callerName, cfg, { forceShareWin = null, captureVideoCall = false } = {}) {
     this._spawnPacat();
 
     this.engine = new RealtimeCallEngine({
@@ -833,167 +1078,15 @@ class NativeQQCallDaemon {
       silenceHangupSec: cfg.silenceHangupSec,
       defaultCity: cfg.defaultCity,
       screenEngine: this.screenEngine,
-      getGameStatus: async () => {
-        try {
-          const gameBase = `http://127.0.0.1:${Number(cfg.raw?.game?.port || 3350)}`;
-          const token = readConsoleToken();
-          const r = await fetch(`${gameBase}/api/game/status`, {
-            headers: token ? { 'X-Console-Token': token } : {},
-            signal: AbortSignal.timeout(800),
-          });
-          if (r.ok) return await r.json();
-        } catch {}
-        return null;
-      },
+      getGameStatus: () => this._getGameStatus(cfg),
       log,
-      onSidecarTask: async (task) => {
-        if (task.kind === 'game' || task.kind === 'game_fast') {
-          try {
-            const gameBase = `http://127.0.0.1:${Number(cfg.raw?.game?.port || 3350)}`;
-            const token = readConsoleToken();
-            const r = await fetch(`${gameBase}/api/game/command`, {
-              method: 'POST',
-              headers: {
-                'content-type': 'application/json',
-                ...(token ? { 'X-Console-Token': token } : {}),
-              },
-              body: JSON.stringify({
-                from: callerName,
-                text: task.query,
-                via: task.kind === 'game_fast' ? 'voice_fast' : 'voice',
-              }),
-              signal: AbortSignal.timeout(8000),
-            });
-            const d = await r.json().catch(() => null);
-            // 关键：正常开始执行时不返回重复播报文本，避免 4 秒后莫名再来第二句！
-            // 只有真正立即失败（如背包没火把/方块不够/附近没怪）或唤醒 MC 时才返回给语音如实汇报！
-            if (d?.needsVoiceReport && d?.reply) return d.reply;
-            return '';
-          } catch (err) {
-            log(`[call-adapter] 游戏指令转发失败: ${err?.message ?? err}`);
-            return '';
-          }
-        }
-        if (task.kind === 'remember') {
-          const token = readConsoleToken();
-          const res = await fetch(`${cfg.bridgeBase}/api/call/note`, {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              ...(token ? { 'X-Console-Token': token } : {})
-            },
-            body: JSON.stringify({ callerId: uin, callerName, text: task.query }),
-            signal: AbortSignal.timeout(4000)
-          });
-          if (res.ok) return `已把「${task.query}」记进长期提醒事项，之后聊 QQ 也能记得`;
-          return '';
-        }
-        if (task.kind === 'weather') {
-          const w = await fetchCityWeather(task.city);
-          return w?.summary || `暂时没查到${task.city}的实时天气`;
-        }
-        if (task.kind === 'meme') {
-          const r = await lookupMeme(task.query, { allowLive: true, fetchImage: false, context: task.context || '', log });
-          const top = r?.items?.[0];
-          if (!top) return `没查到「${task.query}」的确切出处`;
-          const rep = Array.isArray(top.replies) && top.replies.length ? `；常用接梗：${top.replies[0]}` : '';
-          return `「${top.name}」：${top.meaning || top.origin || ''}${rep}`.slice(0, 200);
-        }
-        if (task.kind === 'web_search') {
-          const hits = await serperGoogleSearch(task.query, { num: 3 });
-          if (!Array.isArray(hits) || !hits.length) return `网上暂时没搜到「${task.query}」的明确结果`;
-          return hits.slice(0, 2).map((h) => `${h.title}（${String(h.snippet || '').slice(0, 70)}）`).join('；');
-        }
-        if (task.kind === 'sing') {
-          const originEngine = this.engine;
-          const targetUin = uin;
-          const ttsSvc = String(cfg.raw?.sing?.serviceUrl || 'http://127.0.0.1:3210').replace(/\/+$/, '');
-          const endpoint = task.isOriginal ? `${ttsSvc}/song` : `${ttsSvc}/cover`;
-          const payload = task.isOriginal
-            ? {
-                lyrics: '[verse]\n晚风轻轻吹过窗台\n和你电话里聊着天发呆\n[chorus]\n今天也要开开心心呀\n跑调了也不许笑我啦',
-                tags: 'chinese pop, cute sweet female vocal, light and fresh, acoustic guitar and ukulele, gentle, warm, 92bpm',
-                duration: 46,
-                mode: task.mode || 'bedroom_bgm',
-                level: 'natural',
-                framing: false,
-              }
-            : {
-                song: task.song,
-                artist: task.artist || '',
-                bvid: task.bvid || '',
-                mode: task.mode || 'bedroom_bgm',
-                length: task.length || 'half',
-                continueFromSec: task.continueFromSec ?? null,
-                pitchChange: task.pitchChange !== undefined && task.pitchChange !== null ? Number(task.pitchChange) : null,
-                level: 'natural',
-                framing: false,
-                useCache: true,
-              };
-          const res = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(payload),
-            signal: AbortSignal.timeout(780000),
-          });
-          const gen = await res.json().catch(() => ({}));
-          if (!res.ok || !gen.ok || !gen.file) {
-            const errMsg = String(gen?.error || `HTTP ${res.status}`).slice(0, 180);
-            log(`[call-adapter] 唱歌接口返回失败 (${task.label}): ${errMsg}`);
-            if (/唱到最后一句|没有后面/.test(errMsg)) {
-              return errMsg;
-            }
-            if (/未找到|搜不到|暂无|歌名|找不到/.test(errMsg)) {
-              return `刚搜了一圈没找着${task.song ? `《${task.song}》` : '这首歌'}的原唱伴奏，要不换一首？`;
-            }
-            return `刚准备${task.song ? `《${task.song}》` : '这首歌'}的时候云端处理卡壳超时了，这首我先欠着，要不你先点首我曲库里熟的歌`;
-          }
-          // 若仍在同一通电话中 -> 返回 audio 对象交给 call-engine 在安静空档直接唱进听筒！
-          if (this.state === 'in_call' && this.engine === originEngine) {
-            return {
-              type: 'audio',
-              file: gen.file,
-              cached: Boolean(gen.cached),
-              durationSec: Number(gen.durationSec) || 0,
-              songEndSec: Number(gen.songEndSec) || 0,
-              totalDurSec: Number(gen.totalDurSec) || 0,
-              hasMoreAfter: Boolean(gen.hasMoreAfter),
-              pitchChange: Number.isFinite(gen.pitchChange) ? gen.pitchChange : null,
-              bvid: gen.bvid || '',
-              artist: gen.artist || '',
-              label: task.label,
-            };
-          }
-          // 若渲染完成前电话已挂断 -> 仅把最新一次点歌转成 QQ 语音发到对方私聊（超 58s 自动按乐段无痕分条发出）
-          if (task.seq && originEngine && task.seq !== originEngine._singSeq) {
-            log(`[call-adapter] 电话已挂断，跳过已被覆盖的旧点歌 ${task.label} (seq=${task.seq}/${originEngine._singSeq})`);
-            return '';
-          }
-          try {
-            const token = readConsoleToken();
-            const segs = Array.isArray(gen.segments) && gen.segments.length ? gen.segments : [gen.file];
-            let allOk = true;
-            for (let si = 0; si < segs.length; si++) {
-              if (si > 0) await sleep(800);
-              const sendRes = await fetch(`${cfg.bridgeBase}/api/send/voice`, {
-                method: 'POST',
-                headers: {
-                  'content-type': 'application/json',
-                  ...(token ? { 'X-Console-Token': token } : {}),
-                },
-                body: JSON.stringify({ target: `private:${targetUin}`, file: segs[si] }),
-                signal: AbortSignal.timeout(30000),
-              });
-              if (!sendRes.ok) allOk = false;
-            }
-            log(`[call-adapter] 电话已挂断，已把刚录好的${task.label}转成 ${segs.length} 条 QQ 语音发给 ${targetUin} (ok=${allOk})`);
-          } catch (err) {
-            log(`[call-adapter] 挂断后转 QQ 语音失败: ${err?.message ?? err}`);
-          }
-          return '';
-        }
-        return '';
-      },
+      onSidecarTask: (task) => this._runSidecarTask(task, {
+        uin,
+        callerName,
+        originEngine: this.engine,
+        cfg,
+        isQqNative: true
+      }),
       onAudioOut: (pcm24kBuf) => {
         if (this.state !== 'in_call' || !pcm24kBuf?.length) return;
         const p = this.pacatProc || this._spawnPacat();
@@ -1013,51 +1106,14 @@ class NativeQQCallDaemon {
         await this._clickHangupActive();
         await this._teardownCall(reason);
       },
-      getContext: async (qq) => {
-        try {
-          const token = readConsoleToken();
-          const res = await fetch(`${cfg.bridgeBase}/api/call/context?qq=${encodeURIComponent(qq)}`, {
-            headers: token ? { 'X-Console-Token': token } : {},
-            signal: AbortSignal.timeout(5000)
-          });
-          if (res.ok) return await res.json();
-        } catch (err) {
-          log(`[call-adapter] 拉取 qq-bridge 上下文失败: ${err?.message ?? err}`);
-        }
-        return {};
-      },
-      onSummary: async (report) => {
-        this.recentCalls.push({
-          callerId: report.callerId,
-          callerName: report.callerName,
-          startedAt: report.startedAt,
-          durationSec: report.durationSec,
-          turns: report.turns,
-          avgLatencyMs: report.avgLatencyMs,
-          summary: report.summary
-        });
-        if (this.recentCalls.length > 20) this.recentCalls = this.recentCalls.slice(-20);
-        try {
-          const token = readConsoleToken();
-          await fetch(`${cfg.bridgeBase}/api/call/summary`, {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              ...(token ? { 'X-Console-Token': token } : {})
-            },
-            body: JSON.stringify(report),
-            signal: AbortSignal.timeout(8000)
-          });
-        } catch (err) {
-          log(`[call-adapter] 写回通话摘要到 qq-bridge 失败: ${err?.message ?? err}`);
-        }
-      }
+      getContext: (qq) => this._getBridgeContext(cfg, qq),
+      onSummary: (report) => this._reportCallSummary(cfg, report)
     });
 
     this._spawnParec();
     // 在宿主机 root 下把 QQ 软渲进程降权 (+15) 并把 PulseAudio / AudioService 提权 (-10)，确保视频软渲绝不抢占语音播放
     execFileAsync('sh', ['-c', 'renice -n -10 $(pgrep -f "pulseaudio.*qq-call|audio\\.mojom\\.AudioService") 2>/dev/null || true; renice -n 15 $(pgrep -f "/opt/QQ/qq --type=zygote --no-zygote-sandbox") 2>/dev/null || true']).catch(() => {});
-    await this.qqScreenAdapter.start(this.activeWin?.wid || '', { forceShareWin }).catch(() => {});
+    await this.qqScreenAdapter.start(this.activeWin?.wid || '', { forceShareWin, captureVideoCall }).catch(() => {});
     try {
       await this.engine.start();
     } catch (err) {

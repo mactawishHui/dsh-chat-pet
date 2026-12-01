@@ -735,7 +735,7 @@ function loadMemeKb() {
 
 function saveMemeKb(kb) {
   kb.updatedAt = new Date().toISOString();
-  if (kb.memes.length > 2000) kb.memes = kb.memes.slice(-2000);
+  if (kb.memes.length > 5000) kb.memes = kb.memes.slice(-5000);
   writeJsonAtomic(MEME_KB_PATH, kb);
 }
 

@@ -54,7 +54,10 @@ flowchart LR
 - 集成 Minecraft 1.21.1 自休眠云私服控制：一键「放行当前登录 IP 并唤醒 MC + 召唤队友」、手动保存休眠关服、查看血量/坐标/背包/实时动作流与文本快捷指挥；
 - 内置独立可旋转的 `Game Link Token`（`state/game-link-token`）与 `/ws/neuro` WSS 透传通道，以及 `pet-game-link.mjs` 一键下载，用于 Windows Steam Neuro-SDK 开源 Mod（小丑牌 / 杀戮尖塔 / 恶魔轮盘 / Among Us）零改动安全直连。详见 [`game-companion-module.md`](./game-companion-module.md)。
 
-### 2.5 手机优先全屏「📹 3D 视频通话」（`/video` PWA 与预压缩资产分发）
+### 2.5 一体化「📺 B 站创作」中心、每日歌单队列与一键下载箱
+- 内置一键官方扫码登录（`0600` 凭据零明文）、**每日 04:00 定时出片开关与可编辑唱歌列表**（仅产出待发草稿绝不自动投稿）、完整版 1080p 歌词 MV 一键制作、HTTP `Range` 在线视频试看 + **一键下载 1080p MP4 与 16:9 海报封面** + 一键复制投稿文案、评论/私信人工审批与低频自动防风控开关、空间动态发布及播放/三连数据追踪（全部经公私记忆防火墙代理至本机 `bili-studio :3380`）。详见 [`bilibili-creator-module.md`](./bilibili-creator-module.md)。
+
+### 2.6 手机优先全屏「📹 3D 视频通话」（`/video` PWA 与预压缩资产分发）
 - 顶部导航栏直达 `/video`（含 `/manifest-video.json` 支持 iOS/Android 添加到主屏幕无地址栏全屏启动），未登录访问 `/video` 自动携带 `?next=/video` 引导登录并跳回；
 - 自托管分发 `/vendor/three/*` 与 `/vendor/three-vrm/*`（零海外 CDN 依赖），严格按登录态 Cookie 鉴权分发 `/avatars/*.vrm`（自动命中预压缩 `.gz` + 弱 ETag 304 零流量），并安全透传 `/api/video/*`（含 60 MB 流式 `.vrm` 换装上传）与同源加密 `/ws/video` 全双工音视频流。详见 [`video-call-module.md`](./video-call-module.md)。
 

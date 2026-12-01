@@ -10,8 +10,11 @@ apikey.txt
 # 含明文密码/密钥的迁移交接文档
 qq-bot-migration.md
 
-# macOS 系统文件
+# macOS 系统文件与 Python 缓存
 .DS_Store
+._*
+__pycache__/
+*.pyc
 
 # 本地蓄水工程状态、临时音频与拉取的远端快照（不提交）
 .local/

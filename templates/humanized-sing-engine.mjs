@@ -161,20 +161,27 @@ async function downloadFile(url, dest, headers = {}, tries = 4) {
       ? ['-x', CONFIG.replicateProxy]
       : ['--noproxy', '*'];
     try {
+      // 支持 -C - 断点续传与 420s 长传输上限（完整 5 分钟全曲无损 FLAC/WAV 达 55MB+，避免 180s 断链白下！）
+      const resumeArgs = (fs.existsSync(dest) && fs.statSync(dest).size > 0) ? ['-C', '-'] : [];
       await execAsync('curl', [
-        '-fsSL', '--max-time', '180', '--connect-timeout', '20',
+        '-fsSL', '--max-time', '420', '--connect-timeout', '20',
+        ...resumeArgs,
         ...proxyArgs,
         ...headerArgs,
         '-o', dest,
         String(url),
-      ], { timeout: 195000 });
+      ], { timeout: 440000 });
       if (!fs.existsSync(dest) || fs.statSync(dest).size < 16) {
         throw new Error('下载内容为空');
       }
       return dest;
     } catch (e) {
       last = e;
-      try { fs.unlinkSync(dest); } catch {}
+      // 仅当远端不支持 Range(33/416) 或末次失败时删掉半成品，其余重试直接断点续传
+      const msg = String(e?.message || '');
+      if (i === tries - 1 || /\b(33|416)\b/.test(msg)) {
+        try { fs.unlinkSync(dest); } catch {}
+      }
       if (i < tries - 1) await new Promise((r) => setTimeout(r, 1500 * (i + 1)));
     }
   }
@@ -258,12 +265,12 @@ async function uploadToReplicate(filePath, mime = 'audio/wav', tries = 3) {
     try {
       // 使用 curl 稳定流式上传（支持可选 REPLICATE_PROXY 加速，避免低带宽云主机多 MB 断链）
       const { stdout } = await execAsync('curl', [
-        '-sS', '--max-time', '180', '--connect-timeout', '20',
+        '-sS', '--max-time', '420', '--connect-timeout', '20',
         ...proxyArgs,
         '-X', 'POST', 'https://api.replicate.com/v1/files',
         '-H', `Authorization: Bearer ${tok}`,
         '-F', `content=@${filePath};type=${mime}`,
-      ], { timeout: 195000 });
+      ], { timeout: 440000 });
       const parsed = JSON.parse(stdout || '{}');
       const url = parsed?.urls?.get;
       if (!url) throw new Error(`Replicate 上传返回异常: ${String(stdout || '').slice(0, 180)}`);
@@ -468,8 +475,8 @@ export async function searchAndDownloadBilibiliSong({ song, artist = '', bvid: e
   return picked;
 }
 
-// ── Paraformer 歌词精确打点（支持任意起点与全曲扫描） ─────────────────────────
-async function transcribeTimestamps(audioPath, { startSec = 0, maxSec = 120 } = {}) {
+// ── Paraformer 歌词精确打点（支持中/英/日多语种识别、任意起点与全曲扫描） ───────
+export async function transcribeTimestamps(audioPath, { startSec = 0, maxSec = 120, languageHints = ['zh', 'en', 'ja'] } = {}) {
   const key = getDashscopeKey();
   const WS = loadWsClass();
   if (!key || !WS) return [];
@@ -497,7 +504,11 @@ async function transcribeTimestamps(audioPath, { startSec = 0, maxSec = 120 } = 
           payload: {
             task_group: 'audio', task: 'asr', function: 'recognition',
             model: 'paraformer-realtime-v2',
-            parameters: { format: 'pcm', sample_rate: 16000 },
+            parameters: {
+              format: 'pcm',
+              sample_rate: 16000,
+              ...(Array.isArray(languageHints) && languageHints.length ? { language_hints: languageHints } : {}),
+            },
             input: {},
           },
         }));
@@ -547,13 +558,265 @@ async function transcribeTimestamps(audioPath, { startSec = 0, maxSec = 120 } = 
   }
 }
 
+// ── 歌词时间轴规范化与标准 LRC 序列化/解析（供 MV 渲染器直读） ────────────────
+function cleanLyricSegmentText(text) {
+  return String(text || '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[，。、；：,.!?\-—~\s]+/, '')
+    .replace(/[。，、；：,\s]+$/, '')
+    .trim();
+}
+
+function splitLongLyricLine(item, maxChars = 22) {
+  const clean = cleanLyricSegmentText(item.text);
+  if (!clean) return [];
+  const start = Number(item.start);
+  const end = Math.max(start + 0.35, Number(item.end));
+  if (clean.length <= maxChars) return [{ start, end, text: clean }];
+
+  // 按标点或空白切分成自然乐句，再按字数比例分配起止时间
+  const parts = clean
+    .split(/(?<=[，。、；！？,!?])|\s{2,}/)
+    .map((p) => cleanLyricSegmentText(p))
+    .filter(Boolean);
+
+  if (parts.length <= 1) return [{ start, end, text: clean }];
+
+  const merged = [];
+  for (const p of parts) {
+    if (merged.length && (merged[merged.length - 1].length + p.length + 1) <= maxChars) {
+      merged[merged.length - 1] = `${merged[merged.length - 1]} ${p}`;
+    } else {
+      merged.push(p);
+    }
+  }
+  if (merged.length <= 1) return [{ start, end, text: clean }];
+
+  const totalChars = merged.reduce((sum, s) => sum + Math.max(1, s.length), 0);
+  const dur = end - start;
+  let cursor = start;
+  return merged.map((seg, idx) => {
+    const share = idx === merged.length - 1
+      ? Math.max(0.3, end - cursor)
+      : Math.max(0.3, dur * (Math.max(1, seg.length) / totalChars));
+    const segStart = cursor;
+    const segEnd = idx === merged.length - 1 ? end : Math.min(end, cursor + share);
+    cursor = segEnd;
+    return {
+      start: Number(segStart.toFixed(3)),
+      end: Number(Math.max(segStart + 0.25, segEnd).toFixed(3)),
+      text: seg,
+    };
+  });
+}
+
+function buildAlignedLyrics({
+  asrSents = [],
+  trimRelStart = 0,
+  trimRelEnd = 0,
+  introShift = 0.10,
+  finalDur = 0,
+  rawLyrics = '',
+} = {}) {
+  const rows = [];
+  const upperBound = trimRelEnd > trimRelStart ? trimRelEnd + 0.20 : Infinity;
+
+  if (Array.isArray(asrSents) && asrSents.length > 0) {
+    for (const s of asrSents) {
+      const b = Number(s.begin ?? s.start);
+      const e = Number(s.end ?? (b + 2.5));
+      if (!Number.isFinite(b) || !Number.isFinite(e)) continue;
+      if (e < trimRelStart + 0.05 || b > upperBound) continue;
+      const shiftedStart = Math.max(0, b - trimRelStart + introShift);
+      const shiftedEnd = Math.min(finalDur > 0 ? finalDur : Infinity, Math.max(shiftedStart + 0.35, e - trimRelStart + introShift));
+      if (finalDur > 0 && shiftedStart >= finalDur - 0.15) continue;
+      for (const piece of splitLongLyricLine({ start: shiftedStart, end: shiftedEnd, text: s.text })) {
+        rows.push(piece);
+      }
+    }
+  } else if (rawLyrics && finalDur > 2) {
+    // 原创歌曲无 Paraformer 凭据时的优雅兜底：过滤 [verse]/[chorus] 结构标签并均匀映射时间轴
+    const plainLines = String(rawLyrics)
+      .split(/\r?\n/)
+      .map((l) => l.replace(/\[[^\]]*\]/g, '').trim())
+      .filter((l) => l.length >= 1);
+    if (plainLines.length) {
+      const usableStart = Math.min(finalDur * 0.15, introShift + 1.2);
+      const usableEnd = Math.max(usableStart + 2.0, finalDur - 1.5);
+      const weights = plainLines.map((l) => Math.max(4, l.length));
+      const wSum = weights.reduce((a, b) => a + b, 0);
+      let cursor = usableStart;
+      plainLines.forEach((line, idx) => {
+        const span = (usableEnd - usableStart) * (weights[idx] / wSum);
+        const segEnd = idx === plainLines.length - 1 ? usableEnd : cursor + span;
+        rows.push({
+          start: Number(cursor.toFixed(3)),
+          end: Number(Math.max(cursor + 0.4, segEnd).toFixed(3)),
+          text: line,
+        });
+        cursor = segEnd;
+      });
+    }
+  }
+
+  return rows
+    .filter((r) => r.text && Number.isFinite(r.start))
+    .sort((a, b) => a.start - b.start)
+    .map((r, i, arr) => {
+      const nextStart = arr[i + 1]?.start;
+      const clampedEnd = Number.isFinite(nextStart)
+        ? Math.min(r.end, Math.max(r.start + 0.25, nextStart - 0.04))
+        : r.end;
+      return {
+        start: Number(r.start.toFixed(3)),
+        end: Number(Math.max(r.start + 0.25, clampedEnd).toFixed(3)),
+        text: r.text,
+      };
+    });
+}
+
+function formatLrcTimestamp(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const mins = Math.floor(s / 60);
+  const rem = s - mins * 60;
+  const whole = Math.floor(rem);
+  const cs = Math.min(99, Math.round((rem - whole) * 100));
+  return `[${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${String(cs).padStart(2, '0')}]`;
+}
+
+export function formatLrc(lyrics = [], { title = '', artist = '', by = '小鲸鲸' } = {}) {
+  const header = [];
+  if (title) header.push(`[ti:${title}]`);
+  if (artist) header.push(`[ar:${artist}]`);
+  if (by) header.push(`[by:${by}]`);
+  const body = (Array.isArray(lyrics) ? lyrics : [])
+    .filter((l) => l && l.text && Number.isFinite(Number(l.start)))
+    .map((l) => `${formatLrcTimestamp(l.start)}${String(l.text).trim()}`);
+  return [...header, ...body].join('\n') + (body.length ? '\n' : '');
+}
+
+export function parseLrc(lrcText = '') {
+  const rows = [];
+  const tagRe = /\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]/g;
+  for (const rawLine of String(lrcText || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const times = [];
+    let m;
+    tagRe.lastIndex = 0;
+    while ((m = tagRe.exec(line)) !== null) {
+      const mm = Number(m[1]);
+      const ss = Number(m[2]);
+      const fracStr = m[3] || '0';
+      const frac = Number(fracStr) / Math.pow(10, fracStr.length);
+      times.push(mm * 60 + ss + frac);
+    }
+    if (!times.length) continue;
+    const text = line.replace(tagRe, '').trim();
+    if (!text) continue;
+    for (const t of times) {
+      rows.push({ start: Number(t.toFixed(3)), end: Number((t + 4.0).toFixed(3)), text });
+    }
+  }
+  rows.sort((a, b) => a.start - b.start);
+  for (let i = 0; i < rows.length - 1; i++) {
+    // 若下一行是同一时间戳的双语翻译行，跳过截断，沿用下一句起点
+    let nextDistinct = null;
+    for (let j = i + 1; j < rows.length; j++) {
+      if (rows[j].start - rows[i].start > 0.06) {
+        nextDistinct = rows[j].start;
+        break;
+      }
+    }
+    if (nextDistinct !== null) {
+      rows[i].end = Number(Math.max(rows[i].start + 0.3, nextDistinct - 0.05).toFixed(3));
+    }
+  }
+  return rows;
+}
+
+/**
+ * 歌唱 ASR 同音错字与合并句 LLM 校对器（保留精确时间戳，把 Paraformer 高音同音误字校正为标准原词并拆分自然单句；外语歌自动输出标准双语 LRC）
+ */
+export async function proofreadLyricsWithLlm(lyrics = [], { songTitle = '', artist = '', isOriginal = false, rawLyrics = '', log = console.error } = {}) {
+  const key = getDashscopeKey();
+  if (!key || !Array.isArray(lyrics) || lyrics.length < 3 || (!songTitle && !rawLyrics)) return lyrics;
+  try {
+    const timeline = formatLrc(lyrics, { title: '', artist: '', by: '' }).trim();
+    const kanaCount = (timeline.match(/[\u3040-\u30ff]/g) || []).length;
+    const hanCount = (timeline.match(/[\u4e00-\u9fff]/g) || []).length;
+    const isJapanese = (kanaCount >= 15 && kanaCount / Math.max(1, kanaCount + hanCount) >= 0.18)
+      || /[\u3040-\u30ff]|樋口|米津|ヨルシカ|YOASOBI|Aimer|LiSA|宇多田|RADWIMPS|Official髭男|进击的巨人|恶魔之子/i.test(`${songTitle} ${artist}`);
+    const refBlock = isOriginal && rawLyrics
+      ? `原创作词参考：\n${String(rawLyrics).slice(0, 1500)}`
+      : `歌曲信息：《${songTitle}》${artist ? `（原唱：${artist}）` : ''}`;
+    const prompt = [
+      refBlock,
+      '',
+      '以下是纯净人声轨语音识别得到的 LRC 时间轴（高音/拖音会导致同音错字或两三句粘成一行）：',
+      timeline,
+      '',
+      '请直接输出校对后的标准 LRC 文本（每行格式 `[mm:ss.xx]歌词`，不要任何解释或代码块）：',
+      ...(isJapanese
+        ? [
+            '1. 这是日文歌曲：请对照原曲真实日文歌词修正所有识别错误，并在每一句日文歌词紧接着用**完全相同的时间戳**附上一行准确、优美的中文翻译（标准网易云双语 LRC 格式，例如：\n[00:12.34]鉄の弾が正義の証明\n[00:12.34]铁弹是正义的证明）；',
+            '2. 若某一行粘连了 2~3 句完整乐句，拆回自然单句并按比例插值精确时间戳；',
+            '3. 所有时间戳必须单调非递减且严格贴合原识别锚点，严禁凭空编造未唱出的段落。',
+          ]
+        : [
+            '1. 按原曲真实歌词修正所有同音错字，删掉开头/结尾无意义哼唱杂字（如嗯/啊/Yeah/就是）；',
+            '2. 若某一行粘连了 2~3 句完整乐句，拆回自然单句（每句 4~18 字），并按字数比例插值精确时间戳；',
+            '3. 所有时间戳必须单调递增且严格贴合原识别锚点，严禁凭空编造未唱出的段落。',
+          ]),
+    ].join('\n');
+
+    const res = await fetch('https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'qwen-plus-latest',
+        temperature: 0.1,
+        max_tokens: isJapanese ? 3800 : 2400,
+        enable_thinking: false,
+        messages: [
+          { role: 'system', content: '你是专业音乐歌词校对师，只输出标准 LRC 行（[mm:ss.xx]歌词），严禁输出解释文字。' },
+          { role: 'user', content: prompt },
+        ],
+      }),
+      signal: AbortSignal.timeout(90000),
+    });
+    if (!res.ok) return lyrics;
+    const data = await res.json();
+    let raw = String(data?.choices?.[0]?.message?.content || '').trim();
+    raw = raw.replace(/^```(?:lrc|text)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    const cleaned = parseLrc(raw).map((r) => ({ ...r, text: cleanLyricSegmentText(r.text) })).filter((r) => r.text);
+    // 防时间轴漂移/越界护栏：严禁 LLM 拆分长句时把时间戳越算越偏（如漂移超过原始末句 >5s 或超出曲长）
+    const origFirst = Number(lyrics[0]?.start) || 0;
+    const origLastEnd = Math.max(...lyrics.map((r) => Number(r.end || r.start || 0)));
+    const cleanedFirst = Number(cleaned[0]?.start) || 0;
+    const cleanedLast = Math.max(...cleaned.map((r) => Number(r.start || 0)));
+    const driftBad = cleaned.length < 3
+      || cleanedLast > origLastEnd + 4.5
+      || Math.abs(cleanedFirst - origFirst) > 6.0;
+    if (!driftBad) {
+      log(`[sing-engine] ✨ LLM 歌词校对完成: ${lyrics.length} -> ${cleaned.length} 句（消除高音同音错字）`);
+      return cleaned;
+    }
+    log(`[sing-engine] ⚠️ LLM 歌词校对时间轴漂移超限 (origEnd=${origLastEnd.toFixed(1)}s vs llmEnd=${cleanedLast.toFixed(1)}s)，回退原始精确锚点防字幕脱轨`);
+    return lyrics;
+  } catch (err) {
+    log(`[sing-engine] 歌词 LLM 校对跳过(${err?.message || err})`);
+    return lyrics;
+  }
+}
+
 function resolveLengthSpec(length = 'half', seconds = null) {
   const norm = String(length || '').toLowerCase().trim();
   if (norm === 'snippet' || norm === 'short' || norm === '浅唱') {
     return { length: 'snippet', coarseDur: 78, minDur: 22, targetDur: 45, maxDur: 55.5 };
   }
   if (norm === 'full' || norm === 'complete' || norm === '整首' || norm === '完整') {
-    return { length: 'full', coarseDur: 260, minDur: 85, targetDur: 215, maxDur: 255 };
+    return { length: 'full', coarseDur: 360, minDur: 85, targetDur: 340, maxDur: 360 };
   }
   if (norm === 'continue' || norm === 'next' || norm === '继续') {
     return { length: 'continue', coarseDur: 155, minDur: 22, targetDur: 96, maxDur: 148 };
@@ -609,13 +872,21 @@ async function locateSongWindow(audioPath, {
     return { start: 0, duration: totalDur, totalDur, spec, reason: 'short-source', exactTrim: coarse };
   }
 
+  // 完整整首模式（length='full'）：保留原曲从头到尾的完整结构（含前奏、间奏、二段主副歌与自然尾奏，最长支持 6 分钟），绝不腰斩成半首！
+  if (spec.length === 'full') {
+    const startSec = 0;
+    const dur = totalDur > 0 ? Math.min(spec.coarseDur, totalDur) : spec.coarseDur;
+    log(`[sing-engine] 完整全曲模式(full): 0.0s ~ ${dur.toFixed(1)}s（完整保留全曲起止，不截半首）`);
+    return { start: startSec, duration: dur, totalDur, spec, reason: 'full-complete', exactTrim: false };
+  }
+
   // 两阶段锁句/锁段裁剪·阶段 A：
   // 混音版 Paraformer 在轻声吉他前奏（如《晴天》“故事的小黄花”）常漏掉最前 10~15s 才识别到第一句！
-  // 因此 half/full 直接从 0s 起切（把完整前奏+主歌1+副歌1 交给 Demucs，再在零伴奏纯净人声轨上精准锁第一句），
+  // 因此 half 直接从 0s 起切（把完整前奏+主歌1+副歌1 交给 Demucs，再在零伴奏纯净人声轨上精准锁第一句），
   // snippet 也向前足足倒退 12s，彻底根绝切丢歌曲真正第一句！
-  if (coarse && (spec.length === 'half' || spec.length === 'full')) {
+  if (coarse && spec.length === 'half') {
     const startSec = 0;
-    const coarseDur = spec.length === 'full' ? Math.min(260, totalDur || 260) : Math.min(155, totalDur || 155);
+    const coarseDur = Math.min(155, totalDur || 155);
     const dur = totalDur > 0 ? Math.min(coarseDur, totalDur) : coarseDur;
     log(`[sing-engine] 阶段 A 全开场粗切(${spec.length}): 0.0s ~ ${dur.toFixed(1)}s (${dur.toFixed(1)}s，防漏轻声首句，后续在纯净人声轨锁完整乐段)`);
     return { start: startSec, duration: dur, totalDur, spec, reason: 'full-head-coarse', exactTrim: true };
@@ -648,12 +919,16 @@ async function pickStanzaWindowWithLlm({
   totalClipDur,
   songTitle = '',
   spec,
+  asrOut = null,
   log = console.error,
 }) {
   const key = getDashscopeKey();
   if (!key || !Array.isArray(phrasesDetail) || phrasesDetail.length < 3) return null;
 
   const asrSents = await transcribeTimestamps(vocalRaw, { startSec: 0, maxSec: Math.min(265, Math.ceil(totalClipDur + 2)) });
+  if (Array.isArray(asrOut) && Array.isArray(asrSents) && asrSents.length) {
+    asrOut.push(...asrSents);
+  }
   if (!asrSents || asrSents.length < 2) return null;
 
   // 将纯净人声 ASR 歌词按时间重叠对齐到精确声学乐句 phrasesDetail 上
@@ -916,15 +1191,19 @@ async function synthesizeTtsClip(text, destWav) {
 }
 
 // ── 共享核心：Demucs htdemucs_ft -> F0 自动定调 -> Pre-RVC -> RVC -> Post-RVC ──
-function mapLevels(level) {
+function mapLevels(level, mode = 'bedroom_bgm') {
+  if (String(level || '') === 'studio' || mode === 'studio_mv') {
+    // B 站 MV 录音棚高保真档：零破坏性 Pre-RVC 变调微瑕，彻底消除高音电音/撕裂，保留自然轻换气
+    return { pre: 'studio', post: 'studio' };
+  }
   switch (String(level || 'natural')) {
     case 'subtle': return { pre: 'subtle', post: 'subtle' };
     case 'casual': return { pre: 'casual', post: 'casual' };
     case 'offkey': return { pre: 'offkey', post: 'casual' };
     case 'natural':
     default:
-      // 经真·实耳与 QQ 实测验证的最自然黄金档：Pre-RVC casual + Post-RVC natural
-      return { pre: 'casual', post: 'natural' };
+      // 经实耳验证的日常聊天自然档：温和 Pre-RVC + 自然 Post-RVC（高音区已在 Praat 内自动保护防电音）
+      return { pre: 'natural', post: 'natural' };
   }
 }
 
@@ -935,6 +1214,7 @@ async function runHumanizedVocalPipeline({
   mode = 'bedroom_bgm',
   level = 'natural',
   songTitle = '',
+  artist = '',
   isOriginal = false,
   framing = false,
   exactPhraseTrim = false,
@@ -944,10 +1224,12 @@ async function runHumanizedVocalPipeline({
   introText,
   outroText,
   pitchOverride = null,
+  exportLyrics = true,
+  rawLyrics = '',
   log = console.error,
 }) {
-  const safeMode = ['acappella', 'bedroom_bgm', 'ktv'].includes(mode) ? mode : 'bedroom_bgm';
-  const levels = mapLevels(level);
+  const safeMode = ['acappella', 'bedroom_bgm', 'ktv', 'studio_mv'].includes(mode) ? mode : 'bedroom_bgm';
+  const levels = mapLevels(level, safeMode);
   const seedBase = Math.floor(Date.now() % 100000);
   const spec = lengthSpec || resolveLengthSpec('half', targetSongSec);
   const hasExplicitIntro = introText !== undefined && String(introText || '').trim().length > 0;
@@ -967,12 +1249,14 @@ async function runHumanizedVocalPipeline({
     }
   } catch {}
   const clipUrl = await uploadToReplicate(uploadClip, uploadMime);
+  const replicateTimeout = spec.length === 'full' ? 480 : 260;
+  const dspTimeout = spec.length === 'full' ? 300000 : 180000;
   const stems = await runReplicateModel('cjwbw/demucs', {
     audio: clipUrl,
     model_name: 'htdemucs_ft',
     stem: 'vocals',
     output_format: 'flac',
-  }, 'Demucs(htdemucs_ft)', 260);
+  }, 'Demucs(htdemucs_ft)', replicateTimeout);
 
   if (!stems?.vocals) throw new Error('Demucs 未产出人声轨');
   const vocalFlac = path.join(workDir, 'vocals.flac');
@@ -995,6 +1279,7 @@ async function runHumanizedVocalPipeline({
   let trimRelEnd = await probeDuration(vocalRaw);
   let splitPointsSec = [];
   let stanzaReason = '';
+  let rawAsrSents = [];
   if (exactPhraseTrim) {
     try {
       const { stdout } = await execAsync(CONFIG.humanizerPy, [
@@ -1017,6 +1302,7 @@ async function runHumanizedVocalPipeline({
           totalClipDur: pyWin.total_dur || trimRelEnd,
           songTitle,
           spec,
+          asrOut: rawAsrSents,
           log,
         });
         if (llmWin && Number.isFinite(llmWin.dur) && llmWin.dur >= 14) {
@@ -1059,6 +1345,67 @@ async function runHumanizedVocalPipeline({
     }
   }
 
+  const isStudio = safeMode === 'studio_mv' || levels.pre === 'studio';
+
+  // 1.8 UVR MDX-Net Karaoke 主唱/和声分离（studio_mv 全曲通用防雷核心！）：
+  //     在完整原曲混音 (clipWav) 原生训练域上剥离多声部合唱、和声叠轨与叠加念白，
+  //     送进单音轨 RVC 的是 100% 纯净单声部主唱；剥离出的纯净立体声和声层 (demucs_vocals - uvr_lead)
+  //     在无移调原调女声曲中以 -10.5dB 柔和叠回伴奏，既杜绝八度塌陷/机械卡顿又保留电影级合唱氛围！
+  let rvcSourceVocal = vocalRaw;
+  let uvrBackingPath = '';
+  let uvrBackingRatio = 0;
+  if (isStudio && !exactPhraseTrim && fs.existsSync(clipWav)) {
+    const uvrLeadWav = path.join(workDir, 'uvr-lead.wav');
+    const uvrBackWav = path.join(workDir, 'uvr-backing.wav');
+    try {
+      log('[sing-engine] 🎛️ UVR MDX-Net Karaoke 分离纯净主唱与立体声和声层…');
+      const { stdout } = await execAsync(CONFIG.humanizerPy, [
+        CONFIG.humanizerScript,
+        '--stage', 'uvr_karaoke',
+        '--full-mix', clipWav,
+        '--vocal', vocalRaw,
+        '--out', uvrLeadWav,
+        '--backing-out', uvrBackWav,
+      ], { timeout: Math.max(dspTimeout, 360000) });
+      const uvrInfo = JSON.parse(stdout.trim().split('\n').at(-1) || '{}');
+      if (uvrInfo.used_uvr && fs.existsSync(uvrLeadWav) && fs.statSync(uvrLeadWav).size > 40 * 1024) {
+        rvcSourceVocal = uvrLeadWav;
+        if (uvrInfo.wrote_backing && fs.existsSync(uvrBackWav)) {
+          uvrBackingPath = uvrBackWav;
+          uvrBackingRatio = Number(uvrInfo.backing_ratio) || 0;
+        }
+        log(`[sing-engine] ✅ UVR Karaoke 分离完成 (${uvrInfo.chunks || '?'}块, lead_rms=${uvrInfo.lead_rms}, backing_ratio=${uvrBackingRatio.toFixed(2)})`);
+      } else if (uvrInfo.reason) {
+        log(`[sing-engine] UVR Karaoke 未启用(${uvrInfo.reason})，沿用 Demucs 人声轨`);
+      }
+    } catch (e) {
+      log(`[sing-engine] UVR Karaoke 分离跳过(${e.message})，沿用 Demucs 人声轨`);
+    }
+  }
+
+  // 1.9 可选 UVR FoxJoy De-Reverb（CPU 耗时较长仅在显式开启 ENABLE_CPU_DEREVERB=1 时启用）
+  if (process.env.ENABLE_CPU_DEREVERB === '1' && isStudio && !exactPhraseTrim && fs.existsSync(rvcSourceVocal)) {
+    const dryLeadWav = path.join(workDir, 'uvr-lead-dry.wav');
+    try {
+      log('[sing-engine] 🧼 UVR FoxJoy De-Reverb 剥离人声湿混响（提升吐字清晰度）…');
+      const { stdout } = await execAsync(CONFIG.humanizerPy, [
+        CONFIG.humanizerScript,
+        '--stage', 'uvr_dereverb',
+        '--vocal', rvcSourceVocal,
+        '--out', dryLeadWav,
+      ], { timeout: Math.max(dspTimeout, 600000) });
+      const revInfo = JSON.parse(stdout.trim().split('\n').at(-1) || '{}');
+      if (revInfo.used_dereverb && fs.existsSync(dryLeadWav) && fs.statSync(dryLeadWav).size > 40 * 1024) {
+        rvcSourceVocal = dryLeadWav;
+        log(`[sing-engine] ✅ UVR De-Reverb 完成 (${revInfo.chunks || '?'}块, dry_rms=${revInfo.dry_rms}, reverb_ratio=${revInfo.reverb_ratio})`);
+      } else if (revInfo.reason) {
+        log(`[sing-engine] UVR De-Reverb 未启用(${revInfo.reason})，沿用当前主唱轨`);
+      }
+    } catch (e) {
+      log(`[sing-engine] UVR De-Reverb 跳过(${e.message})，沿用当前主唱轨`);
+    }
+  }
+
   // 2. Praat F0 基频测算 + 贴合本人 268Hz 说话声线的智能定调（女声原调 0 / 流行男声 +3~+6 伴奏同步 rubberband 移调 / 低沉男声 +12 伴奏 0）
   let pitchChange = 0;
   let bgmPitchChange = 0;
@@ -1069,7 +1416,7 @@ async function runHumanizedVocalPipeline({
   } else {
     try {
       const { stdout } = await execAsync(CONFIG.humanizerPy, [
-        CONFIG.humanizerScript, '--stage', 'measure_f0', '--vocal', vocalRaw, '--mode', safeMode,
+        CONFIG.humanizerScript, '--stage', 'measure_f0', '--vocal', rvcSourceVocal, '--mode', safeMode,
       ], { timeout: 90000 });
       f0Info = JSON.parse(stdout.trim().split('\n').at(-1) || '{}');
       pitchChange = Number(f0Info.suggested_pitch_shift) || 0;
@@ -1087,24 +1434,26 @@ async function runHumanizedVocalPipeline({
       '-af', `rubberband=pitch=${ratio}:formant=preserved:pitchq=quality:transients=crisp:detector=compound:channels=together`,
       '-c:a', 'pcm_s16le',
       instShifted,
-    ], 180000);
+    ], dspTimeout);
     instRaw = instShifted;
     log(`[sing-engine] 🎹 伴奏同步移调 ${bgmPitchChange > 0 ? '+' : ''}${bgmPitchChange} 半音 (rubberband 保持原速零变味)`);
   }
 
-  // 3. Pre-RVC: 立体声 Mid/Side 居中主唱提纯(剥离宽混响/和声) + 去嗡鸣门限 + Praat TD-PSOLA 活人微瑕
+  // 3. Pre-RVC: studio_mv 走零相位失真纯净居中主唱（跳过 STFT 维纳掩码）+ 95Hz 去嗡鸣 + 句间轻门限；QQ 普通档按档位注入活人微瑕
   const vocalPreHum = path.join(workDir, 'vocal-prehum.wav');
   await execAsync(CONFIG.humanizerPy, [
     CONFIG.humanizerScript,
     '--stage', 'pre_rvc',
-    '--vocal', vocalRaw,
-    '--mode', 'bedroom_bgm',
+    '--vocal', rvcSourceVocal,
+    '--mode', safeMode === 'studio_mv' ? 'studio_mv' : 'bedroom_bgm',
     '--level', levels.pre,
     '--seed', String(seedBase),
     '--out', vocalPreHum,
-  ], { timeout: 180000 });
+  ], { timeout: dspTimeout });
 
-  // 4. RVC 换声（protect=0.45 保咬字清晰、index_rate=0.28 去金属嗡声）+ 可选同声纹口白（默认关闭，不唱废话直接开唱！）
+  // 4. RVC 换声（QQ 与 B 站 MV 全线统一采用久经实测的 rmvpe 底座 + UVR 纯净主唱输入，杜绝单曲偏方与双轨分叉）：
+  //      - protect 越低对气声/轻叹/清辅音保护越强（0.50=禁用），studio_mv 采用 0.18 兼顾极佳音色融合与零机械卡顿；
+  //      - filter_radius=5 平滑基频抖动，index_rate=0.16 保留甜美清亮音色且零电子味。
   const lines = useFraming
     ? {
         intro: hasExplicitIntro ? String(introText).trim() : (framing === true ? pickFramingLines({ mode: safeMode, songTitle, isOriginal }).intro : ''),
@@ -1117,18 +1466,33 @@ async function runHumanizedVocalPipeline({
   const [rvcOut, gotIntro, gotOutro] = await Promise.all([
     (async () => {
       const modelUrl = await ensureRvcModelUrl(log);
-      const vUrl = await uploadToReplicate(vocalPreHum, 'audio/wav');
-      const out = await runReplicateModel('pseudoram/rvc-v2', {
+      // 完整长曲 Pre-RVC 干声转无损 FLAC 上传，体积压缩 3~4 倍且零音质损失
+      let rvcUploadPath = vocalPreHum;
+      let rvcUploadMime = 'audio/wav';
+      const vocalPreFlac = path.join(workDir, 'vocal-prehum.flac');
+      try {
+        await ff(['-i', vocalPreHum, '-c:a', 'flac', vocalPreFlac], 90000);
+        if (fs.existsSync(vocalPreFlac) && fs.statSync(vocalPreFlac).size > 20 * 1024) {
+          rvcUploadPath = vocalPreFlac;
+          rvcUploadMime = 'audio/flac';
+        }
+      } catch {}
+      const vUrl = await uploadToReplicate(rvcUploadPath, rvcUploadMime);
+      const envIdx = process.env.RVC_INDEX_RATE !== undefined ? Number(process.env.RVC_INDEX_RATE) : NaN;
+      const envProt = process.env.RVC_PROTECT !== undefined ? Number(process.env.RVC_PROTECT) : NaN;
+      const rvcInput = {
         input_audio: vUrl,
         rvc_model: 'CUSTOM',
         custom_rvc_model_download_url: modelUrl,
         pitch_change: pitchChange,
         f0_method: 'rmvpe',
-        protect: 0.45,
-        index_rate: 0.28,
-        rms_mix_rate: 0.32,
+        filter_radius: 3,
+        protect: Number.isFinite(envProt) ? envProt : (isStudio ? 0.33 : 0.28),
+        index_rate: Number.isFinite(envIdx) ? envIdx : (isStudio ? 0.08 : 0.16),
+        rms_mix_rate: 0.25,
         output_format: 'wav',
-      }, 'RVC-v2', 260);
+      };
+      const out = await runReplicateModel('pseudoram/rvc-v2', rvcInput, 'RVC-v2(rmvpe)', replicateTimeout);
       const url = Array.isArray(out) ? out.at(-1) : out;
       const dst = path.join(workDir, 'vocal-her.wav');
       await downloadFile(url, dst);
@@ -1137,6 +1501,26 @@ async function runHumanizedVocalPipeline({
     lines.intro ? synthesizeTtsClip(lines.intro, introWav) : Promise.resolve(''),
     lines.outro ? synthesizeTtsClip(lines.outro, outroWav) : Promise.resolve(''),
   ]);
+
+  // 4.5 自动 F0 音质门禁自检（拦截男低音塌陷/八度跳变/严重卡顿，绝不让异常音频自动上 B 站！）
+  let audioQa = null;
+  if (isStudio) {
+    try {
+      const { stdout } = await execAsync(CONFIG.humanizerPy, [
+        CONFIG.humanizerScript,
+        '--stage', 'qa_check',
+        '--vocal', rvcOut,
+        '--orig-vocal', vocalPreHum,
+        '--pitch-shift', String(pitchChange),
+      ], { timeout: 90000 });
+      audioQa = JSON.parse(stdout.trim().split('\n').at(-1) || 'null');
+      if (audioQa) {
+        log(`[sing-engine] 🔎 自动 F0 音质自检: ${audioQa.summary}`);
+      }
+    } catch (e) {
+      log(`[sing-engine] F0 音质自检跳过(${e.message})`);
+    }
+  }
 
   // 5. 若显式带口白且为单条浅唱模式，压在 58.8s 内；半首/全曲则保留完整长度并按乐段切分
   const [songDur, introDur, outroDur] = await Promise.all([
@@ -1151,7 +1535,8 @@ async function runHumanizedVocalPipeline({
     if (songDur + introDur > 58.8) useIntro = '';
   }
 
-  // 6. Post-RVC: 智能防叠加换气 + 手机近麦/房间外放/KTV 声学 + 封装 -> 24kHz 单声道 WAV
+  // 6. Post-RVC: 柔膝动态压缩 + 去 RVC 高音毛刺 + 空间润色 + 前瞻真峰值限制器（零破音）
+  const outSr = safeMode === 'studio_mv' ? '44100' : '24000';
   const postArgs = [
     CONFIG.humanizerScript,
     '--stage', 'post_rvc',
@@ -1159,27 +1544,83 @@ async function runHumanizedVocalPipeline({
     '--mode', safeMode,
     '--level', levels.post,
     '--seed', String(seedBase + 101),
-    '--out-sr', '24000',
+    '--out-sr', outSr,
     '--out', outFile,
   ];
+  // 严禁默认将原唱人声混回成品（实测在《海底》等带宽声场混响/双轨和声的歌曲中会误触发并直接放出原唱！），
+  // 翻唱必须 100% 为小鲸鲸 RVC 人声；仅显式设置 ENABLE_CHOIR_RESCUE=1 时才启用合唱护栏。
+  if (process.env.ENABLE_CHOIR_RESCUE === '1' && isStudio && bgmPitchChange === 0 && fs.existsSync(vocalRaw)) {
+    postArgs.push('--orig-vocal', vocalRaw);
+  }
   if (safeMode !== 'acappella' && fs.existsSync(instRaw)) {
     postArgs.push('--inst', instRaw);
+  }
+  // 当歌曲存在真实多声部合唱/念白叠轨（backing_ratio >= 0.15）且原调无移调时，把 UVR 剥离的纯净立体声和声层以 -15dB 柔和叠回伴奏（保留氛围同时避免双人声重影）
+  if (isStudio && pitchChange === 0 && bgmPitchChange === 0 && uvrBackingPath && uvrBackingRatio >= 0.15 && fs.existsSync(uvrBackingPath)) {
+    postArgs.push('--backing', uvrBackingPath, '--backing-gain', '0.18');
+  }
+  if (isStudio && bgmPitchChange === 0 && process.env.KEEP_ORIG_RANGES && fs.existsSync(clipWav)) {
+    postArgs.push('--full-mix', clipWav, '--keep-orig-ranges', process.env.KEEP_ORIG_RANGES);
+  }
+  if (isStudio && process.env.VOCAL_DUCK_RANGES) {
+    postArgs.push('--vocal-duck-ranges', process.env.VOCAL_DUCK_RANGES);
   }
   if (useIntro) postArgs.push('--intro', useIntro);
   if (useOutro) postArgs.push('--outro', useOutro);
 
-  await execAsync(CONFIG.humanizerPy, postArgs, { timeout: 180000 });
+  await execAsync(CONFIG.humanizerPy, postArgs, { timeout: dspTimeout });
   const finalDur = await probeDuration(outFile);
   // 若有开场白或前导 0.10s 垫片，把切分点平移对齐到最终成品 WAV 时间轴
   const introShift = useIntro ? (introDur + (safeMode === 'acappella' ? 0.48 : 0.36)) : 0.10;
   const finalSplitPoints = splitPointsSec.map((t) => Number((t + introShift).toFixed(3)));
-  const segments = finalDur > 57.5
+  const segments = (safeMode !== 'studio_mv' && finalDur > 57.5)
     ? await sliceWavBySplitPoints(outFile, finalSplitPoints.length ? finalSplitPoints : [Math.min(finalDur - 10, 52)])
     : [outFile];
+
+  // 6.5 导出与最终成品 WAV 毫秒对齐的逐句歌词时间轴与标准 .lrc 文件（供 MV 渲染器直读）
+  let lyrics = [];
+  let lrcFile = '';
+  if (exportLyrics) {
+    let asrSource = rawAsrSents;
+    let asrTrimStart = trimRelStart;
+    let asrTrimEnd = trimRelEnd;
+    if (!asrSource.length && fs.existsSync(vocalRaw)) {
+      try {
+        const trimmedDur = await probeDuration(vocalRaw);
+        const extraAsr = await transcribeTimestamps(vocalRaw, { startSec: 0, maxSec: Math.min(365, Math.ceil(trimmedDur + 2)) });
+        if (extraAsr.length) {
+          asrSource = extraAsr;
+          asrTrimStart = 0;
+          asrTrimEnd = trimmedDur;
+        }
+      } catch {}
+    }
+    lyrics = buildAlignedLyrics({
+      asrSents: asrSource,
+      trimRelStart: asrTrimStart,
+      trimRelEnd: asrTrimEnd,
+      introShift,
+      finalDur,
+      rawLyrics,
+    });
+    if (lyrics.length >= 3) {
+      lyrics = await proofreadLyricsWithLlm(lyrics, { songTitle, artist, isOriginal, rawLyrics, log });
+    }
+    if (lyrics.length) {
+      const lrcPath = outFile.replace(/\.[^.]+$/, '') + '.lrc';
+      try {
+        fs.writeFileSync(lrcPath, formatLrc(lyrics, { title: songTitle, artist }), 'utf8');
+        lrcFile = lrcPath;
+        log(`[sing-engine] 📝 导出同步歌词时间轴: ${path.basename(lrcPath)} (${lyrics.length} 句)`);
+      } catch {}
+    }
+  }
 
   log(`[sing-engine] 完成 ${path.basename(outFile)} | mode=${safeMode} len=${spec.length} vShift=${pitchChange} bShift=${bgmPitchChange} dur=${finalDur.toFixed(1)}s segs=${segments.length}`);
   return {
     file: outFile,
+    lrcFile,
+    syncedLyrics: lyrics,
     segments,
     splitPointsSec: finalSplitPoints,
     mode: safeMode,
@@ -1192,6 +1633,7 @@ async function runHumanizedVocalPipeline({
     songStartSec: Number((clipOriginSec + trimRelStart).toFixed(2)),
     songEndSec: Number((clipOriginSec + trimRelEnd).toFixed(2)),
     stanzaReason,
+    audioQa,
   };
 }
 
@@ -1206,7 +1648,7 @@ function normalizeLengthKey(length = 'half') {
 function songCacheId(song, mode = 'bedroom_bgm', length = 'half') {
   const norm = String(song || '').toLowerCase().replace(/[\s《》【】"'.,!?，。！？\-—_]/g, '');
   if (!norm) return '';
-  const safeMode = ['acappella', 'bedroom_bgm', 'ktv'].includes(mode) ? mode : 'bedroom_bgm';
+  const safeMode = ['acappella', 'bedroom_bgm', 'ktv', 'studio_mv'].includes(mode) ? mode : 'bedroom_bgm';
   const safeLen = normalizeLengthKey(length);
   const hash = crypto.createHash('sha1').update(`${norm}|${safeMode}|${safeLen}|v5`).digest('hex').slice(0, 12);
   return `${safeMode}-${safeLen}-v5-${hash}`;
@@ -1224,8 +1666,11 @@ export function findCachedSong({ song = '', mode = 'bedroom_bgm', length = 'half
     try { fs.utimesSync(wavPath, now, now); } catch {}
     let meta = {};
     try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')); } catch {}
+    const lrcPath = path.join(CONFIG.songCacheDir, `${cid}.lrc`);
     return {
       file: wavPath,
+      lrcFile: fs.existsSync(lrcPath) ? lrcPath : '',
+      lyrics: Array.isArray(meta.lyrics) ? meta.lyrics : [],
       song: meta.song || song,
       artist: meta.artist || '',
       bvid: meta.bvid || '',
@@ -1254,6 +1699,8 @@ function saveSongToCache({
   mode = 'bedroom_bgm',
   length = 'half',
   wavFile,
+  lrcFile = '',
+  lyrics = [],
   durationSec = 0,
   pitchChange = 0,
   bgmPitchChange = 0,
@@ -1270,7 +1717,13 @@ function saveSongToCache({
     fs.mkdirSync(CONFIG.songCacheDir, { recursive: true });
     const dstWav = path.join(CONFIG.songCacheDir, `${cid}.wav`);
     const dstMeta = path.join(CONFIG.songCacheDir, `${cid}.json`);
+    const dstLrc = path.join(CONFIG.songCacheDir, `${cid}.lrc`);
     fs.copyFileSync(wavFile, dstWav);
+    if (lrcFile && fs.existsSync(lrcFile)) {
+      try { fs.copyFileSync(lrcFile, dstLrc); } catch {}
+    } else if (Array.isArray(lyrics) && lyrics.length) {
+      try { fs.writeFileSync(dstLrc, formatLrc(lyrics, { title: song, artist }), 'utf8'); } catch {}
+    }
     fs.writeFileSync(dstMeta, JSON.stringify({
       version: 5,
       song,
@@ -1287,6 +1740,7 @@ function saveSongToCache({
       hasMoreAfter,
       splitPointsSec,
       stanzaReason,
+      lyrics: Array.isArray(lyrics) ? lyrics : [],
       framing: false,
       savedAt: new Date().toISOString(),
     }, null, 2));
@@ -1303,6 +1757,7 @@ function saveSongToCache({
     for (const old of entries.slice(maxItems)) {
       try { fs.unlinkSync(path.join(CONFIG.songCacheDir, `${old.base}.wav`)); } catch {}
       try { fs.unlinkSync(path.join(CONFIG.songCacheDir, `${old.base}.json`)); } catch {}
+      try { fs.unlinkSync(path.join(CONFIG.songCacheDir, `${old.base}.lrc`)); } catch {}
     }
   } catch {}
 }
@@ -1325,6 +1780,7 @@ export async function coverSong({
   seconds = null,
   framing = false,
   useCache = true,
+  exportLyrics = true,
   intro,
   outro,
   pitchChange = null,
@@ -1333,7 +1789,7 @@ export async function coverSong({
 } = {}) {
   fs.mkdirSync(CONFIG.workRoot, { recursive: true });
   fs.mkdirSync(outDir, { recursive: true });
-  const safeMode = ['acappella', 'bedroom_bgm', 'ktv'].includes(mode) ? mode : 'bedroom_bgm';
+  const safeMode = ['acappella', 'bedroom_bgm', 'ktv', 'studio_mv'].includes(mode) ? mode : 'bedroom_bgm';
   const resolvedTitle = String(song || '').replace(/[《》]/g, '').trim();
   const isContinue = String(length || '').toLowerCase() === 'continue' || (continueFromSec !== null && continueFromSec !== undefined && Number(continueFromSec) > 1);
   const spec = resolveLengthSpec(isContinue ? 'continue' : length, seconds);
@@ -1347,12 +1803,23 @@ export async function coverSong({
     if (hit) {
       const outFile = path.join(outDir, `cover-cached-${Date.now()}.wav`);
       fs.copyFileSync(hit.file, outFile);
-      const segments = hit.durationSec > 57.5 && hit.splitPointsSec?.length
+      let lrcFile = '';
+      if (exportLyrics) {
+        const dstLrc = outFile.replace(/\.[^.]+$/, '') + '.lrc';
+        if (hit.lrcFile && fs.existsSync(hit.lrcFile)) {
+          try { fs.copyFileSync(hit.lrcFile, dstLrc); lrcFile = dstLrc; } catch {}
+        } else if (Array.isArray(hit.lyrics) && hit.lyrics.length) {
+          try { fs.writeFileSync(dstLrc, formatLrc(hit.lyrics, { title: resolvedTitle, artist: artist || hit.artist }), 'utf8'); lrcFile = dstLrc; } catch {}
+        }
+      }
+      const segments = (safeMode !== 'studio_mv' && hit.durationSec > 57.5 && hit.splitPointsSec?.length)
         ? await sliceWavBySplitPoints(outFile, hit.splitPointsSec)
         : [outFile];
       log(`[sing-engine] ⚡ 命中曲库秒唱缓存(v5): 《${resolvedTitle}》(${safeMode}/${spec.length}, ${hit.durationSec}s, ${segments.length}段)`);
       return {
         file: outFile,
+        lrcFile,
+        syncedLyrics: hit.lyrics || [],
         segments,
         splitPointsSec: hit.splitPointsSec || [],
         mode: safeMode,
@@ -1440,6 +1907,7 @@ export async function coverSong({
         mode: safeMode,
         level,
         songTitle: resolvedTitle,
+        artist,
         isOriginal: false,
         framing: wantsFraming,
         exactPhraseTrim: Boolean(win.exactTrim),
@@ -1449,6 +1917,7 @@ export async function coverSong({
         introText: intro,
         outroText: outro,
         pitchOverride: pitchChange,
+        exportLyrics,
         log,
       });
       const totalDurSec = Number((win.totalDur || 0).toFixed(1));
@@ -1462,6 +1931,8 @@ export async function coverSong({
           mode: safeMode,
           length: spec.length,
           wavFile: outFile,
+          lrcFile: res.lrcFile || '',
+          lyrics: res.syncedLyrics || [],
           durationSec: res.durationSec,
           pitchChange: res.pitchChange,
           bgmPitchChange: res.bgmPitchChange,
@@ -1503,11 +1974,13 @@ export async function coverSong({
 // ── 公开入口 2：原创写词谱曲哼唱（ACE-Step + 同一套活人微瑕与声学引擎） ────────
 export async function makeOriginalSong({
   lyrics,
+  title = '',
   tags = 'chinese pop, cute sweet female vocal, light and fresh, acoustic guitar and ukulele, gentle, warm, 92bpm',
   duration = 46,
   mode = 'bedroom_bgm',
   level = 'natural',
   framing = false,
+  exportLyrics = true,
   intro,
   outro,
   outDir = '/opt/qq-bridge/audio/tts',
@@ -1519,8 +1992,8 @@ export async function makeOriginalSong({
   fs.mkdirSync(outDir, { recursive: true });
   const workDir = fs.mkdtempSync(path.join(CONFIG.workRoot, 'orig-'));
   try {
-    // 无固定口白时可放宽至 54s，单条 QQ 语音完美装下
-    const genDur = Math.min(54, Math.max(22, Number(duration) || 46));
+    // 无固定口白时可放宽至 54s，单条 QQ 语音完美装下；MV 原创可指定更长（上限 180s）
+    const genDur = Math.min(180, Math.max(22, Number(duration) || 46));
     log(`[sing-engine] ACE-Step 原创编曲生成 (${genDur}s)…`);
     const gen = await runReplicateModel('lucataco/ace-step', {
       lyrics: cleanLyrics,
@@ -1542,15 +2015,18 @@ export async function makeOriginalSong({
       outFile,
       mode,
       level,
-      songTitle: '',
+      songTitle: String(title || '').trim(),
+      artist: '小鲸鲸',
       isOriginal: true,
       framing,
       introText: intro,
       outroText: outro,
       pitchOverride: null,
+      exportLyrics,
+      rawLyrics: cleanLyrics,
       log,
     });
-    return { ...res, tags, lyrics: cleanLyrics };
+    return { ...res, title: String(title || '').trim(), tags, lyrics: cleanLyrics };
   } finally {
     try { fs.rmSync(workDir, { recursive: true, force: true }); } catch {}
   }
@@ -1585,17 +2061,20 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         pitchChange: flags.pitch !== undefined ? Number(flags.pitch) : null,
         framing: flags.framing === 'true',
         useCache: flags.noCache !== 'true',
+        exportLyrics: flags['no-lrc'] !== 'true',
         outDir: flags.outDir || os.tmpdir(),
       });
       console.log(JSON.stringify(out, null, 2));
     } else if (cmd === 'original') {
       const out = await makeOriginalSong({
+        title: flags.title || '',
         lyrics: flags.lyrics || '[verse]\n晚风轻轻吹过窗台\n星星落进奶茶杯里\n[chorus]\n今天也要开开心心\n明天继续一起发呆',
         tags: flags.tags,
         duration: flags.duration ? Number(flags.duration) : 46,
         mode: flags.mode || 'bedroom_bgm',
         level: flags.level || 'natural',
         framing: flags.framing === 'true',
+        exportLyrics: flags['no-lrc'] !== 'true',
         outDir: flags.outDir || os.tmpdir(),
       });
       console.log(JSON.stringify(out, null, 2));

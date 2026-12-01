@@ -401,10 +401,291 @@ export function scoreMemeEntry(meme, queryText, { strictForLongUtterance = false
   return scoreMemeEntryCompiled(meme, q, { strictForLongUtterance });
 }
 
+// ── 万级梗库无损倒排索引（鸽巢原理韵母对 + 稀有汉字双字 + 声母三元组 + 英文词 + 精确表）──
+const KB_INDEX_CACHE = new WeakMap();
+
+function pushPosting(map, key, val) {
+  let arr = map.get(key);
+  if (!arr) {
+    arr = [val];
+    map.set(key, arr);
+  } else if (arr[arr.length - 1] !== val) {
+    arr.push(val);
+  }
+}
+
+function finalizePostings(map) {
+  for (const [k, arr] of map.entries()) {
+    map.set(k, Int32Array.from(arr));
+  }
+  return map;
+}
+
+function buildKbIndex(memes) {
+  const nMemes = memes.length;
+  const byId = new Map();
+  const byPlain = new Map();
+  const byAscii = new Map();
+  const byCharBigram = new Map();
+  const finalAdjL2 = new Map();
+  const finalAdjL3 = new Map();
+  const finalSkip1 = new Map();
+  const initTri = new Map();
+
+  const flatCands = [];
+  // Pass 1: 收集全部候选短语并统计汉字 2-gram 词频，便于为每条短语挑选最稀有 2-gram（大幅压缩倒排链）
+  const bigramFreq = new Map();
+
+  for (let mIdx = 0; mIdx < nMemes; mIdx++) {
+    const meme = memes[mIdx];
+    if (!meme) continue;
+    if (meme.id) {
+      byId.set(String(meme.id).toLowerCase(), mIdx);
+    }
+    const cands = getMemeCompiledCandidates(meme);
+    for (let ord = 0; ord < cands.length; ord++) {
+      const item = cands[ord];
+      const c = item.compiled;
+      const cIdx = flatCands.length;
+      flatCands.push({
+        memeIdx: mIdx,
+        order: ord,
+        phrase: item.phrase,
+        weight: item.weight,
+        compiled: c,
+        maxWeighted: item.maxWeighted,
+      });
+
+      // Branch 1: exact plain match
+      pushPosting(byPlain, c.cPlain, cIdx);
+      if (c.cClean !== c.cPlain) pushPosting(byPlain, c.cClean, cIdx);
+
+      // Branch 2: ASCII 3+ word boundary match
+      if (c.ascii) {
+        if (c.asciiRe) pushPosting(byAscii, c.cClean, cIdx);
+        continue;
+      }
+
+      // Branch 3a: substring match — 统计所有 2-gram 频率
+      const clen = c.cClean.length;
+      if (clen >= 2) {
+        for (let i = 0; i <= clen - 2; i++) {
+          const bg = c.cClean.slice(i, i + 2);
+          bigramFreq.set(bg, (bigramFreq.get(bg) || 0) + 1);
+        }
+      }
+
+      // Branch 4a & 4b: 拼音精确/模糊滑窗（鸽巢原理 100% 数学无损覆盖）
+      const L = c.L;
+      if (L >= 2) {
+        const cf = c.cFinals;
+        if (L === 2) {
+          pushPosting(finalAdjL2, `${cf[0]}|${cf[1]}`, cIdx);
+        } else {
+          if (L === 3) {
+            pushPosting(finalAdjL3, `${cf[0]}|${cf[1]}`, cIdx);
+            pushPosting(finalAdjL3, `${cf[1]}|${cf[2]}`, cIdx);
+            pushPosting(finalSkip1, `${cf[0]}|${cf[2]}`, cIdx);
+          } else if (L === 4) {
+            // needFinals=3, maxMiss=1 -> 任意 3/4 必命中 (0,1) 或 (2,3) 之一
+            pushPosting(finalAdjL3, `${cf[0]}|${cf[1]}`, cIdx);
+            pushPosting(finalAdjL3, `${cf[2]}|${cf[3]}`, cIdx);
+          } else if (L === 5) {
+            // needFinals=3, maxMiss=2 -> 全部 C(5,3)=10 子集必命中 4 邻对或 (0,2) 之一
+            pushPosting(finalAdjL3, `${cf[0]}|${cf[1]}`, cIdx);
+            pushPosting(finalAdjL3, `${cf[1]}|${cf[2]}`, cIdx);
+            pushPosting(finalAdjL3, `${cf[2]}|${cf[3]}`, cIdx);
+            pushPosting(finalAdjL3, `${cf[3]}|${cf[4]}`, cIdx);
+            pushPosting(finalSkip1, `${cf[0]}|${cf[2]}`, cIdx);
+          } else {
+            // L >= 6: floor(L/2) >= floor(0.4*L)+1 = maxMiss+1，取 maxMiss+1 个不相交邻对即数学完备
+            const maxMiss = L - Math.ceil(L * 0.6);
+            const pairs = Math.min(maxMiss + 1, L >> 1);
+            for (let p = 0; p < pairs; p++) {
+              const pos = p * 2;
+              pushPosting(finalAdjL3, `${cf[pos]}|${cf[pos + 1]}`, cIdx);
+            }
+          }
+          // initMatches === L 分支 -> 必命中前三字声母三元组
+          const ci = c.cInitials;
+          pushPosting(initTri, `${ci[0]}|${ci[1]}|${ci[2]}`, cIdx);
+        }
+      }
+    }
+  }
+
+  // Pass 2: 为每条非 ASCII 候选短语选取其最稀有的单个 2-gram 建立子串索引
+  for (let cIdx = 0; cIdx < flatCands.length; cIdx++) {
+    const c = flatCands[cIdx].compiled;
+    if (c.ascii || c.cClean.length < 2) continue;
+    let bestBg = c.cClean.slice(0, 2);
+    let bestF = bigramFreq.get(bestBg) || 1;
+    for (let i = 1; i <= c.cClean.length - 2; i++) {
+      const bg = c.cClean.slice(i, i + 2);
+      const f = bigramFreq.get(bg) || 1;
+      if (f < bestF) {
+        bestF = f;
+        bestBg = bg;
+        if (bestF === 1) break;
+      }
+    }
+    pushPosting(byCharBigram, bestBg, cIdx);
+  }
+
+  return {
+    len: nMemes,
+    firstRef: memes[0],
+    midRef: memes[nMemes >> 1],
+    lastRef: memes[nMemes - 1],
+    flatCands,
+    byId,
+    byPlain: finalizePostings(byPlain),
+    byAscii: finalizePostings(byAscii),
+    byCharBigram: finalizePostings(byCharBigram),
+    finalAdjL2: finalizePostings(finalAdjL2),
+    finalAdjL3: finalizePostings(finalAdjL3),
+    finalSkip1: finalizePostings(finalSkip1),
+    initTri: finalizePostings(initTri),
+    candStamp: new Uint32Array(flatCands.length),
+    memeStamp: new Uint32Array(nMemes),
+    memeBestScore: new Int16Array(nMemes),
+    memeBestOrder: new Int16Array(nMemes),
+    memeBestType: new Array(nMemes),
+    memeBestPhrase: new Array(nMemes),
+    gen: 0,
+  };
+}
+
+function getKbIndex(memes) {
+  const n = memes.length;
+  const cached = KB_INDEX_CACHE.get(memes);
+  if (
+    cached &&
+    cached.len === n &&
+    cached.firstRef === memes[0] &&
+    cached.midRef === memes[n >> 1] &&
+    cached.lastRef === memes[n - 1]
+  ) {
+    return cached;
+  }
+  const built = buildKbIndex(memes);
+  KB_INDEX_CACHE.set(memes, built);
+  return built;
+}
+
+function matchMemesStrictIndexed(memes, q, minScore) {
+  const idx = getKbIndex(memes);
+  idx.gen = (idx.gen + 1) >>> 0;
+  if (idx.gen === 0) {
+    idx.candStamp.fill(0);
+    idx.memeStamp.fill(0);
+    idx.gen = 1;
+  }
+  const gen = idx.gen;
+  const { flatCands, candStamp, memeStamp, memeBestScore, memeBestOrder, memeBestType, memeBestPhrase } = idx;
+  const touchedMemes = [];
+
+  const recordMemeScore = (mIdx, score, order, type, phrase) => {
+    if (memeStamp[mIdx] !== gen) {
+      memeStamp[mIdx] = gen;
+      memeBestScore[mIdx] = score;
+      memeBestOrder[mIdx] = order;
+      memeBestType[mIdx] = type;
+      memeBestPhrase[mIdx] = phrase;
+      touchedMemes.push(mIdx);
+    } else if (score > memeBestScore[mIdx] || (score === memeBestScore[mIdx] && order < memeBestOrder[mIdx])) {
+      memeBestScore[mIdx] = score;
+      memeBestOrder[mIdx] = order;
+      memeBestType[mIdx] = type;
+      memeBestPhrase[mIdx] = phrase;
+    }
+  };
+
+  // Branch 0: exact id
+  const idHit = idx.byId.get(q.qRawLower);
+  if (idHit !== undefined) {
+    recordMemeScore(idHit, 100, -1, 'id', memes[idHit].id);
+  }
+
+  const evalPostings = (postings) => {
+    if (!postings) return;
+    for (let p = 0; p < postings.length; p++) {
+      const cIdx = postings[p];
+      if (candStamp[cIdx] === gen) continue;
+      candStamp[cIdx] = gen;
+      const item = flatCands[cIdx];
+      const mIdx = item.memeIdx;
+      if (memeStamp[mIdx] === gen && memeBestScore[mIdx] > item.maxWeighted) continue;
+      const r = matchPhraseScoreCompiled(q, item.compiled, { strictForLongUtterance: true });
+      if (!r.score) continue;
+      const weighted = Math.round(r.score * item.weight);
+      if (weighted > 0) {
+        recordMemeScore(mIdx, weighted, item.order, r.type, item.phrase);
+      }
+    }
+  };
+
+  // Branch 1: exact plain
+  evalPostings(idx.byPlain.get(q.qPlain));
+
+  // Branch 2: ASCII 3+ word tokens
+  const qTokens = q.qTokens;
+  const qLen = qTokens.length;
+  for (let i = 0; i < qLen; i++) {
+    const tok = qTokens[i];
+    if (tok.length >= 3) evalPostings(idx.byAscii.get(tok));
+  }
+
+  // Branch 3a: char 2-gram substring candidates
+  const qPlain = q.qPlain;
+  for (let i = 0; i <= qPlain.length - 2; i++) {
+    evalPostings(idx.byCharBigram.get(qPlain.slice(i, i + 2)));
+  }
+
+  // Branch 4a & 4b: phonetic inverted lookups
+  const qFinals = q.qFinals;
+  const qInitials = q.qInitials;
+  if (qLen >= 2) {
+    const checkL2 = qLen <= 10;
+    for (let i = 0; i <= qLen - 2; i++) {
+      const key = `${qFinals[i]}|${qFinals[i + 1]}`;
+      if (checkL2) evalPostings(idx.finalAdjL2.get(key));
+      if (qLen >= 3) evalPostings(idx.finalAdjL3.get(key));
+    }
+  }
+  if (qLen >= 3) {
+    for (let i = 0; i <= qLen - 3; i++) {
+      evalPostings(idx.finalSkip1.get(`${qFinals[i]}|${qFinals[i + 2]}`));
+      evalPostings(idx.initTri.get(`${qInitials[i]}|${qInitials[i + 1]}|${qInitials[i + 2]}`));
+    }
+  }
+
+  const results = [];
+  for (let i = 0; i < touchedMemes.length; i++) {
+    const mIdx = touchedMemes[i];
+    const score = memeBestScore[mIdx];
+    if (score >= minScore) {
+      results.push({
+        meme: memes[mIdx],
+        score,
+        matchType: memeBestType[mIdx],
+        matchedPhrase: memeBestPhrase[mIdx],
+        _mIdx: mIdx,
+      });
+    }
+  }
+  results.sort((a, b) => (b.score - a.score) || (a._mIdx - b._mIdx));
+  for (let i = 0; i < results.length; i++) delete results[i]._mIdx;
+  return results;
+}
+
 export function matchMemesInKb(memes, queryText, { strictForLongUtterance = false, minScore = 1 } = {}) {
   if (!Array.isArray(memes) || !memes.length) return [];
   const q = compileQuery(queryText);
   if (!q) return [];
+  if (strictForLongUtterance && memes.length >= 64) {
+    return matchMemesStrictIndexed(memes, q, minScore);
+  }
   const results = [];
   for (const meme of memes) {
     const m = scoreMemeEntryCompiled(meme, q, { strictForLongUtterance });

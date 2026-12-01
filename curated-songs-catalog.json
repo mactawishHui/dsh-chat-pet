@@ -1,6 +1,6 @@
 {
   "version": "1.0",
-  "updatedAt": "2026-11-23T19:41:15.850Z",
+  "updatedAt": "2026-11-29T20:28:16.000Z",
   "totalSongs": 118,
   "verifiedBvidCount": 118,
   "categories": [
@@ -359,8 +359,16 @@
           "score": 20.55
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "passed",
+      "qaBatch": 7,
+      "qaScore": 9.8,
+      "qaMode": "acappella",
+      "renderedDurSec": 35.1,
+      "pitchChange": 0,
+      "cacheId": "acappella-half-v5-dae685296e48",
+      "attempts": 2,
+      "qaAt": "2026-11-29T20:28:16.000Z",
+      "qaNote": "重试1次通过（S级）：首版67.0s超限删除后，以--start 11.2 --seconds 34.8重切；0.8s气口干净入唱「我的小时候 吵闹任性的时候…那首歌好像这样唱的 天黑黑欲落雨…哦哦~」轻声收尾，闽南语咬字自然，纯粹清唱无漏伴奏无嗡鸣无破音，35.1s<=58.8s"
     },
     {
       "song": "绿光",
@@ -465,8 +473,16 @@
           "score": 30.83
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "passed",
+      "qaBatch": 7,
+      "qaScore": 9.9,
+      "qaMode": "bedroom_bgm",
+      "renderedDurSec": 48.8,
+      "pitchChange": 0,
+      "cacheId": "bedroom_bgm-half-v5-c1f22442956c",
+      "attempts": 1,
+      "qaAt": "2026-11-29T20:28:16.000Z",
+      "qaNote": "一次通过（S+级）：原调medianHz=292.6Hz，干净木吉他前奏入唱完整呈现「我的青春也不是没伤痕…人的一生 感情是旋转门 转到了最后 真心的就不分」并自然淡出，女声温暖通透无嗡鸣无截断，48.8s<=58.8s"
     },
     {
       "song": "勇气",
@@ -711,8 +727,17 @@
           "score": 33.99
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "passed",
+      "qaNote": "重试1次通过（S-级）：首版(74.9s超限且0.43s起音气息截断)删除缓存后以--start 26.0 --seconds 49.1重切，保留温柔钢琴与「哦~」轻吟引入后完整唱出「美丽的泡沫…」，干净收于「也不是谁的错」自然淡出不漏「谎言」，+3半音自然清透、无150-400Hz嗡鸣，49.4s<=58.8s",
+      "qaBatch": 4,
+      "qaScore": 9.3,
+      "qaMode": "bedroom_bgm",
+      "cacheId": "bedroom_bgm-half-v5-587e2b636e25",
+      "renderedDurSec": 49.4,
+      "pitchChange": 3,
+      "attempts": 2,
+      "replicateCalls": 4,
+      "qaAt": "2026-11-25T20:38:00.000Z"
     },
     {
       "song": "喜欢你",
@@ -743,8 +768,15 @@
           "score": 34.23
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "passed",
+      "qaScore": 9.6,
+      "qaMode": "bedroom_bgm",
+      "renderedDurSec": 32.1,
+      "pitchChange": 0,
+      "cacheId": "bedroom_bgm-half-v5-8011a99e2dd1",
+      "attempts": 2,
+      "qaAt": "2026-11-27T19:56:30.000Z",
+      "qaNote": "32.1s（首轮600s超时后改用--start 53.3 --seconds 31.8锁定副歌通过，vShift=0），开口『喜欢你 那双眼动人』切入稳、粤语咬字清晰、收尾『像昨天 你共我』伴奏渐弱干净，声线自然甜亮无底噪。"
     },
     {
       "song": "光年之外",
@@ -839,8 +871,8 @@
           "score": 34.24
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "passed",
+      "qaNote": "V4.2 Batch6 重试1次通过（A级 8.8/10）：首版69.3s超限删除后，fetch-ref定界以--start 27.7 --seconds 46.8重切(acappella-half-v5-e639a5c02495, 47.1s)；0.58s气口入唱「我要试着离开你」至「你只是转过头不看我」收尾干净无下句漏音，无嗡鸣无破音"
     },
     {
       "song": "隐形的翅膀",
@@ -871,8 +903,8 @@
           "score": 31.68
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "passed",
+      "qaNote": "V4.2 Batch6 一次通过（S+级 9.9/10）：bedroom_bgm-half-v5-355f6e0de4ee (53.7s<=58.8s, 原调medianHz=310.4)；0.8s前奏入唱「每一次都在徘徊孤单中坚强」至「带我飞 给我希望」带约3s钢琴尾奏自然淡出，人声清亮通透零瑕疵"
     },
     {
       "song": "欧若拉",
@@ -967,8 +999,16 @@
           "score": 34.08
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "passed",
+      "qaBatch": 7,
+      "qaScore": 9.6,
+      "qaMode": "bedroom_bgm",
+      "renderedDurSec": 56.3,
+      "pitchChange": 0,
+      "cacheId": "bedroom_bgm-half-v5-acf85b7c538f",
+      "attempts": 2,
+      "qaAt": "2026-11-29T20:28:16.000Z",
+      "qaNote": "重试1次通过（S级）：首版102.7s超限删除后，以--bvid BV1jb421h73o --start 19.0 --seconds 56.0重切；0.9s吉他前奏引入「灰色的天 你的脸」至「喧闹的街…遗忘在街角…The day you went away…Oh no~」轻柔淡出，甜美自然无电音无嗡鸣无截断，56.3s<=58.8s"
     },
     {
       "song": "旅行的意义",
@@ -1063,8 +1103,16 @@
           "score": 33.27
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "passed",
+      "qaScore": 9.2,
+      "qaMode": "bedroom_bgm",
+      "renderedDurSec": 34.7,
+      "pitchChange": 0,
+      "cacheId": "bedroom_bgm-half-v5-4df0b50fbc1f",
+      "attempts": 2,
+      "replicateCalls": 4,
+      "qaAt": "2026-11-26T20:28:00.000Z",
+      "qaNote": "重试1次通过（A+/S-级）：首版96.5s超限删除后，听验原唱以--start 78.0 --seconds 34.5直切高潮副歌；约0.5s弦乐引入「如果再见不能红着眼」清晰入唱至「要不然凭何怀念」吉他尾奏淡出，避开主歌快口吞字且原调清亮无嗡鸣，34.7s<=58.8s"
     },
     {
       "song": "挥着翅膀的女孩",
@@ -1127,8 +1175,16 @@
           "score": 33.88
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "passed",
+      "qaScore": 8.9,
+      "qaMode": "bedroom_bgm",
+      "renderedDurSec": 39.9,
+      "pitchChange": 0,
+      "cacheId": "bedroom_bgm-half-v5-930385059df0",
+      "attempts": 2,
+      "replicateCalls": 4,
+      "qaAt": "2026-11-26T20:28:00.000Z",
+      "qaNote": "重试1次通过（A级）：首版65.9s超限删除后，以--start 11.5 --seconds 39.6重切；0.9s吉他气口引入后完整呈现「后来我总算学会了如何去爱…有些人一旦错过就不再」及主歌前两句「落在我蓝色百褶裙上」，收尾无吃字无漏下句「爱你」，原调温柔通透无嗡鸣，39.9s<=58.8s"
     },
     {
       "song": "我要你",
@@ -1159,8 +1215,17 @@
           "score": 22.16
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "passed",
+      "qaNote": "重试1次通过（A+级）：首版60.1s超限(首尾带静音)删除缓存后以--start 2.0 --seconds 57.5重切(期间遇1次600s SSH超时重连)，去静音后约0.5s气口干净入唱「我要 你在我身旁」，涵盖主歌+导歌+副歌完整收于「眼看天亮」自然余韵淡出，纯清唱无混响嗡鸣爆破，57.8s<=58.8s",
+      "qaBatch": 4,
+      "qaScore": 9.1,
+      "qaMode": "acappella",
+      "cacheId": "acappella-half-v5-951a2ff48cc4",
+      "renderedDurSec": 57.8,
+      "pitchChange": 0,
+      "attempts": 2,
+      "replicateCalls": 6,
+      "qaAt": "2026-11-25T20:38:00.000Z"
     },
     {
       "song": "往后余生",
@@ -1329,8 +1394,15 @@
           "score": 34.86
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "passed",
+      "qaScore": 9.5,
+      "qaMode": "bedroom_bgm",
+      "renderedDurSec": 42.9,
+      "pitchChange": 0,
+      "cacheId": "bedroom_bgm-half-v5-4dd1e2db2856",
+      "attempts": 2,
+      "qaAt": "2026-11-27T19:56:30.000Z",
+      "qaNote": "42.9s（首轮默认half 86.9s超限删缓存，参照原曲改用--start 43.3 --seconds 42.7重试通过，vShift=0），开口『没答案怎么办』起音利落、清冷民谣质感贴合、收尾『无可奈何 不耐烦』吉他渐弱干净。"
     },
     {
       "song": "奇妙能力歌",
@@ -1489,8 +1561,16 @@
           "score": 35.42
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "passed",
+      "qaScore": 9.2,
+      "qaMode": "bedroom_bgm",
+      "renderedDurSec": 34.3,
+      "pitchChange": 0,
+      "cacheId": "bedroom_bgm-half-v5-1c225c8d0181",
+      "attempts": 1,
+      "replicateCalls": 2,
+      "qaAt": "2026-11-26T20:28:00.000Z",
+      "qaNote": "一次通过（A+/S-级）：前置fetch-ref定界后以--start 52.6 --seconds 34渲染，完整涵盖「世界都是黑色」至「从此你在我心里只剩绿色」高潮副歌，起音无吃字且收尾干净不漏字，原调女声清甜自然、无嗡鸣无破音，34.3s<=58.8s"
     },
     {
       "song": "你的酒馆对我打了烊",
@@ -1906,8 +1986,16 @@
           "score": 33.47
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "passed",
+      "qaScore": 9.6,
+      "qaMode": "bedroom_bgm",
+      "renderedDurSec": 46.8,
+      "pitchChange": 4,
+      "cacheId": "bedroom_bgm-half-v5-0a40351f7408",
+      "attempts": 2,
+      "replicateCalls": 4,
+      "qaAt": "2026-11-26T20:28:00.000Z",
+      "qaNote": "重试1次通过（S级）：首版111.8s超限删除后，听验原唱以--start 88.5 --seconds 46.5重切高潮副歌；约0.7s钢琴引入后「分手应该体面」完整起唱并干净收于「我爱过你 利落干脆」淡出，人声+伴奏同步移调+4半音彻底消除原低音闷感，46.8s<=58.8s"
     },
     {
       "song": "我的歌声里",
@@ -1970,8 +2058,15 @@
           "score": 25.89
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "passed",
+      "qaScore": 9.4,
+      "qaMode": "bedroom_bgm",
+      "renderedDurSec": 54.2,
+      "pitchChange": 0,
+      "cacheId": "bedroom_bgm-half-v5-194ac49b94e0",
+      "attempts": 2,
+      "qaAt": "2026-11-27T19:56:30.000Z",
+      "qaNote": "54.2s（首轮默认half 107.0s超限删缓存，参照原曲改用--start 81.6 --seconds 53.9重试通过，vShift=0），0.9s前奏引入后精准进入『你骄傲地飞远』副歌，咬字清晰无闷糊，收尾『你却未看过一眼』钢琴尾奏干净。"
     },
     {
       "song": "疑心病",
@@ -2140,8 +2235,15 @@
           "score": 19.07
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "passed",
+      "qaScore": 9.3,
+      "qaMode": "bedroom_bgm",
+      "renderedDurSec": 44.8,
+      "pitchChange": 0,
+      "cacheId": "bedroom_bgm-half-v5-14963757b3be",
+      "attempts": 2,
+      "qaAt": "2026-11-27T19:56:30.000Z",
+      "qaNote": "44.8s（首轮默认half 65.6s超限且主歌略闷，删缓存并参照原曲改用--start 45.1 --seconds 44.5锁定预副歌至副歌通过，vShift=0），『那时滚烫的心跳』至『白月光在照耀…是她的笑』女声甜亮清晰、尾奏渐弱干净。"
     },
     {
       "song": "从前说",
@@ -2172,8 +2274,16 @@
           "score": 34.27
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "rejected",
+      "qaBatch": 7,
+      "qaScore": 6.5,
+      "qaMode": "bedroom_bgm",
+      "cacheId": null,
+      "renderedDurSec": 44.7,
+      "pitchChange": 0,
+      "attempts": 2,
+      "qaAt": "2026-11-29T20:28:16.000Z",
+      "qaNote": "避坑已剔除：首版BV19R4y1M7Tt(杜比源)60.6s超限且微带杜比混响已删除；换用非杜比无损源BV1JZ421H7KW以--start 47.6 --seconds 44.4重切(44.7s)，前43.45s「我为你把所有人都推开…爱与不爱又何妨」极净，但43.5s~44.7s尾段漏入下句「从前说」并截断，按V4.2最多重试1次红线已执行远端删除清理（后续若复跑建议--bvid BV1JZ421H7KW --start 47.6 --seconds 43.2）"
     },
     {
       "song": "第57次取消发送",
@@ -2236,8 +2346,17 @@
           "score": 33.87
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "rejected",
+      "qaNote": "避坑已剔除：首版(49.0s)副歌中段在「就从今天起 I…」截断漏音；删除缓存后以--start 39.0 --seconds 57.3重切虽完整收到「Mr. Right」且时长57.6s<=58.8s，但0.0s开场漏入上句尾字「爱你」，按V4.2最多重试1次红线已执行远端删除清理（后续若复跑建议--start 39.6 --seconds 56.7）",
+      "qaBatch": 4,
+      "qaScore": 6.6,
+      "qaMode": "bedroom_bgm",
+      "cacheId": null,
+      "renderedDurSec": 57.6,
+      "pitchChange": 0,
+      "attempts": 2,
+      "replicateCalls": 4,
+      "qaAt": "2026-11-25T20:38:00.000Z"
     },
     {
       "song": "日不落",
@@ -2300,8 +2419,8 @@
           "score": 32.09
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "passed",
+      "qaNote": "V4.2 Batch6 重切通过（S级 9.6/10）：首轮SSH断连、次轮47.8s尾字「下来」截断删除后，fetch-ref定界以--start 39.2 --seconds 49.5重切(bedroom_bgm-half-v5-a94f29371d45, 49.7s)；「我想依赖」起唱至「哭着求我留下来」七字完整收束，无嗡鸣无破音"
     },
     {
       "song": "月牙湾",
@@ -2332,8 +2451,17 @@
           "score": 21.15
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "rejected",
+      "qaNote": "避坑已剔除：首版(121.9s超限且带28s哼唱前奏)后删除缓存重切--start 73.5 --seconds 49，虽时长49.3s，但73.5s起头吃掉「是谁的心」前3字直接从「…啊！孤单的留下」开唱，按V4.2最多重试1次红线已执行远端删除清理（后续若复跑建议--start 71.5 --seconds 51）",
+      "qaBatch": 4,
+      "qaScore": 6.4,
+      "qaMode": "bedroom_bgm",
+      "cacheId": null,
+      "renderedDurSec": 49.3,
+      "pitchChange": 0,
+      "attempts": 2,
+      "replicateCalls": 4,
+      "qaAt": "2026-11-25T20:38:00.000Z"
     },
     {
       "song": "我们的爱",
@@ -2653,8 +2781,8 @@
           "score": 31.28
         }
       ],
-      "qaStatus": "unrendered",
-      "qaNote": ""
+      "qaStatus": "passed",
+      "qaNote": "V4.2 Batch6 重试1次通过（A+/S-级 9.2/10）：首版74.9s超限且副歌微闷删除后，fetch-ref定界以--start 24.5 --seconds 46.5重切(bedroom_bgm-half-v5-f30df5b6abfe, 46.8s)；1.4s干净前奏入唱至「但惜绝甜」尾音完整，女声自然通透"
     },
     {
       "song": "辞九门回忆",

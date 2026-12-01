@@ -12,6 +12,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import http from 'node:http';
 import https from 'node:https';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
@@ -55,6 +56,8 @@ function loadConfig() {
     callBase: `http://127.0.0.1:${Number(raw.call?.port || 3300)}`,
     gamePort: Number(raw.game?.port || 3350),
     gameBase: `http://127.0.0.1:${Number(raw.game?.port || 3350)}`,
+    biliPort: Number(raw.bili?.port || 3380),
+    biliBase: `http://127.0.0.1:${Number(raw.bili?.port || 3380)}`,
     onebotHttp: String(raw.snowluma?.httpUrl || `http://127.0.0.1:${Number(raw.snowluma?.httpPort || 3000)}`).replace(/\/+$/, ''),
     onebotToken: String(raw.snowluma?.accessToken || raw.snowluma?.token || '')
   };
@@ -295,6 +298,9 @@ function renderPortalHtml() {
   .tabBtn.active { background:linear-gradient(135deg,#214175,#2d2b66); border-color:#4e9eff66; color:#fff; }
   .tabBtn.videoLink { background:linear-gradient(135deg,#174a38,#1c4b6e); border-color:#36c76c55; color:#d8ffe9; }
   .tabBtn.videoLink:hover { border-color:#36c76c; color:#fff; }
+  .biliVid { display:block !important; width:100%; max-height:340px; border-radius:10px; background:#05080f; border:1px solid var(--line); margin:8px 0; }
+  .biliDraft { padding:12px; background:#0b1019; border:1px solid var(--line); border-radius:12px; margin-top:10px; }
+  .biliDraft textarea { width:100%; min-height:68px; background:#0f1624; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px; font-size:13px; font-family:inherit; resize:vertical; }
 
   .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; margin-bottom:14px; }
   .card h2 { margin:0 0 6px; font-size:16px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
@@ -389,6 +395,7 @@ function renderPortalHtml() {
     <a class="tabBtn videoLink" href="/video">📹 3D视频通话</a>
     <button class="tabBtn" data-tab="screen">🖥️ 看屏三通道</button>
     <button class="tabBtn" data-tab="game">🎮 游戏伴侣</button>
+    <button class="tabBtn" data-tab="bili">📺 B 站创作</button>
     <button class="tabBtn" data-tab="status">⚙️ 状态与安全</button>
   </div>
 
@@ -579,7 +586,116 @@ function renderPortalHtml() {
     </div>
   </section>
 
-  <!-- TAB 4: 状态与安全 -->
+  <!-- TAB 4: B 站独立创作者中心 -->
+  <section id="tab-bili" class="hidden">
+    <div class="grid2">
+      <div class="card">
+        <h2>
+          <span>📺 小鲸鲸 B 站独立账号</span>
+          <div class="row">
+            <button id="btnBiliQr" class="sm okBtn">📱 扫码登录</button>
+            <button id="btnBiliRefresh" class="sm">刷新</button>
+            <button id="btnBiliRenew" class="sm primary">续期 Cookie</button>
+          </div>
+        </h2>
+        <div id="biliAccountBox" class="hint">加载中…</div>
+        <div id="biliQrBox" class="hidden" style="text-align:center;padding:10px;background:#0b1019;border:1px solid var(--line);border-radius:12px;margin-bottom:10px">
+          <img id="biliQrImg" alt="B站扫码登录" style="width:196px;height:196px;border-radius:8px;background:#fff;padding:6px" />
+          <div id="biliQrStatus" class="hint" style="margin:6px 0 0">请用已登录小鲸鲸独立账号的 B 站 App 扫码</div>
+        </div>
+        <div class="cmdBox" style="font-size:12px">
+          点上方「📱 扫码登录」即可直接用 B 站 App 扫码授权（生成 <code>0600</code> 凭据，绝不存明文手机号/密码）。
+        </div>
+      </div>
+
+      <div class="card">
+        <h2><span>🎬 一键制作「完整版」1080p 歌词 MV</span></h2>
+        <div class="hint">默认走 <code>length=full</code> 唱完完整整首歌（绝不截半首）+ 5 幕大肥鱼动态绘本 MV 与 16:9 高点击海报封面，完成后落入下方待审核箱试看。</div>
+        <div class="row" style="margin-bottom:8px">
+          <input id="biliSongInput" type="text" placeholder="歌名（如：晴天 / 月牙湾）" style="flex:1;min-width:140px" />
+          <input id="biliArtistInput" type="text" placeholder="原唱（可选）" style="flex:1;min-width:120px" />
+        </div>
+        <div class="row" style="margin-bottom:8px">
+          <select id="biliThemeSel" style="background:#0d131f;color:#e8eef7;border:1px solid #263248;border-radius:10px;padding:8px 10px;font-size:13px">
+            <option value="storybook" selected>多幕动态绘本 MV（推荐）</option>
+            <option value="vinyl">经典网易云黑胶</option>
+            <option value="cassette">复古磁带 + 旋转封面</option>
+          </select>
+          <label class="chk"><input id="biliDrawChk" type="checkbox" checked /> 自动手绘分镜与封面 (/draw)</label>
+          <button id="btnBiliProduce" class="sm primary">🚀 开始制作完整 MV</button>
+        </div>
+        <div id="biliJobsBox" class="hint" style="margin-bottom:0"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>📅 每日定时自动制片 &amp; 唱歌列表（每天 18:00 创作下一首 · 自动排次日 18:00 定时发布）</span>
+        <div class="row">
+          <label class="chk"><input id="biliQueueEnabled" type="checkbox" checked /> 每日 18:00 自动出 1 首</label>
+          <button id="btnBiliQueueRun" class="sm primary">⚡ 立即制作下一首</button>
+        </div>
+      </h2>
+      <div class="hint" id="biliQueueMeta">每天 18:00 从下方唱歌列表取 1 首待制作曲目，走 <code>studio_mv</code> + UVR 主唱提纯 + 自动 F0 音质自检，通过后自动上传 B 站定时发布（次日 18:00），当晚即可在下方草稿箱或 B 站创作中心随时审核。</div>
+      <div class="row" style="margin-bottom:8px">
+        <input id="biliQSong" type="text" placeholder="加入唱歌列表：歌名" style="flex:1;min-width:130px" />
+        <input id="biliQArtist" type="text" placeholder="原唱 / 番剧（可选）" style="flex:1;min-width:120px" />
+        <input id="biliQMood" type="text" placeholder="封面意境提示（可选）" style="flex:1.2;min-width:140px" />
+        <button id="btnBiliQAdd" class="sm okBtn">+ 加入列表</button>
+      </div>
+      <div id="biliQueueList" style="max-height:280px;overflow-y:auto"><div class="empty">加载唱歌列表中…</div></div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>📦 MV 成片草稿箱（在线试看 · 一键下载 MP4 与 16:9 封面 · 手动发 B 站）</span>
+        <span id="biliQuotaPill" class="pill">今日配额 --</span>
+      </h2>
+      <div id="biliDraftsList"><div class="empty">暂无待审核 MV 草稿</div></div>
+    </div>
+
+    <div class="grid2">
+      <div class="card">
+        <h2>
+          <span>💬 评论 / 私信互动审核与防风控开关</span>
+          <button id="btnBiliPoll" class="sm primary">立即巡检一次</button>
+        </h2>
+        <div class="hint" id="biliPollHint">安全红线：<b>仅回复自己稿件下的评论与被动私信，严禁去他人视频发弹幕/评论</b>；全量过公私记忆防火墙（绝不读 QQ 私聊，拦截提示词注入与隐私泄漏）。</div>
+        <div class="row" style="margin-bottom:10px">
+          <label class="chk">评论模式：
+            <select id="biliCommentMode" style="background:#0d131f;color:#e8eef7;border:1px solid #263248;border-radius:8px;padding:5px 8px;font-size:12px">
+              <option value="review">AI 拟稿 · 人工审批（推荐）</option>
+              <option value="auto">低频自动回复</option>
+              <option value="off">关闭</option>
+            </select>
+          </label>
+          <label class="chk">私信模式：
+            <select id="biliDmMode" style="background:#0d131f;color:#e8eef7;border:1px solid #263248;border-radius:8px;padding:5px 8px;font-size:12px">
+              <option value="review">AI 拟稿 · 人工审批（推荐）</option>
+              <option value="auto">低频自动回复</option>
+              <option value="off">关闭</option>
+            </select>
+          </label>
+          <button id="btnBiliSaveSet" class="sm okBtn">保存设置</button>
+        </div>
+        <div id="biliInboxList" style="max-height:360px;overflow-y:auto"><div class="empty">暂无待处理的评论/私信</div></div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>📊 已发稿件数据 &amp; 空间动态</span>
+          <button id="btnBiliSyncStats" class="sm">同步播放/三连数据</button>
+        </h2>
+        <div class="askRow" style="margin-top:0;margin-bottom:10px">
+          <input id="biliDynInput" type="text" placeholder="给 B 站空间发一条文字动态（自动过隐私防火墙）…" />
+          <button id="btnBiliDynSend" class="sm primary">发动态</button>
+        </div>
+        <div id="biliPubList" style="max-height:340px;overflow-y:auto"><div class="empty">暂无已发布稿件记录</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 5: 状态与安全 -->
   <section id="tab-status" class="hidden">
     <div class="grid2">
       <div class="card">
@@ -674,9 +790,10 @@ document.querySelectorAll('.tabBtn[data-tab]').forEach(btn => {
   btn.onclick = () => {
     const t = btn.dataset.tab;
     document.querySelectorAll('.tabBtn[data-tab]').forEach(b => b.classList.toggle('active', b === btn));
-    ['wl', 'screen', 'game', 'status'].forEach(id => $('tab-' + id).classList.toggle('hidden', id !== t));
+    ['wl', 'screen', 'game', 'bili', 'status'].forEach(id => $('tab-' + id).classList.toggle('hidden', id !== t));
     if (t === 'status') loadOverview();
     if (t === 'wl') loadWhitelists();
+    if (t === 'bili') loadBiliStudio();
     if (t === 'game') {
       loadGameStatus();
       loadGameToken();
@@ -1413,6 +1530,353 @@ $('btnRotateGameTok').onclick = async () => {
   try { await api('/api/game/token/rotate', { method: 'POST', body: '{}' }); toast('密钥已重置'); loadGameToken(); } catch (e) { toast(e.message, 'err'); }
 };
 
+// ── B 站独立创作者中心逻辑 ──
+function escHtml(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+async function loadBiliStudio(forceRefresh = false) {
+  try {
+    const [st, dr, ib, pb, qu] = await Promise.all([
+      api('/api/bili/status' + (forceRefresh ? '?refresh=1' : '')),
+      api('/api/bili/drafts'),
+      api('/api/bili/inbox'),
+      api('/api/bili/published'),
+      api('/api/bili/queue').catch(() => ({ ok: true, queue: { enabled: true, items: [] } }))
+    ]);
+    const acc = st.account || {};
+    if (acc.loggedIn) {
+      $('biliAccountBox').innerHTML = '<span class="pill ok">已登录</span> <b>' + escHtml(acc.uname) + '</b> (UID: ' + escHtml(acc.mid) + ', Lv.' + (acc.level || 0) + ') · 粉丝 <b>' + (acc.follower || 0) + '</b><br/><span style="color:var(--muted)">简介：' + escHtml(acc.sign || '（未设置简介，建议写明小鲸鲸是 AI）') + '</span>';
+    } else {
+      $('biliAccountBox').innerHTML = '<span class="pill warn">未登录</span> ' + escHtml(acc.message || '请先运行下方命令扫码登录');
+    }
+    const set = st.settings || {};
+    if (set.commentMode) $('biliCommentMode').value = set.commentMode;
+    if (set.dmMode) $('biliDmMode').value = set.dmMode;
+    const q = st.quota || {};
+    $('biliQuotaPill').textContent = '今日 评论 ' + (q.comments || 0) + '/' + (set.maxCommentsPerDay || 12) + ' · 私信 ' + (q.dms || 0) + '/' + (set.maxDmsPerDay || 10) + ' · 动态 ' + (q.dynamics || 0) + '/' + (set.maxDynamicsPerDay || 1);
+
+    const jobs = st.jobs || [];
+    $('biliJobsBox').innerHTML = jobs.length
+      ? jobs.map(j => '<div>⏳ [' + escHtml(j.status) + '] 《' + escHtml(j.title) + '》 ' + escHtml((j.logs || []).slice(-1)[0] || j.error || '') + '</div>').join('')
+      : '当前无进行中的制片任务';
+    if (window._biliJobPollTimer) { clearTimeout(window._biliJobPollTimer); window._biliJobPollTimer = null; }
+    if (jobs.some(j => j.status === 'running') && !$('tab-bili').classList.contains('hidden')) {
+      window._biliJobPollTimer = setTimeout(() => loadBiliStudio(false), 10000);
+    }
+
+    const queueObj = qu.queue || { enabled: true, items: [] };
+    if ($('biliQueueEnabled')) $('biliQueueEnabled').checked = Boolean(queueObj.enabled);
+    const qItems = queueObj.items || [];
+    const qPending = qItems.filter(x => x.status === 'pending').length;
+    const qDone = qItems.filter(x => x.status === 'done').length;
+    if ($('biliQueueMeta')) {
+      const pubTime = String(queueObj.publishHour ?? 18).padStart(2, '0') + ':' + String(queueObj.publishMinute ?? 0).padStart(2, '0');
+      const modeTxt = queueObj.autoScheduleDaily !== false
+        ? ('<b>质检通过自动传 B 站次日 ' + pubTime + ' 定时发布，当晚可随时审核/撤回</b>')
+        : '<b>仅存本地草稿箱</b>';
+      $('biliQueueMeta').innerHTML = '每天 <b>' + escHtml(queueObj.scheduleTime || '18:00') + '</b> 自动取 1 首制作（' + modeTxt + '）· 待制作 <b>' + qPending + '</b> 首 · 已完成 <b>' + qDone + '</b> 首'
+        + (queueObj.lastRunDate ? (' · 最近完成：' + escHtml(queueObj.lastRunDate)) : '');
+    }
+    if ($('biliQueueList')) {
+      $('biliQueueList').innerHTML = qItems.length ? qItems.map((it, idx) => {
+        const cls = it.status === 'done' ? 'ok' : (it.status === 'failed' ? 'warn' : (it.status === 'running' ? 'accent' : ''));
+        return '<div class="callItem" data-qid="' + escHtml(it.id) + '" style="display:flex;align-items:center;justify-content:space-between;gap:8px">'
+          + '<div style="min-width:0;flex:1">'
+          + '<span class="pill ' + cls + '">' + escHtml(it.status) + '</span> '
+          + (it.requestedBy ? ('<span class="pill accent">🎵 点歌 @' + escHtml(it.requestedBy) + (it.requestCount > 1 ? (' ×' + it.requestCount) : '') + (it.commentLikes > 0 ? (' · 👍' + it.commentLikes) : '') + (it.commentReplies > 0 ? (' · 💬' + it.commentReplies) : '') + (it.rankScore ? (' · ' + it.rankScore + '分') : '') + '</span> ') : '')
+          + '<b>' + (idx + 1) + '. 《' + escHtml(it.song) + '》</b>'
+          + (it.artist ? (' <span style="color:var(--muted)">- ' + escHtml(it.artist) + '</span>') : '')
+          + (it.error ? ('<div style="color:var(--danger);font-size:12px">' + escHtml(it.error) + '</div>') : '')
+          + '</div>'
+          + '<div class="row" style="gap:4px;flex-shrink:0">'
+          + (it.status === 'pending' ? '<button class="sm biliQBoostBtn" title="投币/铁粉优先加权 +50 分">🪙 加权</button>' : '')
+          + (it.status === 'pending' && idx > 0 ? '<button class="sm biliQTopBtn" title="置顶下一首制作">置顶</button>' : '')
+          + (it.status === 'failed' || it.status === 'done' ? '<button class="sm biliQResetBtn">重排</button>' : '')
+          + '<button class="sm danger biliQDelBtn">删</button>'
+          + '</div></div>';
+      }).join('') : '<div class="empty">唱歌列表为空，在上方添加想让小鲸鲸唱的歌吧</div>';
+      document.querySelectorAll('#biliQueueList .callItem').forEach(row => {
+        const qid = row.dataset.qid;
+        row.querySelector('.biliQBoostBtn')?.addEventListener('click', async () => {
+          try { await api('/api/bili/queue/' + encodeURIComponent(qid) + '/boost', { method: 'POST', body: JSON.stringify({ delta: 50 }) }); toast('已增加 +50 投币/优先热度分并重排'); loadBiliStudio(); }
+          catch (e) { toast(e.message, 'err'); }
+        });
+        row.querySelector('.biliQTopBtn')?.addEventListener('click', async () => {
+          try { await api('/api/bili/queue/' + encodeURIComponent(qid) + '/move-top', { method: 'POST', body: '{}' }); loadBiliStudio(); }
+          catch (e) { toast(e.message, 'err'); }
+        });
+        row.querySelector('.biliQResetBtn')?.addEventListener('click', async () => {
+          try { await api('/api/bili/queue/' + encodeURIComponent(qid) + '/reset', { method: 'POST', body: '{}' }); loadBiliStudio(); }
+          catch (e) { toast(e.message, 'err'); }
+        });
+        row.querySelector('.biliQDelBtn')?.addEventListener('click', async () => {
+          try { await api('/api/bili/queue/' + encodeURIComponent(qid) + '/delete', { method: 'POST', body: '{}' }); loadBiliStudio(); }
+          catch (e) { toast(e.message, 'err'); }
+        });
+      });
+    }
+
+    const drafts = dr.drafts || [];
+    const fmtBj = (iso) => {
+      if (!iso) return '';
+      const ms = Date.parse(iso);
+      if (!Number.isFinite(ms)) return '';
+      return new Date(ms + 8 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 16);
+    };
+    const statusLabel = (d) => {
+      if (d.status === 'scheduled') return '🕒 定时发布 ' + (fmtBj(d.scheduledPublishAt) || '');
+      if (d.status === 'published') return '✅ 已发布';
+      if (d.status === 'cancelled_by_user') return '🛑 已取消';
+      if (d.status === 'pending_review') return '📝 待审核';
+      if (d.status === 'uploading') return '⬆️ 上传中';
+      if (d.status === 'failed') return '⚠️ 失败';
+      if (d.status === 'rejected') return '已驳回';
+      return d.status || '';
+    };
+    $('biliDraftsList').innerHTML = drafts.length ? drafts.map(d => {
+      const tagsStr = Array.isArray(d.tags) ? d.tags.join(',') : '';
+      const badgeCls = d.status === 'published' ? 'ok' : (d.status === 'failed' || d.status === 'rejected' || d.status === 'cancelled_by_user' ? 'warn' : 'accent');
+      const qa = d.meta?.audioQa;
+      const qaBadge = qa ? (' <span class="pill ' + (qa.passed === false ? 'warn' : 'ok') + '" title="' + escHtml(qa.summary || '') + '">' + (qa.passed === false ? '⚠️ 音质自检拦下' : '🎧 F0自检通过') + '</span>') : '';
+      const canPublish = !['published', 'scheduled', 'uploading'].includes(d.status);
+      return '<div class="biliDraft" data-did="' + escHtml(d.id) + '">'
+        + '<div class="row" style="justify-content:space-between;margin-bottom:6px">'
+        + '<span><span class="pill ' + badgeCls + '">' + escHtml(statusLabel(d)) + '</span>' + qaBadge + ' <b>' + escHtml(d.title) + '</b> ' + (d.bvid ? ('<code>' + escHtml(d.bvid) + '</code>') : '') + '</span>'
+        + '<span class="hint" style="margin:0">' + escHtml((d.meta?.durationSec || 0) + 's · ' + (d.meta?.theme || 'storybook')) + '</span>'
+        + '</div>'
+        + (d.status !== 'rejected' ? ('<video class="biliVid" controls preload="metadata" poster="/api/bili/media/' + encodeURIComponent(d.id) + '?kind=cover" src="/api/bili/media/' + encodeURIComponent(d.id) + '?kind=video"></video>') : '')
+        + '<div class="row" style="margin-bottom:6px"><input class="biliEditTitle" value="' + escHtml(d.title) + '" placeholder="B站标题" style="flex:1;min-width:200px" /><input class="biliEditTags" value="' + escHtml(tagsStr) + '" placeholder="逗号分隔标签" style="flex:1;min-width:180px" /></div>'
+        + '<textarea class="biliEditDesc" placeholder="视频简介">' + escHtml(d.desc || '') + '</textarea>'
+        + (d.error ? ('<div class="hint" style="color:var(--danger);margin-top:6px">错误：' + escHtml(d.error) + '</div>') : '')
+        + '<div class="row" style="margin-top:8px">'
+        + '<a class="sm primary" style="text-decoration:none;display:inline-flex;align-items:center;padding:6px 10px;border-radius:8px" href="/api/bili/media/' + encodeURIComponent(d.id) + '?kind=video&download=1">⬇️ 下载 1080p MP4</a>'
+        + '<a class="sm" style="text-decoration:none;display:inline-flex;align-items:center;padding:6px 10px;border-radius:8px;border:1px solid var(--line);color:var(--text)" href="/api/bili/media/' + encodeURIComponent(d.id) + '?kind=cover&download=1">🖼️ 下载 16:9 封面</a>'
+        + '<button class="sm biliCopyBtn">📋 复制文案</button>'
+        + '<button class="sm biliSaveBtn">保存文案</button>'
+        + (canPublish ? '<button class="sm primary biliSchedBtn">🕒 定时发 B 站(下个18:00)</button><button class="sm okBtn biliPubBtn">✅ 立即投稿</button><button class="sm danger biliRejBtn">驳回</button>' : '')
+        + '</div></div>';
+    }).join('') : '<div class="empty">暂无待审核 MV 草稿</div>';
+
+    document.querySelectorAll('.biliDraft').forEach(box => {
+      const id = box.dataset.did;
+      box.querySelector('.biliCopyBtn')?.addEventListener('click', async () => {
+        const txt = '标题：' + box.querySelector('.biliEditTitle').value + '\\n标签：' + box.querySelector('.biliEditTags').value + '\\n\\n简介：\\n' + box.querySelector('.biliEditDesc').value;
+        try { await navigator.clipboard.writeText(txt); toast('标题/标签/简介已复制'); }
+        catch { toast('浏览器未授权剪贴板，请手动复制', 'err'); }
+      });
+      box.querySelector('.biliSaveBtn')?.addEventListener('click', async () => {
+        try {
+          await api('/api/bili/drafts/' + encodeURIComponent(id) + '/update', {
+            method: 'POST',
+            body: JSON.stringify({
+              title: box.querySelector('.biliEditTitle').value,
+              tags: box.querySelector('.biliEditTags').value,
+              desc: box.querySelector('.biliEditDesc').value
+            })
+          });
+          toast('文案已保存');
+        } catch (e) { toast(e.message, 'err'); }
+      });
+      box.querySelector('.biliSchedBtn')?.addEventListener('click', async () => {
+        if (!confirm('确定将这条完整版 MV 上传到 B 站并排入下一个空闲 18:00 定时发布吗？')) return;
+        try {
+          toast('正在上传并设置定时发布，请稍候…');
+          const r = await api('/api/bili/drafts/' + encodeURIComponent(id) + '/publish', { method: 'POST', body: JSON.stringify({ autoSlot: true }) });
+          toast('已排入定时发布 ' + (r.bvid || ''));
+          loadBiliStudio();
+        } catch (e) { toast(e.message, 'err'); loadBiliStudio(); }
+      });
+      box.querySelector('.biliPubBtn')?.addEventListener('click', async () => {
+        if (!confirm('确定立即将这条完整版 MV 投稿公开到小鲸鲸的 B 站账号吗？')) return;
+        try {
+          toast('正在上传投稿，请稍候…');
+          const r = await api('/api/bili/drafts/' + encodeURIComponent(id) + '/publish', { method: 'POST', body: '{}' });
+          toast('投稿成功 ' + (r.bvid || ''));
+          loadBiliStudio();
+        } catch (e) { toast(e.message, 'err'); loadBiliStudio(); }
+      });
+      box.querySelector('.biliRejBtn')?.addEventListener('click', async () => {
+        try {
+          await api('/api/bili/drafts/' + encodeURIComponent(id) + '/reject', { method: 'POST', body: '{}' });
+          toast('已驳回草稿');
+          loadBiliStudio();
+        } catch (e) { toast(e.message, 'err'); }
+      });
+    });
+
+    const inbox = (ib.inbox || []).slice(0, 20);
+    $('biliInboxList').innerHTML = inbox.length ? inbox.map(it => {
+      const cls = it.status === 'sent' ? 'ok' : (it.status === 'blocked' ? 'warn' : 'accent');
+      return '<div class="callItem" data-iid="' + escHtml(it.id) + '">'
+        + '<div class="meta"><span class="pill ' + cls + '">' + escHtml(it.channel + ' · ' + it.status) + '</span> ' + escHtml(it.senderName) + (it.target?.title ? (' @ 《' + escHtml(it.target.title) + '》') : '') + '</div>'
+        + '<div>来信：' + escHtml(it.incomingText) + '</div>'
+        + (it.error ? ('<div style="color:var(--warn);font-size:12px;margin-top:4px">' + escHtml(it.error) + '</div>') : '')
+        + (it.status === 'pending_review'
+          ? ('<div class="askRow"><input class="biliReplyInput" value="' + escHtml(it.draftReply || '') + '" /><button class="sm okBtn biliApproveBtn">发送</button><button class="sm biliSkipBtn">跳过</button></div>')
+          : (it.draftReply ? ('<div style="color:var(--muted);font-size:12px;margin-top:4px">回复：' + escHtml(it.draftReply) + '</div>') : ''))
+        + '</div>';
+    }).join('') : '<div class="empty">暂无评论或私信记录</div>';
+
+    document.querySelectorAll('#biliInboxList .callItem').forEach(box => {
+      const id = box.dataset.iid;
+      box.querySelector('.biliApproveBtn')?.addEventListener('click', async () => {
+        try {
+          await api('/api/bili/inbox/' + encodeURIComponent(id) + '/approve', {
+            method: 'POST',
+            body: JSON.stringify({ text: box.querySelector('.biliReplyInput').value })
+          });
+          toast('回复已发出');
+          loadBiliStudio();
+        } catch (e) { toast(e.message, 'err'); }
+      });
+      box.querySelector('.biliSkipBtn')?.addEventListener('click', async () => {
+        try {
+          await api('/api/bili/inbox/' + encodeURIComponent(id) + '/skip', { method: 'POST', body: '{}' });
+          loadBiliStudio();
+        } catch (e) { toast(e.message, 'err'); }
+      });
+    });
+
+    const pubs = pb.published || [];
+    $('biliPubList').innerHTML = pubs.length ? pubs.map(v => {
+      const s = v.stats || {};
+      const stTag = v.status === 'scheduled'
+        ? ('<span class="pill accent">🕒 定时 ' + escHtml(fmtBj(v.scheduledPublishAt)) + '</span> ')
+        : (v.status === 'cancelled_by_user' ? '<span class="pill warn">🛑 已取消</span> ' : '');
+      return '<div class="callItem"><div class="meta">' + stTag + escHtml(v.bvid || '审核中') + ' · ' + escHtml((v.publishedAt || '').slice(0, 10)) + '</div>'
+        + '<div><b>' + escHtml(v.title) + '</b></div>'
+        + '<div style="font-size:12px;color:var(--muted);margin-top:4px">播放 ' + (s.view || 0) + ' · 赞 ' + (s.like || 0) + ' · 币 ' + (s.coin || 0) + ' · 藏 ' + (s.favorite || 0) + ' · 评 ' + (s.reply || 0) + '</div></div>';
+    }).join('') : '<div class="empty">还没有已发布稿件，审核通过第一条 MV 后会显示在这里</div>';
+  } catch (e) {
+    $('biliAccountBox').innerHTML = '<span class="pill warn">bili-studio 未运行</span> ' + escHtml(e.message);
+  }
+}
+
+let biliQrTimer = null;
+$('btnBiliQr').onclick = async () => {
+  if (biliQrTimer) { clearInterval(biliQrTimer); biliQrTimer = null; }
+  try {
+    const r = await api('/api/bili/login/qr', { method: 'POST', body: '{}' });
+    $('biliQrBox').classList.remove('hidden');
+    if (r.qrDataUrl) $('biliQrImg').src = r.qrDataUrl;
+    $('biliQrStatus').textContent = '请用已登录小鲸鲸 B 站账号的手机 App 扫码确认…';
+    const authCode = r.authCode;
+    let tries = 0;
+    biliQrTimer = setInterval(async () => {
+      tries += 1;
+      if (tries > 70) {
+        clearInterval(biliQrTimer); biliQrTimer = null;
+        $('biliQrStatus').textContent = '二维码已超时，请重新点击「📱 扫码登录」';
+        return;
+      }
+      try {
+        const p = await api('/api/bili/login/poll', { method: 'POST', body: JSON.stringify({ authCode }) });
+        $('biliQrStatus').textContent = p.message || p.status;
+        if (p.status === 'success') {
+          clearInterval(biliQrTimer); biliQrTimer = null;
+          $('biliQrBox').classList.add('hidden');
+          toast('B 站账号登录成功！');
+          loadBiliStudio(true);
+        } else if (p.status === 'expired' || p.status === 'error') {
+          clearInterval(biliQrTimer); biliQrTimer = null;
+        }
+      } catch {}
+    }, 2500);
+  } catch (e) { toast(e.message, 'err'); }
+};
+$('btnBiliRefresh').onclick = () => loadBiliStudio(true);
+$('btnBiliRenew').onclick = async () => {
+  try { await api('/api/bili/account/renew', { method: 'POST', body: '{}' }); toast('Cookie 校验续期成功'); loadBiliStudio(true); }
+  catch (e) { toast(e.message, 'err'); }
+};
+$('btnBiliProduce').onclick = async () => {
+  const song = $('biliSongInput').value.trim();
+  if (!song) return toast('请先输入歌名', 'err');
+  try {
+    await api('/api/bili/produce', {
+      method: 'POST',
+      body: JSON.stringify({
+        song,
+        artist: $('biliArtistInput').value.trim(),
+        theme: $('biliThemeSel').value,
+        drawCover: $('biliDrawChk').checked
+      })
+    });
+    $('biliSongInput').value = '';
+    $('biliArtistInput').value = '';
+    toast('已启动完整版 MV 制片任务，完成后自动进入待审核箱');
+    loadBiliStudio();
+  } catch (e) { toast(e.message, 'err'); }
+};
+$('biliQueueEnabled').onchange = async () => {
+  try {
+    await api('/api/bili/queue/config', { method: 'POST', body: JSON.stringify({ enabled: $('biliQueueEnabled').checked }) });
+    toast($('biliQueueEnabled').checked ? '已开启每日 18:00 自动创作下一首（次日 18:00 定时发布）' : '已暂停每日自动出片');
+    loadBiliStudio();
+  } catch (e) { toast(e.message, 'err'); }
+};
+$('btnBiliQAdd').onclick = async () => {
+  const song = $('biliQSong').value.trim();
+  if (!song) return toast('请输入歌名', 'err');
+  try {
+    await api('/api/bili/queue/add', {
+      method: 'POST',
+      body: JSON.stringify({
+        song,
+        artist: $('biliQArtist').value.trim(),
+        moodHint: $('biliQMood').value.trim()
+      })
+    });
+    $('biliQSong').value = '';
+    $('biliQArtist').value = '';
+    $('biliQMood').value = '';
+    toast('已加入唱歌列表');
+    loadBiliStudio();
+  } catch (e) { toast(e.message, 'err'); }
+};
+$('btnBiliQueueRun').onclick = async () => {
+  try {
+    const r = await api('/api/bili/queue/run-next', { method: 'POST', body: JSON.stringify({ force: true }) });
+    toast(r.skipped ? r.reason : ('已启动制作《' + (r.item?.song || '') + '》'));
+    loadBiliStudio();
+  } catch (e) { toast(e.message, 'err'); }
+};
+$('btnBiliSaveSet').onclick = async () => {
+  try {
+    await api('/api/bili/settings', {
+      method: 'POST',
+      body: JSON.stringify({ commentMode: $('biliCommentMode').value, dmMode: $('biliDmMode').value })
+    });
+    toast('互动设置已保存');
+    loadBiliStudio();
+  } catch (e) { toast(e.message, 'err'); }
+};
+$('btnBiliPoll').onclick = async () => {
+  try {
+    const r = await api('/api/bili/poll', { method: 'POST', body: '{}' });
+    toast('巡检完成：新增 ' + (r.added || 0) + ' 条，自动发出 ' + (r.sent || 0) + ' 条');
+    loadBiliStudio();
+  } catch (e) { toast(e.message, 'err'); }
+};
+$('btnBiliSyncStats').onclick = async () => {
+  try {
+    await api('/api/bili/stats/sync', { method: 'POST', body: '{}' });
+    toast('稿件数据已同步');
+    loadBiliStudio();
+  } catch (e) { toast(e.message, 'err'); }
+};
+$('btnBiliDynSend').onclick = async () => {
+  const text = $('biliDynInput').value.trim();
+  if (!text) return toast('请输入动态正文', 'err');
+  try {
+    await api('/api/bili/dynamic', { method: 'POST', body: JSON.stringify({ text }) });
+    $('biliDynInput').value = '';
+    toast('动态已发布到 B 站空间');
+    loadBiliStudio();
+  } catch (e) { toast(e.message, 'err'); }
+};
+
 // 启动自动检测会话
 api('/auth/me').then(() => showApp()).catch(() => showLogin());
 </script>
@@ -1882,13 +2346,79 @@ const server = https.createServer({ key: tlsInfo.key, cert: tlsInfo.cert }, asyn
       return sendJson(res, r.json || { ok: false, error: 'game-hub 未响应' }, r.status || 502);
     }
 
+    // 7. B 站独立创作者中心代理（支持 Range 视频试看流与严格同源审批）
+    if (req.method === 'GET' && /^\/api\/bili\/media\/[a-zA-Z0-9_-]+$/.test(pathname)) {
+      const upReq = http.request({
+        hostname: '127.0.0.1',
+        port: cur.biliPort,
+        path: `${pathname}${urlObj.search}`,
+        method: 'GET',
+        headers: {
+          ...(internalTok ? { 'X-Console-Token': internalTok } : {}),
+          ...(req.headers.range ? { range: req.headers.range } : {})
+        }
+      }, (upRes) => {
+        setSecurityHeaders(res, false);
+        const passHeaders = {};
+        for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'content-disposition']) {
+          if (upRes.headers[k]) passHeaders[k] = upRes.headers[k];
+        }
+        res.writeHead(upRes.statusCode || 200, passHeaders);
+        upRes.pipe(res);
+      });
+      upReq.on('error', () => sendJson(res, { ok: false, error: 'bili-studio 未运行' }, 502));
+      upReq.end();
+      return;
+    }
+    if (req.method === 'GET' && (
+      pathname === '/api/bili/status' ||
+      pathname === '/api/bili/drafts' ||
+      pathname === '/api/bili/published' ||
+      pathname === '/api/bili/inbox' ||
+      pathname === '/api/bili/queue' ||
+      pathname === '/api/bili/scheduled/next-slot'
+    )) {
+      const r = await fetchJsonSafe(`${cur.biliBase}${pathname}${urlObj.search}`, { headers: internalHeaders, timeoutMs: 20000 });
+      return sendJson(res, r.json || { ok: false, error: 'bili-studio 未运行' }, r.status || 502);
+    }
+    if (req.method === 'POST' && (
+      pathname === '/api/bili/account/renew' ||
+      pathname === '/api/bili/account/bio' ||
+      pathname === '/api/bili/login/qr' ||
+      pathname === '/api/bili/login/poll' ||
+      pathname === '/api/bili/settings' ||
+      pathname === '/api/bili/produce' ||
+      pathname === '/api/bili/drafts/import' ||
+      pathname === '/api/bili/stats/sync' ||
+      pathname === '/api/bili/poll' ||
+      pathname === '/api/bili/dynamic' ||
+      pathname === '/api/bili/queue/config' ||
+      pathname === '/api/bili/queue/add' ||
+      pathname === '/api/bili/queue/run-next' ||
+      pathname === '/api/bili/scheduled/finalize' ||
+      /^\/api\/bili\/queue\/[a-zA-Z0-9_-]+\/(delete|move-top|reset|boost)$/.test(pathname) ||
+      /^\/api\/bili\/drafts\/[a-zA-Z0-9_-]+\/(update|publish|reject)$/.test(pathname) ||
+      /^\/api\/bili\/inbox\/[a-zA-Z0-9_-]+\/(approve|skip)$/.test(pathname)
+    )) {
+      if (!checkSameOrigin(req)) return sendJson(res, { ok: false, error: '非法来源' }, 403);
+      const body = await readJsonBody(req);
+      const isUpload = /\/publish$/.test(pathname);
+      const r = await fetchJsonSafe(`${cur.biliBase}${pathname}`, {
+        method: 'POST',
+        headers: internalHeaders,
+        body: JSON.stringify(body),
+        timeoutMs: isUpload ? 600000 : 45000
+      });
+      return sendJson(res, r.json || { ok: false, error: 'bili-studio 未响应' }, r.status || 502);
+    }
+
     sendJson(res, { ok: false, error: 'not found' }, 404);
   } catch (err) {
     sendJson(res, { ok: false, error: String(err?.message ?? err) }, 500);
   }
 });
 
-// ── 受鉴权 WebSocket 透传（/ws/screen 物理三通道 + /ws/neuro Steam/游戏伴侣直连） ──
+// ── 受鉴权 WebSocket 透传（/ws/screen 物理三通道 + /ws/video 3D 视频通话 + /ws/neuro Steam/游戏伴侣直连） ──
 const wss = new WebSocketServer({ noServer: true, maxPayload: 3 * 1024 * 1024 });
 
 server.on('upgrade', (req, socket, head) => {

@@ -10,7 +10,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
+
+let _cachedX264Ffmpeg = '';
+function resolveX264Ffmpeg(pythonBin = '/opt/qq-cover/venv/bin/python') {
+  if (_cachedX264Ffmpeg) return _cachedX264Ffmpeg;
+  try {
+    const out = execFileSync(pythonBin, ['-c', 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'], {
+      encoding: 'utf8',
+      timeout: 5000,
+    }).trim();
+    if (out && fs.existsSync(out)) {
+      _cachedX264Ffmpeg = out;
+      return out;
+    }
+  } catch {}
+  _cachedX264Ffmpeg = 'ffmpeg';
+  return 'ffmpeg';
+}
 
 const BIG_FAT_FISH_DNA =
   '二次元青春少女，海蓝至天蓝渐变飘逸长发配轻盈空气刘海与贴脸侧发，清澈灵动的蔚蓝大眼；头戴顶部居中系有天蓝色蝴蝶结的白色蕾丝荷叶边女仆发带，左右两侧对称戴着一对可爱的蓝色小鲸鱼/鲸鳍耳饰；身穿深蓝与纯白配色、带白色荷叶领边与胸口居中蓝色小鲸鱼徽章的水手女仆连衣裙（短泡泡袖白蕾丝袖口+白围裙）；身后拖着一条带浅色腹部条纹的软萌天蓝色大鲸鱼尾巴';
@@ -314,13 +331,14 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
       }
     }
 
-    // 5) 轻量 480p 预览 MP4（~8~14MB，保留 128k 完整立体声 + 清晰字幕，QQ 内直接点播！）
+    // 5) 轻量 480p 预览 MP4（~8~14MB，保留 128k 完整立体声 + 清晰字幕，QQ 内直接点播！优先用 imageio-ffmpeg 全功能 libx264 规避 OpenCloudOS ffmpeg-free 缺编码器坑）
     if (wants.has('video') && videoSrc) {
       const vidOut = path.join(PREVIEW_OUT_DIR, `${safeSong}-${draft.id}-${stamp}-preview.mp4`);
-      await execFileAsync('ffmpeg', [
+      const ffX264 = resolveX264Ffmpeg(PYTHON_BIN);
+      await execFileAsync(ffX264, [
         '-y', '-v', 'error', '-i', videoSrc,
         '-vf', 'scale=854:480:force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2',
-        '-r', '24', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-pix_fmt', 'yuv420p',
+        '-r', '24', '-c:v', 'libx264', '-preset', 'superfast', '-crf', '26', '-pix_fmt', 'yuv420p',
         '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-threads', '2',
         vidOut,
       ], { timeout: 180000 });

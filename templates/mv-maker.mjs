@@ -264,11 +264,12 @@ async function generateStoryboardScenes({
     ].slice(0, n);
   }
 
-  log(`[mv-maker] 🎬 开始并发绘制 ${sceneDescriptions.length} 幕《${title}》多幕动态绘本分镜（4 路并发 · 16:9 大肥鱼统一人设 · ${moodProf.label}）…`);
+  log(`[mv-maker] 🎬 开始并发绘制 ${sceneDescriptions.length} 幕《${title}》多幕动态绘本分镜（2 路限频并发+自动重试 · 16:9 大肥鱼统一人设 · ${moodProf.label}）…`);
   const results = new Array(sceneDescriptions.length).fill('');
-  const concurrency = Math.min(4, sceneDescriptions.length);
+  const concurrency = Math.min(2, sceneDescriptions.length);
   let cursor = 0;
-  const runWorker = async () => {
+  const runWorker = async (workerId) => {
+    if (workerId > 0) await new Promise((r) => setTimeout(r, workerId * 1500));
     while (cursor < sceneDescriptions.length) {
       const i = cursor++;
       const sc = sceneDescriptions[i];
@@ -279,16 +280,27 @@ async function generateStoryboardScenes({
         i === 0 ? '特别注意：主角位于画面偏右侧，左上角三分之一保持干净深邃暗调天空留白（无杂物无亮斑）。' : '',
         '满幅无边框、纯画面表达，严禁出现任何黑边、汉字、日文、英文、字母、数字、字幕、水印或兽耳。',
       ].filter(Boolean).join('');
-      try {
-        const f = await callDraw16x9(p, { style, log });
-        results[i] = f;
-        log(`[mv-maker]   ✓ 分镜 ${i + 1}/${sceneDescriptions.length} 已生成: ${path.basename(f)}`);
-      } catch (e) {
-        log(`[mv-maker]   ⚠ 分镜 ${i + 1} 生成失败(${e.message})，跳过`);
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const f = await callDraw16x9(p, { style, log });
+          results[i] = f;
+          log(`[mv-maker]   ✓ 分镜 ${i + 1}/${sceneDescriptions.length} 已生成: ${path.basename(f)}`);
+          break;
+        } catch (e) {
+          const isThrottle = /RateQuota|Throttling|429|rate limit/i.test(String(e?.message || ''));
+          if (attempt < 3 && isThrottle) {
+            const waitMs = attempt * 4000;
+            log(`[mv-maker]   ⏳ 分镜 ${i + 1} 触发限流，${waitMs / 1000}s 后第 ${attempt + 1} 次重试…`);
+            await new Promise((r) => setTimeout(r, waitMs));
+            continue;
+          }
+          log(`[mv-maker]   ⚠ 分镜 ${i + 1} 生成失败(${e.message})，跳过`);
+        }
       }
+      await new Promise((r) => setTimeout(r, 900));
     }
   };
-  await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+  await Promise.all(Array.from({ length: concurrency }, (_, idx) => runWorker(idx)));
   return results.filter(Boolean);
 }
 

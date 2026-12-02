@@ -39,6 +39,7 @@ function statusBadge(st) {
   const map = {
     audio_review: '🎧待审音频',
     pending_review: '🎬待审视频',
+    uploading: '⬆️上传中',
     scheduled: '🕒定时发布',
     published: '✅已发布',
     rejected: '🗑️已废弃',
@@ -211,7 +212,7 @@ export function createQqBiliAdmin(deps) {
     ]);
     const c = st.counts || {};
     const q = qRes.queue || {};
-    const drafts = (dRes.drafts || []).filter((d) => ['audio_review', 'pending_review', 'scheduled'].includes(d.status));
+    const drafts = (dRes.drafts || []).filter((d) => ['audio_review', 'pending_review', 'uploading', 'scheduled'].includes(d.status));
     const running = (st.jobs || []).filter((j) => j.status === 'running');
     const pendingQ = (q.items || []).filter((x) => x.status === 'pending').slice(0, 5);
 
@@ -256,17 +257,23 @@ export function createQqBiliAdmin(deps) {
     if (kind === 'publish_now') {
       const r = await studioApi(`/api/bili/drafts/${encodeURIComponent(payload.draftId)}/publish`, {
         method: 'POST',
-        body: { dtime: 0, autoSlot: false },
-        timeoutMs: 300000,
+        body: { dtime: 0, autoSlot: false, async: true, notifyQQ: true },
+        timeoutMs: 30000,
       });
+      if (r.async) {
+        return `🚀 已开始后台立即上传至 B 站！\n稿件：${payload.title}${r.sizeMb ? `\n体积：${r.sizeMb} MB` : ''}\n⏳ 上传完成后会自动发消息把 BV 号链接发给你～`;
+      }
       return `✅ 已立即投稿到 B 站！\n稿件：${payload.title}\nBV：${r.bvid || '处理中'}\n${r.bvid ? `https://www.bilibili.com/video/${r.bvid}` : ''}`;
     }
     if (kind === 'publish_schedule') {
       const r = await studioApi(`/api/bili/drafts/${encodeURIComponent(payload.draftId)}/publish`, {
         method: 'POST',
-        body: { autoSlot: true },
-        timeoutMs: 300000,
+        body: { autoSlot: true, async: true, notifyQQ: true },
+        timeoutMs: 30000,
       });
+      if (r.async) {
+        return `🚀 已开始后台上传至 B 站定时发布队列！\n稿件：${payload.title}\n预计放出：${r.scheduledAt || payload.slotTime || '下一空闲 18:00'}${r.sizeMb ? `\n体积：${r.sizeMb} MB` : ''}\n⏳ 上传完成后会自动发消息把 BV 号和定时状态发给你～`;
+      }
       return `✅ 已提交 B 站定时发布！\n稿件：${payload.title}\n预计放出：${r.scheduledAt || payload.slotTime || '下一空闲 18:00'}\nBV：${r.bvid || '处理中'}`;
     }
     if (kind === 'reject') {
@@ -580,6 +587,12 @@ export function createQqBiliAdmin(deps) {
     if (act === 'request_publish') {
       const draft = await resolveDraftRef(params.draft || params.song || params.id);
       if (!draft) throw new Error(`找不到对应草稿: ${params.draft || params.song || ''}`);
+      if (draft.status === 'uploading') {
+        throw new Error(`《${draft.meta?.song || draft.id}》正在后台上传 B 站中，请稍候完成后会自动发消息通知你～`);
+      }
+      if ((draft.status === 'scheduled' || draft.status === 'published') && draft.bvid) {
+        throw new Error(`《${draft.meta?.song || draft.id}》已提交过啦 (${statusBadge(draft.status)} | ${draft.bvid})，无需重复投稿～`);
+      }
       if (draft.status === 'audio_review' || !draft.assets?.video || !fs.existsSync(draft.assets.video)) {
         throw new Error(`《${draft.meta?.song || draft.id}》目前还在音频待审阶段，还没渲染视频！请先执行 /bili render ${draft.meta?.song || draft.id}`);
       }
@@ -666,6 +679,7 @@ export function createQqBiliAdmin(deps) {
     const tokens = rest ? rest.split(/\s+/) : [];
     const sub = (tokens[0] || 'overview').toLowerCase();
     const args = tokens.slice(1);
+    log(`[bili-admin] /bili ${sub} ${args.join(' ')}`.trim());
 
     try {
       if (sub === 'overview' || sub === 'help' || sub === 'status') {
@@ -711,6 +725,7 @@ export function createQqBiliAdmin(deps) {
         await sendOwnerText(`未知子命令「${sub}」，发送 /bili 查看全部快捷命令。`);
       }
     } catch (err) {
+      log(`[bili-admin] /bili ${sub} 失败: ${err?.message || err}`);
       await sendOwnerText(`❌ /bili ${sub} 执行失败：${err?.message || err}`);
     }
   }
@@ -811,6 +826,26 @@ export function createQqBiliAdmin(deps) {
       ].filter(Boolean).join('\n');
       await sendOwnerText(lines);
       return { ok: true, pushed: 'song_request' };
+    }
+
+    if (kind === 'publish_done') {
+      const isSched = event.status === 'scheduled' || Number(event.dtime) > 0;
+      const lines = [
+        isSched ? `✅ 【B 站定时发布已成功入列！】` : `✅ 【B 站立即投稿已成功！】`,
+        `稿件：${event.title || event.song}`,
+        isSched && event.scheduledAt ? `预计放出：${event.scheduledAt}` : '',
+        event.bvid ? `BV：${event.bvid}` : '',
+        event.bvid ? `https://www.bilibili.com/video/${event.bvid}` : '',
+      ].filter(Boolean).join('\n');
+      await sendOwnerText(lines);
+      return { ok: true, pushed: 'publish_done' };
+    }
+
+    if (kind === 'publish_failed') {
+      await sendOwnerText(
+        `❌ 【B 站后台上传失败】\n稿件：${event.title || event.song}\n原因：${event.error || '未知错误'}\n👉 视频成片仍安全保留，可直接回复 /bili pub ${event.song || event.draftId} schedule 重试。`
+      );
+      return { ok: true, pushed: 'publish_failed' };
     }
 
     if (kind === 'job_failed') {

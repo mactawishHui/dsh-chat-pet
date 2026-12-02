@@ -807,7 +807,7 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
 
     const song = String(draft.meta?.song || draft.title || '').replace(/[《》]/g, '').trim();
     const moodHint = String(draft.meta?.moodHint || '').trim();
-    const neg = '黑边, 上下黑边, 宽银幕黑框, 画幅边框, 猫耳, 狐狸耳, 兽耳, 尖耳朵, 文字, 汉字, 日文, 英文, 水印, 签名, 畸形手, 多余肢体, 低画质, 模糊';
+    const neg = '黑边, 上下黑边, 宽银幕黑框, 画幅边框, 猫耳, 狐狸耳, 兽耳, 尖耳朵, 文字, 汉字, 日文, 英文, 水印, 签名, 畸形手, 多余肢体, 低画质, 模糊, 低角度仰拍, 仰视裙底, 裙底, 走光, 内衣, 内裤, 胖次, 暴露, 性感, 擦边, 色情引导, 赤脚, 裸足, 盘腿坐, 抱膝坐, 秋千, 坐姿抬腿, NSFW, upskirt, panty shot, low angle from below, underwear, lingerie, barefoot, knees up, sitting on swing';
     const updated = [];
 
     for (const idx of idxList) {
@@ -817,7 +817,7 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
         `契合歌曲《${song}》${moodHint ? `（${moodHint}）` : ''}的第 ${idx} 幕唯美分镜。`,
         extraPrompt ? `特别修正要求：${String(extraPrompt).trim()}。` : '',
         idx === 1 ? '主角位于画面偏右侧，左上角留干净暗调天空留白。' : '',
-        '严禁出现任何黑边、边框、文字、水印或猫耳兽耳。',
+        '全年龄清新健康绘本构图，平视或微俯视视角，连衣裙自然端庄垂落，严禁低角度仰拍、仰视裙底、裙底走光或任何擦边元素，严禁出现任何黑边、边框、文字、水印或猫耳兽耳。',
       ].filter(Boolean).join('');
 
       const res = await fetch(`${DRAW_BASE_URL}/draw`, {

@@ -42,13 +42,13 @@ const SONG_MOOD_PROFILES = {
     label: '柔美治愈',
     visualActing: '神情柔美安静、温柔治愈，眉眼舒展微含轻愁与温柔陪伴感，唇角轻轻柔和微笑或微启轻唱（切忌夸张大笑，也不要阴郁暗黑）',
     ttsInstruction:
-      '声音放轻、语速放慢，温柔安静且带一点深情余韵和轻微气声，像深夜轻声陪朋友说话一样柔美舒缓，切忌亢奋、高亢、急促或大声叫喊，语气自然平稳柔和',
+      '保持清甜柔和的少女本音，语气温柔安静、语速舒缓自然，像贴近耳边轻声聊天一样亲切温暖，不要刻意压低变沧桑，也不要亢奋大喊',
   },
   warm: {
     label: '温暖抒情',
     visualActing: '神情温柔明媚、眼里有光，唇角带着舒展自然的温暖微笑',
     ttsInstruction:
-      '语速温和自然，声音清甜舒缓带一点暖意和轻微笑意，像熟人轻松聊天一样亲切自然，不要亢奋也不要像播音员',
+      '保持清甜柔和的少女本音，语速温和自然，声音清甜舒缓带一点暖意和轻微笑意，像熟人轻松聊天一样亲切自然，不要刻意压低变沧桑也不要像播音员',
   },
   bright: {
     label: '元气活力',
@@ -155,7 +155,7 @@ async function callDraw16x9(prompt, { style = 'none', log = console.error } = {}
       prompt: String(prompt || '').slice(0, 780),
       style: style || 'none',
       size: '1280*720',
-      negative: '文字, 汉字, 日文, 英文, 字母, 数字, 水印, 签名, 边框, 丑陋, 畸形手, 多余肢体, 低画质, 模糊, 3D塑料感',
+      negative: '文字, 汉字, 日文, 英文, 字母, 数字, 水印, 签名, 边框, 黑边, 上下黑边, 猫耳, 兽耳, 丑陋, 畸形手, 多余肢体, 低画质, 模糊, 3D塑料感, 低角度仰拍, 仰视裙底, 裙底, 走光, 内衣, 内裤, 胖次, 暴露, 性感, 擦边, 色情引导, 赤脚, 裸足, 盘腿坐, 抱膝坐, 秋千, 坐姿抬腿, NSFW, upskirt, panty shot, low angle from below, underwear, lingerie, suggestive pose, barefoot, knees up, sitting on swing',
     }),
     signal: AbortSignal.timeout(180000),
   });
@@ -216,8 +216,9 @@ async function generateStoryboardScenes({
         lyricSnippet ? `歌词节选：\n${lyricSnippet}` : '',
         '要求：',
         `1. 第 1 幕同时作为 B 站海报封面，必须把少女角色放在画面偏右侧，左上角留出干净深邃夜空/暗调天空留白；`,
-        `2. 第 2~${n} 幕按「起（宁静开篇）→ 承（叙事推进）→ 转（副歌情绪爆发、光影最绚烂）→ 落（温柔回望与星空收尾）」演变镜头景别（远景/中景/侧脸特写/背影望星空），每幕景别与光影有明显变化；`,
+        `2. 第 2~${n} 幕按「起（宁静开篇）→ 承（叙事推进）→ 转（副歌情绪爆发、光影最绚烂）→ 落（温柔回望与星空收尾）」演变镜头景别（远景/中景/侧脸特写/平视背影望远方），每幕景别与光影有明显变化；`,
         '3. 每幕只输出 45~75 字纯中文画面与情绪景物描述（不要重复外貌设定，不要出现任何文字/字幕要求）；',
+        '4. 全程严格保持全年龄清新治愈绘本风格：严禁任何低角度仰拍、仰视裙底、裙底走光或擦边构图；特别是最后一幕收尾必须使用平视中景/远景或半身像构图，裙摆端庄自然垂落。',
         `严格输出 JSON 字符串数组（长度 ${n}），不要任何解释：["场景1描述", "场景2描述", ...]`,
       ].filter(Boolean).join('\n');
       const res = await fetch('https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', {
@@ -278,7 +279,7 @@ async function generateStoryboardScenes({
         `主角为同一位可爱的人类动漫少女（严禁画猫耳或兽耳，${BIG_FAT_FISH_DNA}），${moodProf.visualActing}。`,
         `本幕画面：${sc}。`,
         i === 0 ? '特别注意：主角位于画面偏右侧，左上角三分之一保持干净深邃暗调天空留白（无杂物无亮斑）。' : '',
-        '满幅无边框、纯画面表达，严禁出现任何黑边、汉字、日文、英文、字母、数字、字幕、水印或兽耳。',
+        '全年龄清新健康绘本构图，平视或微俯视视角，连衣裙裙摆自然端庄垂落，严禁低角度仰拍、仰视裙底、裙底走光或任何擦边元素；满幅无边框、纯画面表达，严禁出现任何黑边、汉字、日文、英文、字母、数字、字幕、水印或兽耳。',
       ].filter(Boolean).join('');
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
@@ -707,11 +708,11 @@ export function buildBilibiliMetadata({
     original
       ? `《${cleanTitle}》- 演唱：${singer}（DeepSeek 大肥鱼原创完整版）`
       : `《${cleanTitle}》- 演唱：${singer}（DeepSeek 大肥鱼完整版翻唱${artist ? `，原唱：${artist}` : ''}）`,
-    ...(reqList.length ? [`特别感谢评论区点歌：${reqList.join('、')}～`] : []),
+    ...(reqList.length ? [`特别感谢评论区点歌：${reqList.map((n) => `@${String(n).replace(/^@+/, '')}`).join(' ')} ～`] : []),
     ...(bvid ? [`原曲参考：${bvid}`] : []),
     '',
-    '我是小鲸鲸，一只真正在云端 24 小时独立运行的 DeepSeek 蓝色大肥鱼 AI：从选歌、练唱、画 8 幕绘本、剪辑、投稿到逛评论区回复消息，全程由我独立自主负责（非真人，非 DeepSeek 官方账号）。',
-    '每天稳定更新 1 首完整版，喜欢的话记得点赞投币收藏一键三连呀！评论区欢迎点下一首想听的歌，我会按先后顺序和互动热度陆续排进歌单，唱完后会回到你原点歌的评论下通知你哒～',
+    '我是小鲸鲸，云端 24 小时自主运行的 DeepSeek 蓝色大肥鱼 AI：选歌、练唱、画 8 幕绘本、剪辑投稿全程独立完成（非真人，非官方号）。',
+    '每日稳定更新 1 首完整版，喜欢记得一键三连呀！评论区欢迎点歌，唱完会在新视频简介里艾特你来听哒～',
   ];
 
   // 新视频置顶首评面向全体路人观众（自动排除已发布过的曲目，优先从待唱队列挑 3 首新鲜候选）：低门槛打分 + 扣数字投票 + 开放点歌！
@@ -839,7 +840,7 @@ export async function renderMusicVideo({
   width = 1920,
   height = 1080,
   fps = 24,
-  crf = 19,
+  crf = 21,
   preset = 'superfast',
   threads = 0,
   workers = 3,
@@ -1133,7 +1134,7 @@ export async function produceMusicVideo({
   width = 1920,
   height = 1080,
   fps = 24,
-  crf = 19,
+  crf = 21,
   preset = 'superfast',
   threads = 0,
   workers = 3,
@@ -1255,7 +1256,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         width: flags.width ? Number(flags.width) : 1920,
         height: flags.height ? Number(flags.height) : 1080,
         fps: flags.fps ? Number(flags.fps) : 24,
-        crf: flags.crf ? Number(flags.crf) : 19,
+        crf: flags.crf ? Number(flags.crf) : 21,
         preset: flags.preset || 'superfast',
         threads: flags.threads ? Number(flags.threads) : 0,
         workers: flags.workers ? Number(flags.workers) : 3,
@@ -1311,7 +1312,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         width: flags.width ? Number(flags.width) : 1920,
         height: flags.height ? Number(flags.height) : 1080,
         fps: flags.fps ? Number(flags.fps) : 24,
-        crf: flags.crf ? Number(flags.crf) : 19,
+        crf: flags.crf ? Number(flags.crf) : 21,
         preset: flags.preset || 'superfast',
         threads: flags.threads ? Number(flags.threads) : 0,
         workers: flags.workers ? Number(flags.workers) : 3,

@@ -1378,40 +1378,172 @@ def _trim_speech_edges(x, sr, thresh_ratio=0.04, pad_sec=0.08):
 
 
 def _process_mv_spoken_voice(mono, sr, target_rms, mood='warm'):
-    """把小鲸鲸口播声音处理到与 studio_mv 歌声一致的温暖立体声录音棚空间（按歌曲情绪分档柔化）。"""
+    """把小鲸鲸口播声音处理到与 studio_mv 歌声完全同款的温暖立体声录音棚麦/空间，消除唱转说断层。"""
     x = _trim_speech_edges(mono, sr)
-    b_hp, a_hp = signal.butter(2, 95.0 / (sr * 0.5), btype='high')
-    lp_hz = 11800.0 if mood == 'gentle' else 13500.0
-    b_lp, a_lp = signal.butter(2, lp_hz / (sr * 0.5), btype='low')
+    b_hp, a_hp = signal.butter(2, 92.0 / (sr * 0.5), btype='high')
+    b_lp, a_lp = signal.butter(2, 13800.0 / (sr * 0.5), btype='low')
     x = signal.lfilter(b_lp, a_lp, signal.lfilter(b_hp, a_hp, x))
-    x = apply_peaking_eq(x, sr, 260.0, 1.1, -1.5 if mood == 'gentle' else -1.8)
-    x = apply_peaking_eq(x, sr, 4200.0, 1.2, -2.0 if mood == 'gentle' else -1.2)
-    if mood == 'gentle':
-        # 柔美/低沉抒情曲：轻度收敛 6.2kHz 亮刺感，保留柔和贴耳气声与温暖人声质地
-        x = apply_peaking_eq(x, sr, 6200.0, 0.9, -1.8)
-        x = apply_soft_vocal_compressor(x, sr, thresh_db=-18.0, ratio=2.0, knee_db=7.0, attack_ms=10.0, release_ms=110.0)
-    else:
-        x = apply_soft_vocal_compressor(x, sr, thresh_db=-16.0, ratio=2.2, knee_db=6.0, attack_ms=8.0, release_ms=90.0)
+    x = apply_peaking_eq(x, sr, 260.0, 1.15, -2.0)   # 与唱歌链完全对齐的低中频清理
+    x = apply_peaking_eq(x, sr, 3950.0, 1.35, -1.4)  # 温和柔化高频尖刺，保持少女本音明亮度
+    x = apply_peaking_eq(x, sr, 6400.0, 1.60, -1.2)  # 轻柔控制齿音
+    x = apply_peaking_eq(x, sr, 10800.0, 0.90, 0.9)  # 与唱歌链一致的录音棚电容麦空气感
+    x = apply_soft_vocal_compressor(
+        x, sr,
+        thresh_db=-18.0 if mood == 'gentle' else -16.5,
+        ratio=2.2, knee_db=7.5, attack_ms=8.0, release_ms=105.0,
+    )
     cur_rms = calc_active_percentile_rms(x, sr, pct=75, win_ms=150)
     if cur_rms > 1e-6:
         x = x * (target_rms / cur_rms)
-    # 极轻微立体声录音棚板式早反射（gentle 档稍增丝滑空间包裹感，无缝衔接抒情曲尾韵）
-    wet_scale = 1.28 if mood == 'gentle' else 1.0
+    # 与 apply_studio_mv_vocal 同款 6 抽头立体声板式早反射（按 0.68~0.76 缩放，既保吐字清晰又在同一录音棚空间）
+    wet_scale = 0.76 if mood == 'gentle' else 0.68
     wet_l = np.zeros_like(x)
     wet_r = np.zeros_like(x)
-    for d_s, g in [(0.017, 0.055), (0.037, -0.040), (0.067, 0.026)]:
+    taps_l = [(0.017, 0.11), (0.037, -0.085), (0.067, 0.062), (0.109, -0.044), (0.163, 0.030), (0.227, -0.019)]
+    taps_r = [(0.023, -0.105), (0.043, 0.082), (0.079, -0.058), (0.127, 0.041), (0.181, -0.028), (0.251, 0.017)]
+    for d_s, g in taps_l:
         d = int(d_s * sr)
         if d < len(x):
             wet_l[d:] += x[:-d] * (g * wet_scale)
-    for d_s, g in [(0.023, -0.052), (0.043, 0.038), (0.079, -0.024)]:
+    for d_s, g in taps_r:
         d = int(d_s * sr)
         if d < len(x):
             wet_r[d:] += x[:-d] * (g * wet_scale)
-    b_whp, a_whp = signal.butter(2, 360.0 / (sr * 0.5), btype='high')
-    b_wlp, a_wlp = signal.butter(2, (3400.0 if mood == 'gentle' else 3800.0) / (sr * 0.5), btype='low')
+    b_whp, a_whp = signal.butter(2, 340.0 / (sr * 0.5), btype='high')
+    b_wlp, a_wlp = signal.butter(2, 3900.0 / (sr * 0.5), btype='low')
     wet_l = signal.lfilter(b_wlp, a_wlp, signal.lfilter(b_whp, a_whp, wet_l))
     wet_r = signal.lfilter(b_wlp, a_wlp, signal.lfilter(b_whp, a_whp, wet_r))
     return np.stack([x + wet_l, x + wet_r], axis=1)
+
+
+def split_vc_chunks(vocal_path, out_dir, target_sec=48.0, search_sec=8.0, overlap_sec=0.12, sr=44100):
+    """
+    把长曲 Pre-VC 干声在自然静音/换气谷底切分成 ~48s 分段（带 0.12s 重叠区供无痕余弦交叉淡入淡出），
+    自动标记纯静音/纯器乐空段（silent=True）供 Seed-VC 跳过（既省 GPU 又杜绝器乐空段幻觉）。
+    """
+    y, _ = load_mono(vocal_path, sr)
+    total_samples = len(y)
+    os.makedirs(out_dir, exist_ok=True)
+    ov = int(round(overlap_sec * sr))
+
+    # 20ms 帧能量 + 120ms 滑动平均找最安静谷底
+    hop = max(1, int(0.02 * sr))
+    n_frames = max(1, total_samples // hop)
+    f_rms = np.array([float(np.sqrt(np.mean(y[i * hop:(i + 1) * hop] ** 2) + 1e-12)) for i in range(n_frames)])
+    win_f = 6
+    if len(f_rms) >= win_f:
+        kernel = np.ones(win_f, dtype=np.float64) / win_f
+        smooth_rms = np.convolve(f_rms, kernel, mode='same')
+    else:
+        smooth_rms = f_rms
+
+    cuts = [0]
+    pos = 0
+    max_single = int(round(58.0 * sr))
+    min_chunk = int(round(24.0 * sr))
+    min_tail = int(round(14.0 * sr))
+    while total_samples - pos > max_single:
+        ideal = pos + int(round(target_sec * sr))
+        lo = max(pos + min_chunk, ideal - int(round(search_sec * sr)))
+        hi = min(total_samples - min_tail, ideal + int(round(search_sec * sr)))
+        if hi <= lo:
+            cut = min(total_samples, ideal)
+        else:
+            f_lo = max(0, lo // hop)
+            f_hi = min(len(smooth_rms) - 1, hi // hop)
+            best_f = f_lo + int(np.argmin(smooth_rms[f_lo:f_hi + 1]))
+            cut = min(total_samples, max(lo, best_f * hop))
+        cuts.append(int(cut))
+        pos = int(cut)
+    cuts.append(int(total_samples))
+
+    chunks = []
+    for i in range(len(cuts) - 1):
+        c0, c1 = cuts[i], cuts[i + 1]
+        pad_l = ov if i > 0 else 0
+        pad_r = ov if i < len(cuts) - 2 else 0
+        s0 = max(0, c0 - pad_l)
+        s1 = min(total_samples, c1 + pad_r)
+        seg = y[s0:s1]
+        active_rms = calc_active_percentile_rms(seg, sr, pct=90, win_ms=150)
+        is_silent = bool(active_rms < 0.0022)
+        fpath = ''
+        if not is_silent:
+            fpath = os.path.join(out_dir, f'vc_chunk_{i:02d}.flac')
+            sf.write(fpath, seg, sr, format='FLAC')
+        chunks.append({
+            'idx': i,
+            'start_sample': int(s0),
+            'end_sample': int(s1),
+            'core_start': int(c0),
+            'core_end': int(c1),
+            'pad_left': int(c0 - s0),
+            'pad_right': int(s1 - c1),
+            'dur_sec': round((s1 - s0) / float(sr), 3),
+            'active_rms': round(active_rms, 5),
+            'silent': is_silent,
+            'file': fpath,
+        })
+
+    manifest = {
+        'sr': sr,
+        'total_samples': int(total_samples),
+        'overlap_samples': int(ov),
+        'chunks': chunks,
+    }
+    man_path = os.path.join(out_dir, 'vc_manifest.json')
+    with open(man_path, 'w', encoding='utf-8') as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=2)
+    return {'manifest_path': man_path, **manifest}
+
+
+def stitch_vc_chunks(manifest_path, out_path, sr=44100):
+    """把 Seed-VC 转换后的各分段按精确重叠余弦窗无痕拼回原始总采样数（与伴奏/LRC 保持 0.00ms 漂移）。"""
+    with open(manifest_path, 'r', encoding='utf-8') as f:
+        man = json.load(f)
+    sr = int(man.get('sr') or sr)
+    total_samples = int(man['total_samples'])
+    out = np.zeros(total_samples, dtype=np.float64)
+    weight = np.zeros(total_samples, dtype=np.float64)
+
+    for ch in man.get('chunks', []):
+        s0 = int(ch['start_sample'])
+        s1 = int(ch['end_sample'])
+        expected = s1 - s0
+        if expected <= 0:
+            continue
+        pad_l = int(ch.get('pad_left') or 0)
+        pad_r = int(ch.get('pad_right') or 0)
+        conv_file = ch.get('converted_file') or ''
+        if ch.get('silent') or not conv_file or not os.path.exists(conv_file):
+            seg = np.zeros(expected, dtype=np.float64)
+        else:
+            raw, _ = load_mono(conv_file, sr)
+            if len(raw) >= expected:
+                seg = raw[:expected]
+            else:
+                seg = np.pad(raw, (0, expected - len(raw)), mode='constant')
+
+        w = np.ones(expected, dtype=np.float64)
+        fade_l = min(expected // 2, pad_l * 2)
+        fade_r = min(expected // 2, pad_r * 2)
+        if fade_l > 4:
+            u = np.linspace(0.0, 1.0, fade_l)
+            w[:fade_l] *= 0.5 - 0.5 * np.cos(math.pi * u)
+        if fade_r > 4:
+            u = np.linspace(0.0, 1.0, fade_r)
+            w[-fade_r:] *= 0.5 + 0.5 * np.cos(math.pi * u)
+
+        out[s0:s1] += seg * w
+        weight[s0:s1] += w
+
+    out = out / np.maximum(weight, 1e-6)
+    peak = float(np.max(np.abs(out)) + 1e-9)
+    if peak > 0.96:
+        out = out * (0.96 / peak)
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    sf.write(out_path, out, sr, subtype='PCM_16')
+    return {'out': out_path, 'sr': sr, 'total_samples': total_samples, 'dur_sec': round(total_samples / float(sr), 3)}
 
 
 def _apply_cosine_duck(audio_st, sr, t0, t1, duck_db=-6.5, ramp_sec=0.45):
@@ -1575,13 +1707,28 @@ def main():
     ap.add_argument('--max-dur', type=float, default=44.5, help='find_window 最长时长(秒)')
     ap.add_argument('--seed', type=int, default=42)
     ap.add_argument('--out-sr', type=int, default=24000)
-    ap.add_argument('--stage', choices=['full', 'pre_rvc', 'post_rvc', 'measure_f0', 'find_window', 'mv_framing', 'uvr_karaoke', 'uvr_dereverb', 'qa_check'], default='full',
-                    help='uvr_karaoke=UVR主唱和声分离(JSON); uvr_dereverb=UVR FoxJoy去混响(JSON); qa_check=F0八度跳变自检(JSON); find_window=纯净人声锁句(JSON); measure_f0=测算原唱基频(JSON); pre_rvc=居中主唱提取; post_rvc=空间与伴奏混音; mv_framing=将同声纹开场/片尾口播融入完整MV立体声母带(JSON)')
+    ap.add_argument('--manifest', default='', help='stitch_vc_chunks 模式：分段清单 JSON 路径')
+    ap.add_argument('--stage', choices=['full', 'pre_rvc', 'post_rvc', 'measure_f0', 'find_window', 'mv_framing', 'uvr_karaoke', 'uvr_dereverb', 'qa_check', 'split_vc_chunks', 'stitch_vc_chunks'], default='full',
+                    help='uvr_karaoke=UVR主唱和声分离(JSON); uvr_dereverb=UVR FoxJoy去混响(JSON); qa_check=F0八度跳变自检(JSON); split_vc_chunks=静音谷底切分长曲干声(JSON); stitch_vc_chunks=重叠余弦无痕拼回(JSON); find_window=纯净人声锁句(JSON); measure_f0=测算原唱基频(JSON); pre_rvc=居中主唱提取; post_rvc=空间与伴奏混音; mv_framing=将同声纹开场/片尾口播融入完整MV立体声母带(JSON)')
     args = ap.parse_args()
 
     rng = np.random.default_rng(args.seed)
     preset = LEVEL_PRESETS[args.level]
     sr = 44100
+
+    if args.stage == 'split_vc_chunks':
+        if not args.out:
+            ap.error('--out (output directory) is required for --stage split_vc_chunks')
+        info = split_vc_chunks(args.vocal, args.out, sr=sr)
+        print(json.dumps(info, ensure_ascii=False))
+        return
+
+    if args.stage == 'stitch_vc_chunks':
+        if not args.out or not args.manifest:
+            ap.error('--manifest and --out are required for --stage stitch_vc_chunks')
+        info = stitch_vc_chunks(args.manifest, args.out, sr=sr)
+        print(json.dumps(info, ensure_ascii=False))
+        return
 
     if args.stage == 'uvr_karaoke':
         if not args.out:

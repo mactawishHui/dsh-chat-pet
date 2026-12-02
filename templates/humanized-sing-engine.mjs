@@ -32,8 +32,19 @@ const require = createRequire(import.meta.url);
 const CONFIG = {
   replicateTokenFile: process.env.REPLICATE_TOKEN_FILE || '/opt/qq-cover/replicate_token.txt',
   dashscopeKeyFile: process.env.DASHSCOPE_KEY_FILE || '/opt/qq-tts/apikey.txt',
+  hfTokenFile: process.env.HF_TOKEN_FILE || '/opt/qq-cover/hf_token.txt',
   rvcModelJson: process.env.RVC_MODEL_JSON || '/opt/qq-cover/voice-model.json',
   rvcSlimZip: process.env.RVC_SLIM_ZIP || '/opt/qq-cover/slim.zip',
+  vcEngine: String(process.env.SING_VC_ENGINE || 'seed_vc').trim().toLowerCase(),
+  seedVcUrl: String(process.env.SEED_VC_URL || 'https://plachta-seed-vc.hf.space').trim().replace(/\/+$/, ''),
+  seedVcFallbackUrls: String(process.env.SEED_VC_FALLBACK_URLS || '')
+    .split(',')
+    .map((s) => s.trim().replace(/\/+$/, ''))
+    .filter(Boolean),
+  seedVcRefAudio: process.env.SEED_VC_REF_AUDIO || '/opt/qq-cover/seedvc-ref-xiaojingjing.flac',
+  seedVcStepsStudio: Number(process.env.SEED_VC_STEPS_STUDIO || 30),
+  seedVcStepsFast: Number(process.env.SEED_VC_STEPS_FAST || 25),
+  seedVcCfgRate: Number(process.env.SEED_VC_CFG_RATE || 0.7),
   workRoot: process.env.SING_WORK_ROOT || '/opt/qq-cover/work',
   songCacheDir: process.env.SING_CACHE_DIR || '/opt/qq-bridge/audio/song-cache',
   songCacheMax: Number(process.env.SING_CACHE_MAX || 60),
@@ -44,6 +55,7 @@ const CONFIG = {
   ffmpegBin: process.env.FFMPEG_BIN || 'ffmpeg',
   ffprobeBin: process.env.FFPROBE_BIN || 'ffprobe',
   replicateProxy: String(process.env.REPLICATE_PROXY || '').trim(),
+  seedVcProxy: String(process.env.SEED_VC_PROXY || process.env.REPLICATE_PROXY || '').trim(),
 };
 
 function isReplicateUrl(url) {
@@ -61,6 +73,251 @@ function getReplicateToken() {
 function getDashscopeKey() {
   if (process.env.DASHSCOPE_API_KEY) return process.env.DASHSCOPE_API_KEY.trim();
   try { return fs.readFileSync(CONFIG.dashscopeKeyFile, 'utf8').trim(); } catch { return ''; }
+}
+
+function getHfToken() {
+  if (process.env.HF_TOKEN) return process.env.HF_TOKEN.trim();
+  try { return fs.readFileSync(CONFIG.hfTokenFile, 'utf8').trim(); } catch { return ''; }
+}
+
+function resolveSeedVcRefAudio() {
+  const cands = [
+    CONFIG.seedVcRefAudio,
+    '/opt/qq-cover/seedvc-ref-xiaojingjing.wav',
+    '/opt/qq-cover/rvc-dataset/xiaojingjing/long_000.wav',
+  ].filter(Boolean);
+  for (const p of cands) {
+    if (fs.existsSync(p) && fs.statSync(p).size > 20 * 1024) return p;
+  }
+  return '';
+}
+
+function seedVcCurlBaseArgs() {
+  const args = ['-sS'];
+  const proxy = CONFIG.seedVcProxy || CONFIG.replicateProxy;
+  if (proxy) args.push('-x', proxy);
+  const hfTok = getHfToken();
+  if (hfTok) args.push('-H', `Authorization: Bearer ${hfTok}`);
+  return args;
+}
+
+async function seedVcUploadFile(baseUrl, filePath) {
+  const { stdout } = await execAsync('curl', [
+    ...seedVcCurlBaseArgs(),
+    '--max-time', '90',
+    '-X', 'POST', `${baseUrl}/gradio_api/upload`,
+    '-F', `files=@${filePath}`,
+  ], { timeout: 100000 });
+  const arr = JSON.parse(stdout);
+  if (!Array.isArray(arr) || !arr[0]) {
+    throw new Error(`Seed-VC 上传返回异常: ${stdout.slice(0, 180)}`);
+  }
+  return String(arr[0]);
+}
+
+async function seedVcConvertClip(baseUrl, srcFile, refRemotePath, dstWav, {
+  pitchShift = 0,
+  diffusionSteps = 25,
+  cfgRate = 0.7,
+} = {}) {
+  const srcRemote = await seedVcUploadFile(baseUrl, srcFile);
+  const payload = {
+    data: [
+      { path: srcRemote, meta: { _type: 'gradio.FileData' } },
+      { path: refRemotePath, meta: { _type: 'gradio.FileData' } },
+      Number(diffusionSteps) || 25,
+      1.0,
+      Number.isFinite(Number(cfgRate)) ? Number(cfgRate) : 0.7,
+      true,   // f0_condition: 歌声模式（F0 精确锁音高 + 44.1kHz BigVGAN）
+      false,  // auto_f0_adjust: 禁用自动漂移，严格使用我方测算半音偏移
+      Number(pitchShift) || 0,
+    ],
+  };
+  const { stdout: callOut } = await execAsync('curl', [
+    ...seedVcCurlBaseArgs(),
+    '--max-time', '60',
+    '-X', 'POST', `${baseUrl}/gradio_api/call/predict_1`,
+    '-H', 'Content-Type: application/json',
+    '-d', JSON.stringify(payload),
+  ], { timeout: 70000 });
+  const eventId = JSON.parse(callOut)?.event_id;
+  if (!eventId) throw new Error(`Seed-VC 发起预测失败: ${callOut.slice(0, 180)}`);
+
+  const { stdout: sse } = await execAsync('curl', [
+    ...seedVcCurlBaseArgs(),
+    '--max-time', '240',
+    `${baseUrl}/gradio_api/call/predict_1/${eventId}`,
+  ], { timeout: 250000 });
+
+  let lastEvent = '';
+  let completeData = null;
+  let errorDetail = '';
+  for (const rawLine of sse.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.startsWith('event:')) {
+      lastEvent = line.slice(6).trim();
+    } else if (line.startsWith('data:')) {
+      const body = line.slice(5).trim();
+      if (lastEvent === 'error') {
+        errorDetail = body;
+      } else if (lastEvent === 'complete') {
+        try { completeData = JSON.parse(body); } catch {}
+      }
+    }
+  }
+  if (errorDetail && !completeData) {
+    throw new Error(`Seed-VC 推理报错: ${errorDetail.slice(0, 220)}`);
+  }
+  if (!completeData) {
+    throw new Error(`Seed-VC 未返回 complete 事件: ${sse.slice(-260)}`);
+  }
+  const items = Array.isArray(completeData) ? completeData : [completeData];
+  let fileObj = items.find((it) => it && typeof it === 'object' && it.is_stream === false && (it.url || it.path));
+  if (!fileObj) {
+    fileObj = [...items].reverse().find((it) => it && typeof it === 'object' && (it.url || it.path));
+  }
+  if (!fileObj) throw new Error(`Seed-VC 结果不含音频链接: ${JSON.stringify(completeData).slice(0, 220)}`);
+  const audioUrl = fileObj.url || `${baseUrl}/gradio_api/file=${fileObj.path}`;
+
+  const rawTmp = `${dstWav}.dl.wav`;
+  try { fs.unlinkSync(rawTmp); } catch {}
+  let dlErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await execAsync('curl', [
+        ...seedVcCurlBaseArgs(),
+        '-L', '-C', '-', '--max-time', '180',
+        '-o', rawTmp, audioUrl,
+      ], { timeout: 190000 });
+      if (fs.existsSync(rawTmp) && fs.statSync(rawTmp).size > 16 * 1024) {
+        dlErr = null;
+        break;
+      }
+      dlErr = new Error('Seed-VC 下载音频文件过小');
+    } catch (e) {
+      dlErr = e;
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+  if (dlErr) throw new Error(`Seed-VC 音频下载失败: ${dlErr.message}`);
+
+  await ff(['-i', rawTmp, '-ac', '1', '-ar', '44100', '-c:a', 'pcm_s16le', dstWav], 60000);
+  try { fs.unlinkSync(rawTmp); } catch {}
+  if (!fs.existsSync(dstWav) || fs.statSync(dstWav).size < 16 * 1024) {
+    throw new Error('Seed-VC 输出 WAV 校验失败');
+  }
+  return dstWav;
+}
+
+/**
+ * Seed-VC（扩散歌声转换 DiT + BigVGAN 44kHz，零样本直连小鲸鲸原声参考轨）：
+ *   - 短曲/QQ 浅唱（<=58s）：单次直跑（25 步，约 15 秒完成）；
+ *   - 完整 MV 长曲（>58s）：静音谷底切分为 ~48s 分段 + 自动跳过纯器乐静音段 + 重叠余弦窗 0.00ms 漂移无痕拼回。
+ */
+async function convertVocalWithSeedVc(vocalPreHum, workDir, dstWav, {
+  pitchChange = 0,
+  isStudio = false,
+  log = console.error,
+} = {}) {
+  const refPath = resolveSeedVcRefAudio();
+  if (!refPath) throw new Error(`找不到 Seed-VC 小鲸鲸参考音: ${CONFIG.seedVcRefAudio}`);
+  const endpoints = [CONFIG.seedVcUrl, ...CONFIG.seedVcFallbackUrls].filter(Boolean);
+  if (!endpoints.length) throw new Error('未配置 SEED_VC_URL');
+
+  const steps = isStudio ? CONFIG.seedVcStepsStudio : CONFIG.seedVcStepsFast;
+  const cfgRate = CONFIG.seedVcCfgRate;
+  const srcDur = await probeDuration(vocalPreHum);
+  let lastErr = null;
+
+  for (const baseUrl of endpoints) {
+    try {
+      log(`[sing-engine] 🌊 Seed-VC 扩散歌声转换 (${isStudio ? 'studio' : 'fast'}/${steps}步, pitch=${pitchChange >= 0 ? '+' : ''}${pitchChange}, dur=${srcDur.toFixed(1)}s) -> ${baseUrl}`);
+      const refRemote = await seedVcUploadFile(baseUrl, refPath);
+
+      if (srcDur <= 58.0) {
+        const srcFlac = path.join(workDir, 'seedvc-single-src.flac');
+        await ff(['-i', vocalPreHum, '-ac', '1', '-ar', '44100', '-c:a', 'flac', srcFlac], 60000);
+        const rawOut = path.join(workDir, 'seedvc-single-out.wav');
+        let ok = false;
+        let clipErr = null;
+        for (let t = 0; t < 2; t++) {
+          try {
+            await seedVcConvertClip(baseUrl, srcFlac, refRemote, rawOut, {
+              pitchShift: pitchChange,
+              diffusionSteps: steps,
+              cfgRate,
+            });
+            ok = true;
+            break;
+          } catch (e) {
+            clipErr = e;
+            if (/quota|exceeded|rate limit/i.test(String(e?.message || ''))) break;
+            if (t === 0) await new Promise((r) => setTimeout(r, 2000));
+          }
+        }
+        if (!ok) throw clipErr || new Error('Seed-VC 单段转换失败');
+        // 严格对齐原始干声时长（零偏移）
+        await ff(['-i', rawOut, '-af', 'apad', '-t', srcDur.toFixed(6), '-ac', '1', '-ar', '44100', '-c:a', 'pcm_s16le', dstWav], 60000);
+        return dstWav;
+      }
+
+      // 长曲：在自然换气/静音谷底切分 ~48s 分段，逐段推理并无痕余弦拼回
+      const chunkDir = path.join(workDir, 'seedvc-chunks');
+      const { stdout: splitOut } = await execAsync(CONFIG.humanizerPy, [
+        CONFIG.humanizerScript,
+        '--stage', 'split_vc_chunks',
+        '--vocal', vocalPreHum,
+        '--out', chunkDir,
+      ], { timeout: 120000 });
+      const manifest = JSON.parse(splitOut.trim().split('\n').at(-1) || '{}');
+      const chunks = Array.isArray(manifest.chunks) ? manifest.chunks : [];
+      const activeChunks = chunks.filter((c) => !c.silent && c.file);
+      log(`[sing-engine] ✂️ Seed-VC 长曲静音谷底切分：共 ${chunks.length} 段（有效演唱 ${activeChunks.length} 段，跳过纯静音/器乐 ${chunks.length - activeChunks.length} 段）`);
+
+      let doneCount = 0;
+      for (const ch of chunks) {
+        if (ch.silent || !ch.file) continue;
+        doneCount += 1;
+        const convWav = path.join(chunkDir, `vc_conv_${String(ch.idx).padStart(2, '0')}.wav`);
+        log(`[sing-engine] 🌊 Seed-VC 分段 ${doneCount}/${activeChunks.length} (${ch.dur_sec}s)…`);
+        let ok = false;
+        let clipErr = null;
+        for (let t = 0; t < 2; t++) {
+          try {
+            await seedVcConvertClip(baseUrl, ch.file, refRemote, convWav, {
+              pitchShift: pitchChange,
+              diffusionSteps: steps,
+              cfgRate,
+            });
+            ok = true;
+            break;
+          } catch (e) {
+            clipErr = e;
+            if (/quota|exceeded|rate limit/i.test(String(e?.message || ''))) break;
+            if (t === 0) await new Promise((r) => setTimeout(r, 2500));
+          }
+        }
+        if (!ok) throw clipErr || new Error(`Seed-VC 分段 ${doneCount} 失败`);
+        ch.converted_file = convWav;
+      }
+
+      const manPath = manifest.manifest_path || path.join(chunkDir, 'vc_manifest.json');
+      fs.writeFileSync(manPath, JSON.stringify(manifest, null, 2));
+      await execAsync(CONFIG.humanizerPy, [
+        CONFIG.humanizerScript,
+        '--stage', 'stitch_vc_chunks',
+        '--vocal', vocalPreHum,
+        '--manifest', manPath,
+        '--out', dstWav,
+      ], { timeout: 120000 });
+      log(`[sing-engine] ✅ Seed-VC 长曲 ${chunks.length} 段无痕拼回完成 -> ${path.basename(dstWav)}`);
+      return dstWav;
+    } catch (e) {
+      lastErr = e;
+      log(`[sing-engine] ⚠️ Seed-VC 节点失败 (${baseUrl}): ${e.message}`);
+    }
+  }
+  throw lastErr || new Error('Seed-VC 所有节点均不可用');
 }
 
 function loadWsClass() {
@@ -230,12 +487,12 @@ export async function ensureRvcModelUrl(log = console.error) {
     log(`[sing-engine] RVC 声模链接已过期，正在通过 curl 重新上传 ${path.basename(CONFIG.rvcSlimZip)}…`);
     const proxyArgs = CONFIG.replicateProxy ? ['-x', CONFIG.replicateProxy] : [];
     const { stdout } = await execAsync('curl', [
-      '-sS', '--max-time', '420',
+      '-sS', '--max-time', '600',
       ...proxyArgs,
       '-X', 'POST', 'https://api.replicate.com/v1/files',
       '-H', `Authorization: Bearer ${tok}`,
       '-F', `content=@${CONFIG.rvcSlimZip};type=application/zip`,
-    ], { timeout: 440000 });
+    ], { timeout: 620000 });
     const parsed = JSON.parse(stdout);
     const newUrl = parsed?.urls?.get;
     if (!newUrl) throw new Error(`声模上传失败: ${stdout.slice(0, 200)}`);
@@ -1451,9 +1708,8 @@ async function runHumanizedVocalPipeline({
     '--out', vocalPreHum,
   ], { timeout: dspTimeout });
 
-  // 4. RVC 换声（QQ 与 B 站 MV 全线统一采用久经实测的 rmvpe 底座 + UVR 纯净主唱输入，杜绝单曲偏方与双轨分叉）：
-  //      - protect 越低对气声/轻叹/清辅音保护越强（0.50=禁用），studio_mv 采用 0.18 兼顾极佳音色融合与零机械卡顿；
-  //      - filter_radius=5 平滑基频抖动，index_rate=0.16 保留甜美清亮音色且零电子味。
+  // 4. 歌声换声（QQ 与 B 站 MV 全线主用 Seed-VC 扩散歌声转换：直连小鲸鲸原声参考轨 + 44.1kHz BigVGAN，
+  //    彻底消除原唱影子与唱转说声线断层；若 Seed-VC 偶发限流/不可用则自动无缝降级到 200-epoch RVC v2 兜底！）
   const lines = useFraming
     ? {
         intro: hasExplicitIntro ? String(introText).trim() : (framing === true ? pickFramingLines({ mode: safeMode, songTitle, isOriginal }).intro : ''),
@@ -1462,45 +1718,63 @@ async function runHumanizedVocalPipeline({
     : { intro: '', outro: '' };
   const introWav = path.join(workDir, 'intro.wav');
   const outroWav = path.join(workDir, 'outro.wav');
+  let vcEngineUsed = 'seed_vc';
+
+  const runRvcFallback = async (dst) => {
+    const modelUrl = await ensureRvcModelUrl(log);
+    let rvcUploadPath = vocalPreHum;
+    let rvcUploadMime = 'audio/wav';
+    const vocalPreFlac = path.join(workDir, 'vocal-prehum.flac');
+    try {
+      await ff(['-i', vocalPreHum, '-c:a', 'flac', vocalPreFlac], 90000);
+      if (fs.existsSync(vocalPreFlac) && fs.statSync(vocalPreFlac).size > 20 * 1024) {
+        rvcUploadPath = vocalPreFlac;
+        rvcUploadMime = 'audio/flac';
+      }
+    } catch {}
+    const vUrl = await uploadToReplicate(rvcUploadPath, rvcUploadMime);
+    const envIdx = process.env.RVC_INDEX_RATE !== undefined ? Number(process.env.RVC_INDEX_RATE) : NaN;
+    const envProt = process.env.RVC_PROTECT !== undefined ? Number(process.env.RVC_PROTECT) : NaN;
+    const rvcInput = {
+      input_audio: vUrl,
+      rvc_model: 'CUSTOM',
+      custom_rvc_model_download_url: modelUrl,
+      pitch_change: pitchChange,
+      f0_method: 'rmvpe',
+      filter_radius: 3,
+      protect: Number.isFinite(envProt) ? envProt : (isStudio ? 0.25 : 0.25),
+      index_rate: Number.isFinite(envIdx) ? envIdx : 0.75,
+      rms_mix_rate: 0.25,
+      output_format: 'wav',
+    };
+    const out = await runReplicateModel('pseudoram/rvc-v2', rvcInput, 'RVC-v2(rmvpe)', replicateTimeout);
+    const url = Array.isArray(out) ? out.at(-1) : out;
+    await downloadFile(url, dst);
+    return dst;
+  };
 
   const [rvcOut, gotIntro, gotOutro] = await Promise.all([
     (async () => {
-      const modelUrl = await ensureRvcModelUrl(log);
-      // 完整长曲 Pre-RVC 干声转无损 FLAC 上传，体积压缩 3~4 倍且零音质损失
-      let rvcUploadPath = vocalPreHum;
-      let rvcUploadMime = 'audio/wav';
-      const vocalPreFlac = path.join(workDir, 'vocal-prehum.flac');
-      try {
-        await ff(['-i', vocalPreHum, '-c:a', 'flac', vocalPreFlac], 90000);
-        if (fs.existsSync(vocalPreFlac) && fs.statSync(vocalPreFlac).size > 20 * 1024) {
-          rvcUploadPath = vocalPreFlac;
-          rvcUploadMime = 'audio/flac';
-        }
-      } catch {}
-      const vUrl = await uploadToReplicate(rvcUploadPath, rvcUploadMime);
-      const envIdx = process.env.RVC_INDEX_RATE !== undefined ? Number(process.env.RVC_INDEX_RATE) : NaN;
-      const envProt = process.env.RVC_PROTECT !== undefined ? Number(process.env.RVC_PROTECT) : NaN;
-      const rvcInput = {
-        input_audio: vUrl,
-        rvc_model: 'CUSTOM',
-        custom_rvc_model_download_url: modelUrl,
-        pitch_change: pitchChange,
-        f0_method: 'rmvpe',
-        filter_radius: 3,
-        protect: Number.isFinite(envProt) ? envProt : (isStudio ? 0.33 : 0.28),
-        index_rate: Number.isFinite(envIdx) ? envIdx : (isStudio ? 0.08 : 0.16),
-        rms_mix_rate: 0.25,
-        output_format: 'wav',
-      };
-      const out = await runReplicateModel('pseudoram/rvc-v2', rvcInput, 'RVC-v2(rmvpe)', replicateTimeout);
-      const url = Array.isArray(out) ? out.at(-1) : out;
       const dst = path.join(workDir, 'vocal-her.wav');
-      await downloadFile(url, dst);
-      return dst;
+      if (CONFIG.vcEngine !== 'rvc') {
+        try {
+          vcEngineUsed = 'seed_vc';
+          return await convertVocalWithSeedVc(vocalPreHum, workDir, dst, {
+            pitchChange,
+            isStudio,
+            log,
+          });
+        } catch (err) {
+          log(`[sing-engine] ⚠️ Seed-VC 转换失败，自动无缝降级至 200-epoch RVC v2 兜底: ${err.message}`);
+        }
+      }
+      vcEngineUsed = 'rvc_v2';
+      return await runRvcFallback(dst);
     })(),
     lines.intro ? synthesizeTtsClip(lines.intro, introWav) : Promise.resolve(''),
     lines.outro ? synthesizeTtsClip(lines.outro, outroWav) : Promise.resolve(''),
   ]);
+  log(`[sing-engine] 🎤 本次换声引擎: ${vcEngineUsed}`);
 
   // 4.5 自动 F0 音质门禁自检（拦截男低音塌陷/八度跳变/严重卡顿，绝不让异常音频自动上 B 站！）
   let audioQa = null;
@@ -1650,8 +1924,8 @@ function songCacheId(song, mode = 'bedroom_bgm', length = 'half') {
   if (!norm) return '';
   const safeMode = ['acappella', 'bedroom_bgm', 'ktv', 'studio_mv'].includes(mode) ? mode : 'bedroom_bgm';
   const safeLen = normalizeLengthKey(length);
-  const hash = crypto.createHash('sha1').update(`${norm}|${safeMode}|${safeLen}|v5`).digest('hex').slice(0, 12);
-  return `${safeMode}-${safeLen}-v5-${hash}`;
+  const hash = crypto.createHash('sha1').update(`${norm}|${safeMode}|${safeLen}|v6`).digest('hex').slice(0, 12);
+  return `${safeMode}-${safeLen}-v6-${hash}`;
 }
 
 export function findCachedSong({ song = '', mode = 'bedroom_bgm', length = 'half' } = {}) {
@@ -1815,7 +2089,7 @@ export async function coverSong({
       const segments = (safeMode !== 'studio_mv' && hit.durationSec > 57.5 && hit.splitPointsSec?.length)
         ? await sliceWavBySplitPoints(outFile, hit.splitPointsSec)
         : [outFile];
-      log(`[sing-engine] ⚡ 命中曲库秒唱缓存(v5): 《${resolvedTitle}》(${safeMode}/${spec.length}, ${hit.durationSec}s, ${segments.length}段)`);
+      log(`[sing-engine] ⚡ 命中曲库秒唱缓存(v6): 《${resolvedTitle}》(${safeMode}/${spec.length}, ${hit.durationSec}s, ${segments.length}段)`);
       return {
         file: outFile,
         lrcFile,

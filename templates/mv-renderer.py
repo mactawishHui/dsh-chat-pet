@@ -2432,8 +2432,10 @@ def parse_args():
     ap.add_argument("--width", type=int, default=1920, help="视频宽度（默认 1920）")
     ap.add_argument("--height", type=int, default=1080, help="视频高度（默认 1080）")
     ap.add_argument("--fps", type=int, default=24, help="帧率（默认 24 电影帧率，丝滑且省 20% 渲染耗时）")
-    ap.add_argument("--crf", type=int, default=19, help="x264 画质 CRF（默认 19，数值越小画质越高）")
+    ap.add_argument("--crf", type=int, default=21, help="x264 画质 CRF（默认 21，兼顾 1080p 清晰度与上传体积）")
     ap.add_argument("--preset", default="superfast", help="x264 编码速度档（默认 superfast）")
+    ap.add_argument("--maxrate", default="3200k", help="x264 VBV 峰值码率上限（默认 3200k，防止 superfast 体积膨胀至 300MB+；传空禁用）")
+    ap.add_argument("--bufsize", default="6400k", help="x264 VBV 缓冲区大小（默认 6400k）")
     ap.add_argument("--threads", type=int, default=0, help="FFmpeg 编码线程数（4G 服务器建议传 2，0=自动）")
     ap.add_argument("--workers", type=int, default=3, help="Python 帧渲染并行工作线程数（Pillow/NumPy 释放 GIL，4 核机默认 3 线程实测可达 ~30fps 且峰值仅 ~545MB）")
     ap.add_argument("--max-sec", type=float, default=0.0, help="可选截断渲染前 N 秒（快速预览用）")
@@ -2555,9 +2557,15 @@ def main():
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     enc_ffmpeg, vcodec = resolve_h264_ffmpeg(args.ffmpeg)
     if vcodec == "libopenh264":
-        v_enc_args = ["-c:v", "libopenh264", "-b:v", "4200k", "-maxrate", "6000k", "-bufsize", "8400k", "-pix_fmt", "yuv420p"]
+        v_enc_args = ["-c:v", "libopenh264", "-b:v", "3200k", "-maxrate", "4200k", "-bufsize", "6400k", "-pix_fmt", "yuv420p"]
     else:
-        v_enc_args = ["-c:v", "libx264", "-preset", args.preset, "-crf", str(args.crf), "-pix_fmt", "yuv420p", "-profile:v", "high"]
+        v_enc_args = [
+            "-c:v", "libx264", "-preset", args.preset, "-crf", str(args.crf),
+            "-pix_fmt", "yuv420p", "-profile:v", "high",
+            "-g", str(max(24, int(fps * 4))),
+        ]
+        if getattr(args, "maxrate", ""):
+            v_enc_args += ["-maxrate", str(args.maxrate), "-bufsize", str(getattr(args, "bufsize", "") or "6400k")]
     workers = max(1, min(4, int(getattr(args, "workers", 2) or 1))) if (can_parallel and total_frames >= 24) else 1
     print(f"[mv-renderer] 视频编码器: {vcodec} ({os.path.basename(enc_ffmpeg)}, preset={args.preset}, workers={workers})", file=sys.stderr)
     ff_cmd = [

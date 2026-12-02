@@ -42,6 +42,51 @@ function getMixinKey(orig) {
   return WBI_MIXIN_TAB.map((n) => orig[n] || '').join('').slice(0, 32);
 }
 
+/**
+ * 将简介文本与点歌观众列表（[{ name, uid }]）构建为 B 站官方 desc_v2 富文本结构，
+ * 以便新视频简介里对点歌人实现真正可点击的蓝色 @ 艾特并触发系统「@我的」通知。
+ */
+export function buildBiliDescV2(desc = '', mentions = []) {
+  const text = String(desc || '');
+  const cleanMentions = (Array.isArray(mentions) ? mentions : [])
+    .map((m) => ({
+      name: String(m?.name || '').replace(/^@+/, '').trim(),
+      uid: String(m?.uid || '').trim(),
+    }))
+    .filter((m) => m.name && /^\d+$/.test(m.uid));
+  if (!text || !cleanMentions.length) return null;
+
+  // 查找文本中所有匹配的 "@昵称"（或裸昵称），按出现顺序拆分为 type=1 普通文本 + type=2 艾特节点
+  const hits = [];
+  for (const m of cleanMentions) {
+    const withAt = `@${m.name}`;
+    let pos = text.indexOf(withAt);
+    let len = withAt.length;
+    if (pos < 0) {
+      pos = text.indexOf(m.name);
+      len = m.name.length;
+    }
+    if (pos >= 0) hits.push({ start: pos, end: pos + len, name: m.name, uid: m.uid });
+  }
+  if (!hits.length) return null;
+  hits.sort((a, b) => a.start - b.start);
+
+  const nodes = [];
+  let cursor = 0;
+  for (const h of hits) {
+    if (h.start < cursor) continue;
+    if (h.start > cursor) {
+      nodes.push({ raw_text: text.slice(cursor, h.start), type: 1, biz_id: '' });
+    }
+    nodes.push({ raw_text: h.name, type: 2, biz_id: String(h.uid) });
+    cursor = h.end;
+  }
+  if (cursor < text.length) {
+    nodes.push({ raw_text: text.slice(cursor), type: 1, biz_id: '' });
+  }
+  return nodes;
+}
+
 function resolveBiliupBin(explicit = '') {
   if (explicit && fs.existsSync(explicit)) return explicit;
   const home = process.env.HOME || '';
@@ -342,6 +387,7 @@ export class BiliClient {
     cover = '',
     title,
     desc = '',
+    descV2 = null,
     dynamic = '',
     tags = [],
     tid = 31,
@@ -390,14 +436,14 @@ export class BiliClient {
     if (cover && fs.existsSync(cover)) args.push('--cover', cover);
     if (dynamic) args.push('--dynamic', String(dynamic).slice(0, 230));
     if (isAiGenerated) {
-      // B 站创作者声明扩展字段（若接口忽略亦无副作用）
+      // B 站创作者声明扩展字段（desc_v2 仅在投稿后兜底尝试，避免低粉账号因 desc_v2 type=2 触发 21010 拦截投稿）
       args.push('--extra-fields', JSON.stringify({ is_ai_generated: 1 }));
     }
     args.push(video);
 
     this.log(`[bili-client] ⬆️ 开始投稿《${cleanTitle}》(${path.basename(video)})${dtimeSec > 0 ? ` [定时发布 dtime=${dtimeSec}]` : ''}…`);
     const { stdout, stderr } = await runCmd(this.biliupBin, args, {
-      timeoutMs: 900000,
+      timeoutMs: 1800000,
       onLine: (ln) => {
         if (onProgress) onProgress(ln);
       },
@@ -666,6 +712,68 @@ export class BiliClient {
       keptCid,
       data: editRes.data || {},
     };
+  }
+
+  /** 更新自有稿件简介与 desc_v2（支持真 @ 艾特点歌用户，不动视频流与 cid） */
+  async updateVideoDesc({ bvid, desc = '', descV2 = null }) {
+    const c = this.readCookies();
+    if (!c.hasSess || !c.csrf) throw new Error('缺少有效的 B 站登录凭据或 csrf');
+    if (!bvid) throw new Error('缺少 bvid');
+
+    const view = await this._fetchJson(
+      `https://member.bilibili.com/x/vupre/web/archive/view?bvid=${encodeURIComponent(bvid)}`,
+      { headers: { referer: 'https://member.bilibili.com/', origin: 'https://member.bilibili.com' } }
+    );
+    if (view?.code !== 0 || !view?.data?.archive || !Array.isArray(view?.data?.videos) || !view.data.videos.length) {
+      throw new Error(`拉取稿件 ${bvid} 详情失败: ${view?.message || view?.code}`);
+    }
+    const arc = view.data.archive;
+    const oldVideos = view.data.videos;
+    const finalDesc = String(desc || arc.desc || '').slice(0, 1800);
+    const payload = {
+      aid: Number(arc.aid),
+      copyright: Number(arc.copyright) || 1,
+      title: String(arc.title || ''),
+      tid: Number(arc.tid) || 31,
+      tag: String(arc.tag || ''),
+      desc: finalDesc,
+      desc_format_id: Array.isArray(descV2) && descV2.length ? 9999 : (Number(arc.desc_format_id) || 0),
+      ...(Array.isArray(descV2) && descV2.length ? { desc_v2: descV2 } : {}),
+      dynamic: String(arc.dynamic || ''),
+      cover: String(arc.cover || ''),
+      source: String(arc.source || ''),
+      no_reprint: Number(arc.no_reprint) || 0,
+      dtime: Number(arc.dtime) || 0,
+      interactive: Number(arc.interactive) || 0,
+      mission_id: Number(arc.mission_id) || 0,
+      is_360: arc.is_360 ?? -1,
+      recreate: arc.recreate?.switch ?? -1,
+      videos: oldVideos.map((v) => ({
+        filename: String(v.filename),
+        title: String(v.title || ''),
+        desc: String(v.desc || ''),
+        ...(v.cid ? { cid: Number(v.cid) } : {}),
+      })),
+      csrf: c.csrf,
+    };
+
+    const editRes = await this._fetchJson(
+      `https://member.bilibili.com/x/vu/web/edit?t=${Date.now()}&csrf=${encodeURIComponent(c.csrf)}`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          referer: `https://member.bilibili.com/platform/upload/video/frame?type=edit&version=new&bvid=${encodeURIComponent(bvid)}`,
+          origin: 'https://member.bilibili.com',
+        },
+        body: JSON.stringify(payload),
+        timeoutMs: 30000,
+      }
+    );
+    if (editRes?.code !== 0) {
+      throw new Error(`更新稿件简介失败(${editRes?.code}): ${editRes?.message || JSON.stringify(editRes).slice(0, 200)}`);
+    }
+    return { ok: true, bvid: String(arc.bvid || bvid), aid: Number(arc.aid), hasDescV2: Boolean(Array.isArray(descV2) && descV2.length) };
   }
 
   /** 拉取账号已发布的视频列表（优先 WBI 空间接口，失败回退 biliup list） */

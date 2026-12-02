@@ -15,7 +15,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFile } from 'node:child_process';
-import { BiliClient } from './bili-client.mjs';
+import { BiliClient, buildBiliDescV2 } from './bili-client.mjs';
 import {
   auditPublicText,
   inspectStrangerInput,
@@ -133,10 +133,11 @@ function loadConfig() {
 
 const DEFAULT_SETTINGS = {
   autoPublish: false,
-  commentMode: 'review', // 'off' | 'review' | 'auto'
+  commentMode: 'review', // 'off' | 'review' | 'auto'（默认 review：只收集点歌，不自动发评论防阿瓦隆风控）
   dmMode: 'review',      // 'off' | 'review' | 'auto'
   autoQueueRequests: true,
   autoPinFirstComment: true,
+  replyToRequesterComments: false, // 默认关闭跨视频旧评论回访，改为在新视频简介 desc_v2 里真 @ 点歌人
   pollIntervalMin: 30,
   maxCommentsPerDay: 12,
   maxDmsPerDay: 10,
@@ -164,6 +165,7 @@ function saveSettings(patch) {
   if (['off', 'review', 'auto'].includes(patch.dmMode)) next.dmMode = patch.dmMode;
   if (typeof patch.autoQueueRequests === 'boolean') next.autoQueueRequests = patch.autoQueueRequests;
   if (typeof patch.autoPinFirstComment === 'boolean') next.autoPinFirstComment = patch.autoPinFirstComment;
+  if (typeof patch.replyToRequesterComments === 'boolean') next.replyToRequesterComments = patch.replyToRequesterComments;
   if (Number.isFinite(Number(patch.pollIntervalMin))) next.pollIntervalMin = Math.max(10, Math.min(180, Number(patch.pollIntervalMin)));
   if (Number.isFinite(Number(patch.maxCommentsPerDay))) next.maxCommentsPerDay = Math.max(0, Math.min(40, Number(patch.maxCommentsPerDay)));
   if (Number.isFinite(Number(patch.maxDmsPerDay))) next.maxDmsPerDay = Math.max(0, Math.min(30, Number(patch.maxDmsPerDay)));
@@ -691,7 +693,7 @@ async function syncViewerQueueHeatBeforeSing() {
 async function notifySelectedSongRequester(item) {
   if (!item || item.priority !== 'viewer_request' || item.selectedNotifiedAt) return;
   const settings = loadSettings(cfg);
-  if (settings.commentMode !== 'auto') return;
+  if (!settings.replyToRequesterComments || settings.commentMode !== 'auto') return;
   const prof = await getAccountCached().catch(() => null);
   const myMid = String(prof?.mid || bili.readCookies().mid || '');
   const ownAids = getOwnVideoAidSet(myMid);
@@ -953,14 +955,26 @@ function startProduceJob({
             it.error = '';
             it.finishedAt = job.finishedAt;
             it.updatedAt = job.finishedAt;
-            // 将粉丝原点歌评论坐标（仅自有视频 oid + rpid）写入草稿，投稿过审后回原评论区通知交作业
+            // 将粉丝原点歌评论坐标（含 uid，用于新视频简介 desc_v2 真 @ 艾特）写入草稿
             const origins = [];
             if (Array.isArray(it.requesters) && it.requesters.length) {
               for (const req of it.requesters) {
-                if (Number(req.oid) > 0 && req.rpid) origins.push({ oid: Number(req.oid), rpid: String(req.rpid), name: String(req.name || '') });
+                if (Number(req.oid) > 0 && req.rpid) {
+                  origins.push({
+                    oid: Number(req.oid),
+                    rpid: String(req.rpid),
+                    name: String(req.name || ''),
+                    uid: String(req.uid || it.requestedByUid || ''),
+                  });
+                }
               }
             } else if (Number(it.sourceOid) > 0 && it.sourceCommentRpid) {
-              origins.push({ oid: Number(it.sourceOid), rpid: String(it.sourceCommentRpid), name: String(it.requestedBy || '') });
+              origins.push({
+                oid: Number(it.sourceOid),
+                rpid: String(it.sourceCommentRpid),
+                name: String(it.requestedBy || ''),
+                uid: String(it.requestedByUid || ''),
+              });
             }
             if (origins.length) {
               const allDrafts = loadDrafts();
@@ -1172,7 +1186,9 @@ async function ensureFirstCommentForPublished(bvid) {
 async function notifyDeliveredSongRequesters(bvid) {
   if (!bvid) return { ok: false, skipped: true };
   const settings = loadSettings(cfg);
-  if (settings.commentMode !== 'auto') return { ok: true, skipped: true, reason: 'comment_not_auto' };
+  if (!settings.replyToRequesterComments || settings.commentMode !== 'auto') {
+    return { ok: true, skipped: true, reason: 'disabled_use_desc_mention' };
+  }
   const prof = await getAccountCached();
   const myMid = String(prof?.mid || bili.readCookies().mid || '');
   if (!myMid) return { ok: false, skipped: true };
@@ -1211,15 +1227,18 @@ async function notifyDeliveredSongRequesters(bvid) {
   return { ok: true, sent };
 }
 
-/** 审核通过并上传投稿至 B 站（支持立即投稿 dtime=0 或官方定时发布 dtime>0 / autoSlot=true） */
-async function publishDraftById(draftId, { dtime = 0, autoSlot = false } = {}) {
+/** 审核通过并上传投稿至 B 站（支持立即投稿 dtime=0 或官方定时发布 dtime>0 / autoSlot=true；async=true 时立即返回并后台上传完成后推 QQ） */
+async function publishDraftById(draftId, { dtime = 0, autoSlot = false, async: runAsync = false, notifyQQ = false } = {}) {
   const drafts = loadDrafts();
   const idx = drafts.findIndex((d) => d.id === draftId);
   if (idx < 0) throw new Error('草稿不存在');
   const draft = drafts[idx];
-  if (draft.status === 'uploading') throw new Error('该草稿正在上传中');
+  if (draft.status === 'uploading') throw new Error('该草稿正在后台上传中，请稍候完成后会自动通知');
   if ((draft.status === 'published' || draft.status === 'scheduled') && draft.bvid) {
     throw new Error(`该草稿已提交 (${draft.status}: ${draft.bvid})`);
+  }
+  if (!draft.assets?.video || !fs.existsSync(draft.assets.video)) {
+    throw new Error(`视频文件不存在，请先渲染 1080p 视频: ${draft.assets?.video || '(空)'}`);
   }
 
   let targetDtime = Math.floor(Number(dtime) || 0);
@@ -1232,7 +1251,16 @@ async function publishDraftById(draftId, { dtime = 0, autoSlot = false } = {}) {
     targetDtime = slot.dtime;
   }
   const isScheduled = targetDtime > 0;
+  if (isScheduled) {
+    const minAllowed = Math.floor(Date.now() / 1000) + 4 * 3600 + 180;
+    if (targetDtime < minAllowed) {
+      throw new Error(`定时发布时间 dtime=${targetDtime} 距离当前不足 4 小时 3 分钟（B 站硬性要求 >4 小时）`);
+    }
+  }
   const scheduledIso = isScheduled ? new Date(targetDtime * 1000).toISOString() : '';
+  const bjStr = isScheduled
+    ? new Date(targetDtime * 1000 + 8 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19) + ' CST'
+    : '';
 
   const settings = loadSettings(cfg);
   // 出站隐私防火墙校验标题、简介与动态
@@ -1248,85 +1276,166 @@ async function publishDraftById(draftId, { dtime = 0, autoSlot = false } = {}) {
   draft.updatedAt = new Date().toISOString();
   saveDrafts(drafts);
 
-  try {
-    const coverPath = (draft.assets?.biliCover && fs.existsSync(draft.assets.biliCover))
-      ? draft.assets.biliCover
-      : (draft.assets?.cover || '');
-    const res = await bili.uploadVideo({
-      video: draft.assets.video,
-      cover: coverPath,
-      title: draft.title,
-      desc: draft.desc,
-      dynamic: draft.dynamic,
-      tags: draft.tags,
-      tid: draft.tid || 31,
-      copyright: draft.copyright || 1,
-      isAiGenerated: draft.is_ai_generated !== false,
-      dtime: targetDtime,
-    });
-    const nowIso = new Date().toISOString();
-    const latest = loadDrafts();
-    const cur = latest.find((d) => d.id === draftId);
-    if (cur) {
-      cur.status = isScheduled ? 'scheduled' : 'published';
-      cur.bvid = res.bvid || '';
-      cur.aid = res.aid || 0;
+  const draftSnapshot = {
+    title: draft.title,
+    desc: draft.desc,
+    dynamic: draft.dynamic,
+    tags: draft.tags,
+    tid: draft.tid || 31,
+    copyright: draft.copyright || 1,
+    is_ai_generated: draft.is_ai_generated !== false,
+    assets: { ...(draft.assets || {}) },
+    meta: { ...(draft.meta || {}) },
+    requestedBy: draft.requestedBy || draft.meta?.requestedBy || '',
+    requestOrigins: Array.isArray(draft.requestOrigins) ? draft.requestOrigins : [],
+    firstComment: draft.firstComment || '',
+  };
+
+  const runUpload = async () => {
+    try {
+      const coverPath = (draftSnapshot.assets?.biliCover && fs.existsSync(draftSnapshot.assets.biliCover))
+        ? draftSnapshot.assets.biliCover
+        : (draftSnapshot.assets?.cover || '');
+      // 自动为点歌人构建 B 站官方 desc_v2（新视频简介真 @ 艾特 + 触发「@我的」通知）
+      const mentionList = (draftSnapshot.requestOrigins || [])
+        .map((o) => ({ name: String(o?.name || '').trim(), uid: String(o?.uid || '').trim() }))
+        .filter((o) => o.name && /^\d+$/.test(o.uid));
+      let finalDesc = String(draftSnapshot.desc || '');
+      for (const m of mentionList) {
+        if (finalDesc.includes(m.name) && !finalDesc.includes(`@${m.name}`)) {
+          finalDesc = finalDesc.replace(m.name, `@${m.name} `);
+        }
+      }
+      const descV2 = buildBiliDescV2(finalDesc, mentionList);
+      const res = await bili.uploadVideo({
+        video: draftSnapshot.assets.video,
+        cover: coverPath,
+        title: draftSnapshot.title,
+        desc: finalDesc,
+        descV2,
+        dynamic: draftSnapshot.dynamic,
+        tags: draftSnapshot.tags,
+        tid: draftSnapshot.tid,
+        copyright: draftSnapshot.copyright,
+        isAiGenerated: draftSnapshot.is_ai_generated,
+        dtime: targetDtime,
+      });
+      if (res.bvid && Array.isArray(descV2) && descV2.length) {
+        // 兜底补刷一次官方 web/edit 接口确保 desc_v2 真 @ 艾特生效（兼容 biliup client 端忽略 extra-fields 的情况）
+        await bili.updateVideoDesc({ bvid: res.bvid, desc: finalDesc, descV2 })
+          .then(() => log(`[publish] ✨ 已为 ${res.bvid} 写入官方 desc_v2 简介 @艾特 (${mentionList.map((m) => m.name).join('、')})`))
+          .catch((e) => log(`[publish] desc_v2 兜底补刷跳过(${e.message})`));
+      }
+      const nowIso = new Date().toISOString();
+      const latest = loadDrafts();
+      const cur = latest.find((d) => d.id === draftId);
+      if (cur) {
+        cur.status = isScheduled ? 'scheduled' : 'published';
+        cur.bvid = res.bvid || '';
+        cur.aid = res.aid || 0;
+        cur.error = '';
+        if (isScheduled) {
+          cur.dtime = targetDtime;
+          cur.scheduledPublishAt = scheduledIso;
+        } else {
+          cur.publishedAt = nowIso;
+        }
+        cur.updatedAt = nowIso;
+        saveDrafts(latest);
+      }
+      // 写入已发布/定时发布稿件表供后续定时收尾、巡检评论与数据复盘
+      const prof = await getAccountCached().catch(() => null);
+      const myMid = String(prof?.mid || bili.readCookies().mid || '');
+      const pub = loadPublished();
+      pub.unshift({
+        bvid: res.bvid || '',
+        aid: res.aid || 0,
+        ownerMid: myMid,
+        draftId,
+        status: isScheduled ? 'scheduled' : 'published',
+        ...(isScheduled ? { dtime: targetDtime, scheduledPublishAt: scheduledIso } : {}),
+        title: draftSnapshot.title,
+        tags: draftSnapshot.tags,
+        theme: draftSnapshot.meta?.theme || 'storybook',
+        song: draftSnapshot.meta?.song || '',
+        artist: draftSnapshot.meta?.artist || '',
+        original: Boolean(draftSnapshot.meta?.original),
+        requestedBy: draftSnapshot.requestedBy,
+        requestOrigins: draftSnapshot.requestOrigins,
+        firstComment: draftSnapshot.firstComment,
+        publishedAt: isScheduled ? scheduledIso : nowIso,
+        uploadedAt: nowIso,
+        stats: { view: 0, like: 0, coin: 0, favorite: 0, share: 0, reply: 0, danmaku: 0 },
+      });
+      savePublished(pub);
       if (isScheduled) {
-        cur.dtime = targetDtime;
-        cur.scheduledPublishAt = scheduledIso;
+        log(`[publish] 🕒 定时投稿成功: ${draftSnapshot.title} -> ${res.bvid || '已入定时队列'} (将于 ${bjStr} 放出)`);
       } else {
-        cur.publishedAt = nowIso;
+        log(`[publish] 投稿成功: ${draftSnapshot.title} -> ${res.bvid || '已提交审核'}`);
+        // 若已拿到 aid，稍候 3 秒尝试在自有新视频下自动发首评并置顶（若尚未过审，后续 syncPublishedStats 会自动补发）
+        if (res.bvid && Number(res.aid) > 0 && draftSnapshot.firstComment) {
+          setTimeout(() => { ensureFirstCommentForPublished(res.bvid).catch(() => {}); }, 3000).unref();
+        }
       }
-      cur.updatedAt = nowIso;
-      saveDrafts(latest);
+      if (notifyQQ) {
+        notifyOwnerQQ({
+          kind: 'publish_done',
+          draftId,
+          song: draftSnapshot.meta?.song || '',
+          title: draftSnapshot.title,
+          bvid: res.bvid || '',
+          aid: res.aid || 0,
+          status: isScheduled ? 'scheduled' : 'published',
+          dtime: targetDtime,
+          scheduledAt: bjStr,
+          scheduledPublishAt: scheduledIso,
+        });
+      }
+      return { ok: true, bvid: res.bvid, aid: res.aid, status: isScheduled ? 'scheduled' : 'published', dtime: targetDtime, scheduledAt: bjStr, scheduledPublishAt: scheduledIso };
+    } catch (err) {
+      const errMsg = String(err?.message || err);
+      const latest = loadDrafts();
+      const cur = latest.find((d) => d.id === draftId);
+      if (cur && cur.status === 'uploading') {
+        // 仅网络/上传失败时恢复回 pending_review（成片本身完好），方便用户直接重新 /bili pub 重试
+        cur.status = 'pending_review';
+        cur.error = `上传失败: ${errMsg}`;
+        cur.updatedAt = new Date().toISOString();
+        saveDrafts(latest);
+      }
+      if (notifyQQ) {
+        notifyOwnerQQ({
+          kind: 'publish_failed',
+          draftId,
+          song: draftSnapshot.meta?.song || '',
+          title: draftSnapshot.title,
+          error: errMsg,
+        });
+      }
+      throw err;
     }
-    // 写入已发布/定时发布稿件表供后续定时收尾、巡检评论与数据复盘
-    const prof = await getAccountCached().catch(() => null);
-    const myMid = String(prof?.mid || bili.readCookies().mid || '');
-    const pub = loadPublished();
-    pub.unshift({
-      bvid: res.bvid || '',
-      aid: res.aid || 0,
-      ownerMid: myMid,
-      draftId,
-      status: isScheduled ? 'scheduled' : 'published',
-      ...(isScheduled ? { dtime: targetDtime, scheduledPublishAt: scheduledIso } : {}),
-      title: draft.title,
-      tags: draft.tags,
-      theme: draft.meta?.theme || 'storybook',
-      song: draft.meta?.song || '',
-      artist: draft.meta?.artist || '',
-      original: Boolean(draft.meta?.original),
-      requestedBy: draft.requestedBy || draft.meta?.requestedBy || '',
-      requestOrigins: Array.isArray(draft.requestOrigins) ? draft.requestOrigins : [],
-      firstComment: draft.firstComment || '',
-      publishedAt: isScheduled ? scheduledIso : nowIso,
-      uploadedAt: nowIso,
-      stats: { view: 0, like: 0, coin: 0, favorite: 0, share: 0, reply: 0, danmaku: 0 },
+  };
+
+  if (runAsync) {
+    runUpload().catch((err) => {
+      log(`[publish] 后台上传失败(${draftId}): ${err?.message || err}`);
     });
-    savePublished(pub);
-    if (isScheduled) {
-      const bjStr = new Date(targetDtime * 1000 + 8 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19) + ' CST';
-      log(`[publish] 🕒 定时投稿成功: ${draft.title} -> ${res.bvid || '已入定时队列'} (将于 ${bjStr} 放出)`);
-    } else {
-      log(`[publish] 投稿成功: ${draft.title} -> ${res.bvid || '已提交审核'}`);
-      // 若已拿到 aid，稍候 3 秒尝试在自有新视频下自动发首评并置顶（若尚未过审，后续 syncPublishedStats 会自动补发）
-      if (res.bvid && Number(res.aid) > 0 && draft.firstComment) {
-        setTimeout(() => { ensureFirstCommentForPublished(res.bvid).catch(() => {}); }, 3000).unref();
-      }
-    }
-    return { ok: true, bvid: res.bvid, aid: res.aid, status: isScheduled ? 'scheduled' : 'published', dtime: targetDtime, scheduledPublishAt: scheduledIso };
-  } catch (err) {
-    const latest = loadDrafts();
-    const cur = latest.find((d) => d.id === draftId);
-    if (cur) {
-      cur.status = 'failed';
-      cur.error = String(err?.message || err);
-      cur.updatedAt = new Date().toISOString();
-      saveDrafts(latest);
-    }
-    throw err;
+    let sizeMb = 0;
+    try { sizeMb = Number((fs.statSync(draftSnapshot.assets.video).size / (1024 * 1024)).toFixed(1)); } catch {}
+    return {
+      ok: true,
+      async: true,
+      status: 'uploading',
+      draftId,
+      title: draftSnapshot.title,
+      song: draftSnapshot.meta?.song || '',
+      sizeMb,
+      dtime: targetDtime,
+      scheduledAt: bjStr,
+      scheduledPublishAt: scheduledIso,
+    };
   }
+  return await runUpload();
 }
 
 /** 定时发布收尾任务：检查已到点的 scheduled 稿件，若正式公开则补发置顶首评与点歌回访，若被主人手动取消则干净归档 */
@@ -2216,9 +2325,12 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, { ok: true, draft: cur });
       }
       if (act === 'publish') {
+        const useAsync = Boolean(body.async);
         const r = await publishDraftById(id, {
           dtime: Number(body.dtime) || 0,
           autoSlot: Boolean(body.autoSlot),
+          async: useAsync,
+          notifyQQ: body.notifyQQ !== undefined ? Boolean(body.notifyQQ) : useAsync,
         });
         return sendJson(res, r);
       }
@@ -2319,6 +2431,23 @@ function scheduleCommunityPoll() {
 }
 
 server.listen(cfg.port, cfg.host, () => {
+  // 重启恢复：清理残留的 uploading 状态（避免进程意外重启导致草稿永久卡死在上传中）
+  try {
+    const drafts = loadDrafts();
+    let recovered = 0;
+    for (const d of drafts) {
+      if (d.status === 'uploading') {
+        d.status = 'pending_review';
+        d.error = '上次上传因服务重启中断，请重新发起投稿';
+        d.updatedAt = new Date().toISOString();
+        recovered += 1;
+      }
+    }
+    if (recovered > 0) {
+      saveDrafts(drafts);
+      log(`[startup] 已恢复 ${recovered} 条残留 uploading 草稿回 pending_review`);
+    }
+  } catch {}
   log(`B 站创作者中心已监听 http://${cfg.host}:${cfg.port}/ | studioDir=${STUDIO_DIR}`);
   scheduleCommunityPoll();
 });

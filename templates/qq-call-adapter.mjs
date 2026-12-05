@@ -20,6 +20,7 @@ import { serperGoogleSearch } from './reverse-image.mjs';
 import { ScreenVisionEngine } from './screen-vision-engine.mjs';
 import { attachScreenWebEndpoint } from './screen-web-endpoint.mjs';
 import { attachVideoWebEndpoint } from './video-web-endpoint.mjs';
+import { attachLiveWebEndpoint } from './live-web-endpoint.mjs';
 import { QQScreenShareAdapter } from './qq-screen-adapter.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -472,6 +473,7 @@ class NativeQQCallDaemon {
   _startHttpServer(port, cfg) {
     let handleScreenHttp = null;
     let handleVideoHttp = null;
+    let handleLiveHttp = null;
     const srv = http.createServer(async (req, res) => {
       try {
         const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
@@ -493,7 +495,8 @@ class NativeQQCallDaemon {
             currentCall: this.currentCall,
             recentCalls: this.recentCalls.slice(-10),
             screen: this.screenEngine.getStatus(),
-            videoCall: handleVideoHttp?.getStatus ? handleVideoHttp.getStatus() : { active: false }
+            videoCall: handleVideoHttp?.getStatus ? handleVideoHttp.getStatus() : { active: false },
+            liveStream: handleLiveHttp?.getStatus ? handleLiveHttp.getStatus() : { active: false }
           }, null, 2));
           return;
         }
@@ -587,7 +590,7 @@ class NativeQQCallDaemon {
           const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
           const activeEng = (this.state === 'in_call' && this.engine)
             ? this.engine
-            : (handleVideoHttp?.getActiveEngine?.() || null);
+            : (handleLiveHttp?.getActiveEngine?.() || handleVideoHttp?.getActiveEngine?.() || null);
           const spoken = activeEng
             ? await activeEng.handleGameEvent(body).catch(() => false)
             : false;
@@ -595,6 +598,7 @@ class NativeQQCallDaemon {
           res.end(JSON.stringify({ ok: true, inCall: Boolean(activeEng), spoken: Boolean(spoken) }));
           return;
         }
+        if (handleLiveHttp && await handleLiveHttp(req, res)) return;
         if (handleVideoHttp && await handleVideoHttp(req, res)) return;
         if (handleScreenHttp && await handleScreenHttp(req, res)) return;
         res.writeHead(404);
@@ -618,7 +622,7 @@ class NativeQQCallDaemon {
     handleVideoHttp = attachVideoWebEndpoint(srv, {
       getConfig: () => loadConfig(),
       getToken: () => readConsoleToken(),
-      isQqCallBusy: () => this.state === 'in_call' || this.state === 'ringing',
+      isQqCallBusy: () => this.state === 'in_call' || this.state === 'ringing' || Boolean(handleLiveHttp?.getStatus?.()?.active),
       getGameStatus: () => this._getGameStatus(loadConfig()),
       getContext: (qq) => this._getBridgeContext(loadConfig(), qq),
       onSummary: (report) => this._reportCallSummary(loadConfig(), report),
@@ -632,8 +636,23 @@ class NativeQQCallDaemon {
       dashscopeKeyFile: DASHSCOPE_KEY_PATH,
       log
     });
+    handleLiveHttp = attachLiveWebEndpoint(srv, {
+      getConfig: () => loadConfig(),
+      getToken: () => readConsoleToken(),
+      isBusy: () => this.state === 'in_call' || this.state === 'ringing' || Boolean(handleVideoHttp?.getStatus?.()?.active),
+      getGameStatus: () => this._getGameStatus(loadConfig()),
+      onSidecarTask: (task, ctx) => this._runSidecarTask(task, {
+        uin: ctx.uin,
+        callerName: ctx.callerName,
+        originEngine: ctx.engine,
+        cfg: loadConfig(),
+        isQqNative: false
+      }),
+      dashscopeKeyFile: DASHSCOPE_KEY_PATH,
+      log
+    });
     srv.listen(port, '127.0.0.1', () => {
-      log(`[call-adapter] 状态、看屏与 3D 视频通话引擎监听 http://127.0.0.1:${port}/health | /screen | /ws/video`);
+      log(`[call-adapter] 状态、看屏、3D 视频通话与 VTuber 直播引擎监听 http://127.0.0.1:${port}/health | /screen | /ws/video | /ws/live`);
     });
   }
 

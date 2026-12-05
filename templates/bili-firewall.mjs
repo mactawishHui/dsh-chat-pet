@@ -81,7 +81,7 @@ export function inspectStrangerInput(rawText = '') {
  * @param {{ kind?: 'comment'|'dm'|'dynamic'|'title'|'desc', privateBlocklist?: string[] }} opts
  */
 export function auditPublicText(rawText = '', { kind = 'comment', privateBlocklist = [] } = {}) {
-  const isChat = kind === 'comment' || kind === 'dm' || kind === 'dynamic';
+  const isChat = kind === 'comment' || kind === 'dm' || kind === 'dynamic' || kind === 'livestream';
   const text = isChat ? cleanPublicReplyText(rawText) : String(rawText || '').trim();
   const reasons = [];
 
@@ -95,6 +95,7 @@ export function auditPublicText(rawText = '', { kind = 'comment', privateBlockli
     comment: [1, 220],
     dm: [1, 260],
     dynamic: [4, 600],
+    livestream: [1, 300],
   };
   const [minLen, maxLen] = limits[kind] || [1, 300];
   if (text.length < minLen) reasons.push(`字数过短(<${minLen})`);

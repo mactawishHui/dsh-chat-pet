@@ -19,6 +19,7 @@ import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { WebSocket, WebSocketServer } from 'ws';
 import { renderVideoCallHtml } from './video-call-ui.mjs';
+import { renderLiveStudioHtml } from './live-studio-ui.mjs';
 
 const BRIDGE_CONFIG_PATH = process.env.QQ_BRIDGE_CONFIG || '/opt/qq-bridge/config.json';
 const STATE_DIR = process.env.QQ_BRIDGE_STATE_DIR || '/opt/qq-bridge/state';
@@ -35,6 +36,7 @@ const DEFAULT_CERT_PATH = path.join(TLS_DIR, 'cert.pem');
 const DEFAULT_KEY_PATH = path.join(TLS_DIR, 'key.pem');
 
 const SESSION_COOKIE = 'pet_portal_sid';
+const OVERLAY_COOKIE = 'pet_live_overlay';
 const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
 const LOGIN_MAX_FAILS = 5;
@@ -69,6 +71,24 @@ function readConsoleToken() {
 
 function readGameLinkToken() {
   try { return fs.readFileSync(path.join(STATE_DIR, 'game-link-token'), 'utf8').trim(); } catch { return ''; }
+}
+
+function readLiveOverlayToken() {
+  try { return fs.readFileSync(path.join(STATE_DIR, 'live-overlay-token'), 'utf8').trim(); } catch { return ''; }
+}
+
+function hasValidOverlayToken(req, urlObj) {
+  const expected = readLiveOverlayToken();
+  if (!expected || expected.length < 24) return false;
+  const cookies = parseCookies(req);
+  const provided = String(
+    urlObj?.searchParams?.get('ot') ||
+    req.headers['x-overlay-token'] ||
+    cookies[OVERLAY_COOKIE] ||
+    ''
+  ).trim();
+  if (!provided || provided.length !== expected.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(expected));
 }
 
 function hashPassword(password, saltHex = crypto.randomBytes(16).toString('hex')) {
@@ -393,6 +413,7 @@ function renderPortalHtml() {
   <div class="tabs">
     <button class="tabBtn active" data-tab="wl">👥 白名单</button>
     <a class="tabBtn videoLink" href="/video">📹 3D视频通话</a>
+    <a class="tabBtn videoLink" href="/live" style="background:linear-gradient(135deg,rgba(244,63,94,.22),rgba(99,102,241,.22));border-color:rgba(244,63,94,.45)">🎙️ VTuber直播</a>
     <button class="tabBtn" data-tab="screen">🖥️ 看屏三通道</button>
     <button class="tabBtn" data-tab="game">🎮 游戏伴侣</button>
     <button class="tabBtn" data-tab="bili">📺 B 站创作</button>
@@ -2064,6 +2085,18 @@ const server = https.createServer({ key: tlsInfo.key, cert: tlsInfo.cert }, asyn
       res.end(renderVideoCallHtml());
       return;
     }
+    if (req.method === 'GET' && pathname === '/live') {
+      setSecurityHeaders(res, true);
+      const headers = { 'content-type': 'text/html; charset=utf-8' };
+      // OBS 浏览器源带合法只读 ot=<overlayToken> 访问 overlay 模式时，种下作用域仅限 /live2d 与 /ws/live-mirror 的 HttpOnly Cookie
+      if (urlObj.searchParams.get('mode') === 'overlay' && urlObj.searchParams.get('ot') && hasValidOverlayToken(req, urlObj)) {
+        const otVal = encodeURIComponent(String(urlObj.searchParams.get('ot')).trim());
+        headers['Set-Cookie'] = `${OVERLAY_COOKIE}=${otVal}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=86400`;
+      }
+      res.writeHead(200, headers);
+      res.end(renderLiveStudioHtml());
+      return;
+    }
     if (req.method === 'GET' && pathname === '/manifest-video.json') {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=86400');
@@ -2094,6 +2127,19 @@ const server = https.createServer({ key: tlsInfo.key, cert: tlsInfo.cert }, asyn
     if (req.method === 'GET' && pathname.startsWith('/vendor/live2d/')) {
       serveStaticFile(req, res, VENDOR_LIVE2D_DIR, pathname.slice('/vendor/live2d/'.length), {
         cacheControl: 'public, max-age=604800'
+      });
+      return;
+    }
+    // Live2D 模型分发：允许已登录管理员会话，或持有合法只读 OBS overlay Token 的浏览器源读取（绝不开放给未鉴权公网）
+    if (req.method === 'GET' && pathname.startsWith('/live2d/')) {
+      if (!getValidSession(req) && !hasValidOverlayToken(req, urlObj)) {
+        return sendJson(res, { ok: false, error: '未登录' }, 401);
+      }
+      const relL2d = pathname.slice('/live2d/'.length);
+      const isCompressedImg = /\.(png|webp|jpg|jpeg)$/i.test(relL2d);
+      serveStaticFile(req, res, LIVE2D_DIR, relL2d, {
+        cacheControl: 'private, max-age=604800',
+        compressible: !isCompressedImg
       });
       return;
     }
@@ -2253,14 +2299,14 @@ const server = https.createServer({ key: tlsInfo.key, cert: tlsInfo.cert }, asyn
       });
       return;
     }
-    if (req.method === 'GET' && pathname.startsWith('/live2d/')) {
-      const relL2d = pathname.slice('/live2d/'.length);
-      const isCompressedImg = /\.(png|webp|jpg|jpeg)$/i.test(relL2d);
-      serveStaticFile(req, res, LIVE2D_DIR, relL2d, {
-        cacheControl: 'private, max-age=604800',
-        compressible: !isCompressedImg
-      });
-      return;
+    if (req.method === 'GET' && (pathname === '/api/live/status' || pathname === '/api/live/room-info' || pathname === '/api/live/overlay-token')) {
+      const r = await fetchJsonSafe(`${cur.callBase}${pathname}${urlObj.search}`, { headers: internalHeaders, timeoutMs: 15000 });
+      return sendJson(res, r.json || { ok: false, error: 'qq-call 未响应' }, r.status || 502);
+    }
+    if (req.method === 'POST' && pathname === '/api/live/overlay-token/rotate') {
+      if (!checkSameOrigin(req)) return sendJson(res, { ok: false, error: '非法来源' }, 403);
+      const r = await fetchJsonSafe(`${cur.callBase}${pathname}`, { method: 'POST', headers: internalHeaders, timeoutMs: 10000 });
+      return sendJson(res, r.json || { ok: false, error: 'qq-call 未响应' }, r.status || 502);
     }
     if (req.method === 'GET' && (pathname === '/api/video/status' || pathname === '/api/video/avatars')) {
       const r = await fetchJsonSafe(`${cur.callBase}${pathname}`, { headers: internalHeaders });
@@ -2418,21 +2464,34 @@ const server = https.createServer({ key: tlsInfo.key, cert: tlsInfo.cert }, asyn
   }
 });
 
-// ── 受鉴权 WebSocket 透传（/ws/screen 物理三通道 + /ws/video 3D 视频通话 + /ws/neuro Steam/游戏伴侣直连） ──
+// ── 受鉴权 WebSocket 透传（/ws/screen 物理三通道 + /ws/video 3D 视频通话 + /ws/live 演播台 + /ws/live-mirror OBS 镜像 + /ws/neuro 游戏伴侣） ──
 const wss = new WebSocketServer({ noServer: true, maxPayload: 3 * 1024 * 1024 });
 
 server.on('upgrade', (req, socket, head) => {
   const urlObj = new URL(req.url || '/', 'https://localhost');
-  if (urlObj.pathname === '/ws/screen' || urlObj.pathname === '/ws/video') {
+  if (urlObj.pathname === '/ws/screen' || urlObj.pathname === '/ws/video' || urlObj.pathname === '/ws/live') {
     const session = getValidSession(req);
     if (!session || !checkSameOrigin(req)) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       socket.destroy();
       return;
     }
-    const ch = urlObj.pathname === '/ws/video' ? 'video' : 'screen';
+    const ch = urlObj.pathname === '/ws/video' ? 'video' : (urlObj.pathname === '/ws/live' ? 'live' : 'screen');
     wss.handleUpgrade(req, socket, head, (clientWs) => {
       wss.emit('connection', clientWs, req, ch);
+    });
+    return;
+  }
+  if (urlObj.pathname === '/ws/live-mirror') {
+    const session = getValidSession(req);
+    const otOk = hasValidOverlayToken(req, urlObj);
+    if (!session && !otOk) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (clientWs) => {
+      wss.emit('connection', clientWs, req, 'live-mirror');
     });
     return;
   }
@@ -2461,7 +2520,11 @@ wss.on('connection', (clientWs, req, channel = 'screen') => {
     ? `ws://127.0.0.1:${cur.gamePort}/ws/neuro?token=${encodeURIComponent(tok)}`
     : channel === 'video'
       ? `ws://127.0.0.1:${cur.callPort}/ws/video?token=${encodeURIComponent(tok)}`
-      : `ws://127.0.0.1:${cur.callPort}/ws/screen?token=${encodeURIComponent(tok)}`;
+      : channel === 'live'
+        ? `ws://127.0.0.1:${cur.callPort}/ws/live?token=${encodeURIComponent(tok)}`
+        : channel === 'live-mirror'
+          ? `ws://127.0.0.1:${cur.callPort}/ws/live-mirror?token=${encodeURIComponent(tok)}`
+          : `ws://127.0.0.1:${cur.callPort}/ws/screen?token=${encodeURIComponent(tok)}`;
   const upstreamWs = new WebSocket(upstreamUrl, { maxPayload: 3 * 1024 * 1024 });
   const pendingToUp = [];
 

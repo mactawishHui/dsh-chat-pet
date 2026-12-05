@@ -7,7 +7,8 @@
 > - **独立可解耦「玩梗与接梗」模块指南**：[meme-engine-module.md](./meme-engine-module.md)（平台无关，可直接接入任意聊天平台 / 游戏 NPC / MCP 服务）
 > - **独立可解耦「实时语音通话」模块指南**：[realtime-call-module.md](./realtime-call-module.md)（原生全双工通话、原声流式合成、瞬时打断零重叠、异步旁路工具、双向记忆打通，内核平台无关）
 > - **独立可解耦「实时看屏陪聊」模块指南**：[screen-vision-module.md](./screen-vision-module.md)（物理三通道分离：纯净人声麦 + 1080p 浏览器画面与独立屏幕音轨后台听译 + AI 发声，原生多模态 ~1.3s 陪看电影/打游戏）
-> - **零推理费用「实时 3D 视频通话」模块指南**：[video-call-module.md](./video-call-module.md)（手机优先全屏 60fps 3D VRM 双向视频通话 + FFT 5 档共振峰口型 <25ms + 前后置镜头实时看景 + 一键 `.vrm` 换装 + QQ 原生单向视频通话兼容）
+> - **零推理费用「实时 3D / Live2D 视频通话」模块指南**：[video-call-module.md](./video-call-module.md)（手机优先全屏 60fps DeepSeek-chan Live2D / 3D VRM 双向视频通话 + 50fps PCM 对口型 + 前后置镜头实时看景 + QQ 原生单向视频通话兼容）
+> - **VTuber 虚拟主播演播台与 B 站直播弹幕模块**：[vtuber-live-module.md](./vtuber-live-module.md)（`/live` 16:9 演播台：共享游戏/视频画面 + 通道 2 台词听译 + 60fps Live2D 单人主播自动解说 + B 站 WBI/Brotli 实时弹幕互动 + 公私记忆硬隔离 + OBS 绿幕独立窗/透明浏览器源 + 本地实况合成录制）
 > - **统一远程 HTTPS 管理台与看屏网关**：[pet-portal-module.md](./pet-portal-module.md)（免 SSH 手机/电脑直连，白名单搜好友昵称热更新 + 物理三通道整合 + 3D 视频通话入口 + 主人 QQ 私聊 `/白名单` 快捷口令）
 > - **「活人感」点歌翻唱与原创哼唱引擎**：[singing-module.md](./singing-module.md)（B 站原唱精准避坑检索 + 两阶段纯净人声 10ms 锁句防吃字/防漏下句 + 立体声 Mid/Side 居中主唱提纯与多人合唱识别 + 精确八度定调 + Pre-RVC 5 层真人微瑕 + 零嗡鸣交替反射与伴奏人声挖槽侧链避让 + LRU 秒唱曲库 + 15s 心跳保活防超时）
 > - **「自己的生活」与全景日记模块指南**：[life-diary-module.md](./life-diary-module.md)（每日闲逛输入 + 8 路全景记忆聚合 + 成长里程碑/回忆杀 + 重吐槽碎碎念风格锚点 + 动态手绘手账配图 + 睡眠海马体整理）
@@ -28,7 +29,8 @@
 | **独立「玩梗与接梗」模块** | AI 只会当百科科普、听不懂空耳黑话、认不出无字人脸梗图、定时抓老梗/小众梗 | **[`meme-engine-module.md`](./meme-engine-module.md)** + [`templates/surf-kb.mjs`](./templates/surf-kb.mjs) + [`templates/meme-matcher.mjs`](./templates/meme-matcher.mjs) + [`templates/reverse-image.mjs`](./templates/reverse-image.mjs)：零依赖中文拼音 + 预编译短语缓存近音空耳滑窗模糊匹配（支持 2,000 条级大梗库 0ms 救回同音错字，文字聊天与实时语音共用）+ 4 层查梗（含上下文同音纠偏 + B 站/Serper 交叉佐证）+ Google Lens 以图搜图 + `replies` 接梗不科普 + **3 档破圈热度×生命力定时扩库** + MemeCub 自动配图（0 常驻内存、平台解耦） |
 | **独立「实时语音通话」模块** | 机器人只能发离线语音条、端到端模型丢原声、打断重音、通话零工具、新歌准备期抢跑说“唱完啦” | **[`realtime-call-module.md`](./realtime-call-module.md)** + [`templates/call-engine.mjs`](./templates/call-engine.mjs) + [`templates/qq-call-adapter.mjs`](./templates/qq-call-adapter.mjs)：PulseAudio 双声卡物理零回声原生 QQ 接通 + 双层好友白名单（支持热更新 API）+ 零工具轻量大脑 + **统一异步旁路工具**（前端快路由 + 大脑自发隐形标记 `[LOOKUP]`/`[SEARCH]`/`[SING]` + **通话唱歌状态机与防“唱完啦”幻觉三道护栏**：开场曲库感知 0s 秒唱熟歌 / 新歌诚实告知等待 / 重复去重 / 45s 静默安抚不挂断 / 挂断单发 QQ 语音兜底）+ 原声整句 SSE 拟人合成 + **180ms 预充 1x 节拍器**瞬时打断零重叠 + 聊天/通话双向记忆互通（仅 ~67 MB 内存） |
 | **独立「实时看屏陪聊」模块** | 语音聊电影/打游戏看不见画面、视频解说混进麦导致误打断与卡顿、绑死单一平台 | **[`screen-vision-module.md`](./screen-vision-module.md)** + [`templates/screen-vision-engine.mjs`](./templates/screen-vision-engine.mjs) + [`templates/screen-audio-listener.mjs`](./templates/screen-audio-listener.mjs) + [`templates/screen-web-endpoint.mjs`](./templates/screen-web-endpoint.mjs) + [`templates/qq-screen-adapter.mjs`](./templates/qq-screen-adapter.mjs)：**物理三通道分离**（通道 1 普通 QQ 语音纯人声、通道 2 浏览器独立推 1080p 画面 + 二进制屏幕音频后台静默听译 45 秒滚动台词槽、通道 3 AI 语音零卡顿输出），纯内存不落盘，支持独立脱离 QQ 运行与 QQ 原生共享备选 |
-| **零成本「实时 3D 视频通话」模块** | AI 生成视频贵且延迟高、轻量服务器无 GPU 软渲染卡顿、手机端缺少可随时对口型面对面的视频通话 | **[`video-call-module.md`](./video-call-module.md)** + [`templates/video-web-endpoint.mjs`](./templates/video-web-endpoint.mjs) + [`templates/video-call-ui.mjs`](./templates/video-call-ui.mjs)：**Endpoint B（`/video` 全屏 PWA）** 自托管 `three` + `@pixiv/three-vrm` 60fps 客户端渲染（零视频推理费、零外网 CDN）+ FFT 5 档共振峰口型 `<25ms` + 0ms 打断瞬闭嘴 + `[EMO]`/`[ACT]` 表情动作标签 + 硬件 AEC 麦 + 前后置镜头看景 + 一键 `.vrm` 换装；**Endpoint A（QQ 原生单向兼容）** 支持好友打 QQ 视频（用户开镜、宠物关镜轻量抓帧），复用全套原声大脑/旁路工具/双向记忆 |
+| **零成本「实时 3D 视频通话」模块** | AI 生成视频贵且延迟高、轻量服务器无 GPU 软渲染卡顿、手机端缺少可随时对口型面对面的视频通话 | **[`video-call-module.md`](./video-call-module.md)** + [`templates/video-web-endpoint.mjs`](./templates/video-web-endpoint.mjs) + [`templates/video-call-ui.mjs`](./templates/video-call-ui.mjs)：**Endpoint B（`/video` 全屏 PWA）** 自托管 Live2D Cubism 5.1.0 + Three.js VRM 60fps 客户端渲染（零视频推理费、零外网 CDN）+ 50fps 样本级 PCM 对口型 + 0ms 打断瞬闭嘴 + `[EMO]`/`[ACT]` 微表情动作标签 + 硬件 AEC 麦 + 前后置镜头看景；**Endpoint A（QQ 原生单向兼容）** 支持好友打 QQ 视频（用户开镜、宠物关镜轻量抓帧），复用全套原声大脑/旁路工具/双向记忆 |
+| **VTuber 虚拟主播演播台与 B 站弹幕** | 无 GPU 云服务器无法软渲推流、单人开播冷场/无人对话、公开直播易串私聊隐私、OBS 接入自签证书折腾 | **[`vtuber-live-module.md`](./vtuber-live-module.md)** + [`templates/live-studio-ui.mjs`](./templates/live-studio-ui.mjs) + [`templates/live-web-endpoint.mjs`](./templates/live-web-endpoint.mjs) + [`templates/bili-live-danmaku.mjs`](./templates/bili-live-danmaku.mjs)：浏览器端 `/live` 零服务器 GPU 合成「16:9 游戏/视频画面 + 60fps 可拖拽 Live2D 小鲸鲸 + 实时字幕 + 弹幕墙」+ 单人主播多级导播循环（礼物/SC > 弹幕 > 画面变化 > 防冷场解说 > 进房）+ 通道 2 屏幕台词听译 + B 站 WBI/Brotli 实时弹幕 + 公私硬隔离防火墙 + OBS 绿幕独立窗 (`BroadcastChannel` 0ms 同步) / 只读透明源 + 本地 1080p WebM 合成录屏 |
 | **独立「自己的生活」与全景手账日记** | 说说只有一句话、冷冰冰流水账、记忆重复与过期乌龙、散文腔/鸡汤味、缺手绘插画与节气回忆 | **[`life-diary-module.md`](./life-diary-module.md)** + [`templates/qq-life.mjs`](./templates/qq-life.mjs) + [`templates/memory-consolidator.mjs`](./templates/memory-consolidator.mjs) + [`templates/weather-solar.mjs`](./templates/weather-solar.mjs) + [`templates/diary-examples.json`](./templates/diary-examples.json)：每日 2 次多渠道闲逛（B站/豆瓣/社区热议/播客/节气天气 + 限频宝藏安利）+ 8 路全景记忆与回忆杀纪念日引擎 + 重吐槽碎碎念风格锚点 + **动态手绘手账配图**（按氛围自动切涂鸦/水彩手账风 1–2 张）+ **夜间睡眠海马体记忆整理**（去重/日期锚定/过期归档，0 常驻内存） |
 | **统一远程 HTTPS 管理台与看屏网关** | 外出没电脑无法给朋友加白名单、每次看屏需手动开 SSH 端口转发、暴露内网口不安全 | **[`pet-portal-module.md`](./pet-portal-module.md)** + [`templates/pet-portal.mjs`](./templates/pet-portal.mjs)：独立 TLS 1.3 HTTPS 网关（scrypt 密码哈希 + 防爆破锁定 + HttpOnly Cookie + 最小权限代理，内部 Token 绝不下发），手机一键搜 QQ 好友昵称热加私聊/群聊/语音白名单，电脑同页直开 1080p 物理三通道看屏，另附管理员 QQ 私聊 `/全白名单 加 QQ号` 快捷口令 |
 | **「活人感」点歌翻唱与原创哼唱引擎** | 传统 RVC 翻唱易残余原唱影子、唱转说声线割裂、多声部合唱塌陷、二胡/器乐独奏被误换人声、男声歌音调偏低、LRC 歌词漂移 | **[`singing-module.md`](./singing-module.md)** + [`curated-songs-catalog.json`](./curated-songs-catalog.json) + [`templates/vocal-humanizer.py`](./templates/vocal-humanizer.py) + [`templates/humanized-sing-engine.mjs`](./templates/humanized-sing-engine.mjs)：118 首精选直连目录 + B 站原唱避坑检索 + **纯人声 Paraformer + LLM 段落锁边与防漂移护栏** + **完整原曲域 UVR MDX-Net Karaoke (`UVR_MDXNET_KARA_2.onnx`) 主唱/和声分离** + **主引擎 `Seed-VC` 扩散歌声转换（DiT + 44.1kHz BigVGAN，零样本直连本尊原声参考轨 + 长曲静音谷底切分 0.00ms 无痕拼回 + 200-epoch RVC v2 自动兜底）** + **口播与唱歌统一录音棚麦/6 抽头板式混响声学链** + **纯器乐独奏无痕还原 (`--keep-orig-ranges`) & 柔声桥段独立人声推子 (`--vocal-duck-ranges`)** + `rubberband` 伴奏同步移调 + LRU 60 首曲库 |
@@ -48,7 +50,8 @@
 ├── meme-engine-module.md         # 独立可解耦「玩梗与接梗」模块架构与新环境接入指南（平台无关）
 ├── realtime-call-module.md       # 独立可解耦「实时语音通话」模块架构与新环境接入指南（平台无关）
 ├── screen-vision-module.md       # 独立可解耦「实时看屏陪聊」模块指南（平台无关内核 + 本地超清 Web 端 + QQ 屏幕共享）
-├── video-call-module.md          # 零推理费用「实时 3D 视频通话」双端架构指南（手机 3D VRM 全屏 PWA + QQ 单向视频兼容）
+├── video-call-module.md          # 零推理费用「实时 3D / Live2D 视频通话」双端架构指南（/video 全屏 PWA + QQ 单向视频兼容）
+├── vtuber-live-module.md         # VTuber 虚拟主播演播台与 B 站实时弹幕模块（/live 演播台 + OBS 绿幕/透明源 + 公私防火墙）
 ├── pet-portal-module.md          # 统一远程 HTTPS 管理台与看屏网关（免 SSH 白名单热管理 + 物理三通道 + QQ 快捷口令）
 ├── singing-module.md             # 「活人感」点歌翻唱与原创哼唱引擎（两阶段锁句 + Mid/Side 提纯 + 无损 FLAC/代理 + 通话防幻觉状态机）
 ├── curated-songs-catalog.json    # 预筛 118 首纯净原唱金曲 BVID 直连目录（零误搜，未命中自动回退避坑检索）
@@ -77,8 +80,11 @@
     ├── screen-vision-engine.mjs  # 平台无关实时看屏内核（帧差节流 / 纯内存环形池 / 45s 屏幕台词槽 / 三模式）
     ├── screen-audio-listener.mjs # 通道 2 独立屏幕音轨后台静默听译器（静音/BGM 自动休眠 / 整屏防回声 / 永不打断）
     ├── screen-web-endpoint.mjs   # Endpoint B：物理三通道 1080p 浏览器推屏+推音端 + WS/HTTP API + 独立陪看语音播报
-    ├── video-web-endpoint.mjs    # Endpoint B：全双工 3D 视频通话服务端 (/ws/video) + .vrm 热上传接口（零新增进程）
-    ├── video-call-ui.mjs         # 手机优先全屏 60fps 3D VRM 视频通话 PWA 前端（自托管 Three.js + FFT 共振峰口型）
+    ├── video-web-endpoint.mjs    # Endpoint B：全双工 3D / Live2D 视频通话服务端 (/ws/video) + 模型列表接口（零新增进程）
+    ├── video-call-ui.mjs         # 手机优先全屏 60fps DeepSeek-chan Live2D / 3D VRM 视频通话 PWA 前端
+    ├── bili-live-danmaku.mjs     # B 站直播间官方 WBI + buvid3 + Brotli/Zlib 实时弹幕 WebSocket 客户端与房间探测
+    ├── live-web-endpoint.mjs     # VTuber 演播台后端 (/ws/live) + OBS 只读镜像 (/ws/live-mirror) + 单人主播导播引擎
+    ├── live-studio-ui.mjs        # /live 16:9 虚拟主播演播台前端 + OBS 绿幕独立窗/透明源 + 本地实况合成录制
     ├── disk-hygiene.mjs          # 零常驻磁盘代谢 GC（临时通话会话清理 / DSH 附件引用计数回收 / 旧 TTS 缓存清理）
     ├── qq-screen-adapter.mjs     # Endpoint A：QQ 原生屏幕共享容器 X11 捕获适配层
     ├── qq-life.mjs               # 多渠道闲逛 + 8 路全景记忆/回忆杀 + 动态手绘手账日记审查发布

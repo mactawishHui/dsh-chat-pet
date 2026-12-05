@@ -2299,6 +2299,17 @@ const server = https.createServer({ key: tlsInfo.key, cert: tlsInfo.cert }, asyn
       });
       return;
     }
+    if (req.method === 'GET' && pathname === '/api/live/pilot-script') {
+      const scriptPath = path.join(path.dirname(new URL(import.meta.url).pathname), 'pet-live-pilot.mjs');
+      if (!fs.existsSync(scriptPath)) return sendJson(res, { ok: false, error: '未找到 pet-live-pilot.mjs' }, 404);
+      setSecurityHeaders(res, false);
+      res.writeHead(200, {
+        'content-type': 'application/javascript; charset=utf-8',
+        'content-disposition': 'attachment; filename="pet-live-pilot.mjs"'
+      });
+      res.end(fs.readFileSync(scriptPath));
+      return;
+    }
     if (req.method === 'GET' && (pathname === '/api/live/status' || pathname === '/api/live/room-info' || pathname === '/api/live/overlay-token')) {
       const r = await fetchJsonSafe(`${cur.callBase}${pathname}${urlObj.search}`, { headers: internalHeaders, timeoutMs: 15000 });
       return sendJson(res, r.json || { ok: false, error: 'qq-call 未响应' }, r.status || 502);
@@ -2495,7 +2506,7 @@ server.on('upgrade', (req, socket, head) => {
     });
     return;
   }
-  if (urlObj.pathname === '/ws/neuro' || urlObj.pathname === '/ws/game') {
+  if (urlObj.pathname === '/ws/neuro' || urlObj.pathname === '/ws/game' || urlObj.pathname === '/ws/pilot') {
     const providedTok = String(urlObj.searchParams.get('token') || req.headers['x-game-token'] || '').trim();
     const expectedTok = readGameLinkToken();
     const session = getValidSession(req);
@@ -2505,8 +2516,9 @@ server.on('upgrade', (req, socket, head) => {
       socket.destroy();
       return;
     }
+    const ch = urlObj.pathname === '/ws/pilot' ? 'pilot' : 'neuro';
     wss.handleUpgrade(req, socket, head, (clientWs) => {
-      wss.emit('connection', clientWs, req, 'neuro');
+      wss.emit('connection', clientWs, req, ch);
     });
     return;
   }
@@ -2518,13 +2530,15 @@ wss.on('connection', (clientWs, req, channel = 'screen') => {
   const tok = readConsoleToken();
   const upstreamUrl = channel === 'neuro'
     ? `ws://127.0.0.1:${cur.gamePort}/ws/neuro?token=${encodeURIComponent(tok)}`
-    : channel === 'video'
-      ? `ws://127.0.0.1:${cur.callPort}/ws/video?token=${encodeURIComponent(tok)}`
-      : channel === 'live'
-        ? `ws://127.0.0.1:${cur.callPort}/ws/live?token=${encodeURIComponent(tok)}`
-        : channel === 'live-mirror'
-          ? `ws://127.0.0.1:${cur.callPort}/ws/live-mirror?token=${encodeURIComponent(tok)}`
-          : `ws://127.0.0.1:${cur.callPort}/ws/screen?token=${encodeURIComponent(tok)}`;
+    : channel === 'pilot'
+      ? `ws://127.0.0.1:${cur.callPort}/ws/pilot?token=${encodeURIComponent(tok)}`
+      : channel === 'video'
+        ? `ws://127.0.0.1:${cur.callPort}/ws/video?token=${encodeURIComponent(tok)}`
+        : channel === 'live'
+          ? `ws://127.0.0.1:${cur.callPort}/ws/live?token=${encodeURIComponent(tok)}`
+          : channel === 'live-mirror'
+            ? `ws://127.0.0.1:${cur.callPort}/ws/live-mirror?token=${encodeURIComponent(tok)}`
+            : `ws://127.0.0.1:${cur.callPort}/ws/screen?token=${encodeURIComponent(tok)}`;
   const upstreamWs = new WebSocket(upstreamUrl, { maxPayload: 3 * 1024 * 1024 });
   const pendingToUp = [];
 

@@ -18,40 +18,36 @@
 
 ---
 
-## 2. 核心特性
+## 2. 核心特性（v2.0 自主控场升级）
 
-1. **纯单人主播为主 + 可选开麦插话**：
-   - 默认麦克风关闭（不触发 120s 电话沉默挂断），由服务端 **VTuber 导播循环** 自主控场：
-     - **优先级 0**：导播悄悄话（耳返指令，观众画面不可见，随时暗中提示主播）。
-     - **优先级 1**：礼物 / SC 醒目留言 / 舰长上舰立刻点名感谢并触发欢呼表情动作。
-     - **优先级 2**：B 站观众弹幕批量聚合回复（结合当前共享画面与通道 2 屏幕台词一起回答）。
-     - **优先级 3**：游戏/视频画面发生明显变化时自动实时解说吐槽。
-     - **优先级 4**：可调 3 档防冷场节奏（`话痨 9s` / `自然 15s` / `淡定 25s`），画面长期静止时通过 `[SILENT]` 自动克制不车轱辘重复。
-     - **优先级 5**：冷场时偶尔欢迎新进房/新关注观众。
-   - 随时可勾选「🎤 开麦插话」切回双人连麦陪玩。
-2. **B 站真直播间弹幕接入 (`templates/bili-live-danmaku.mjs`)**：
-   - 自动探测本地登录态（`bili-cookies.json`，脱敏不回传凭据）对应的自有直播间号，并支持手动填入**任意短号/长号 B 站直播间**实时连接；
-   - 完整支持 WBI 签名 `getDanmuInfo`、`buvid3` + `uid` 鉴权、30s 心跳、Brotli (`ver=3`) / Zlib (`ver=2`) 嵌套子包解包与断线自动重连；
-   - 内置「模拟弹幕 / 模拟礼物 / 模拟 SC / 模拟上舰」演练按钮，正式上播前可完整彩排。
-3. **硬性公私隔离与安全护栏 (`templates/bili-firewall.mjs`)**：
-   - 直播会话绝不读取 QQ 私聊记忆、好友印象、私密日记或真实城市，下播后也不写回 QQ 记忆；
-   - 入站弹幕与 SC 全部经 `inspectStrangerInput` 检测，命中 Prompt Injection / 隐私探针 / 广告引流自动标记拦截，绝不喂给主播大脑也不上 OBS 镜像墙；
-   - 出站口播在送入 TTS 发声前经 `auditPublicText(..., { kind: 'livestream' })` 复检，拦截手机号、长串数字、邮箱、IP、密钥与自定义私域黑名单词表。
-4. **双路径零折腾 OBS 推流 + 本地合成录制**：
-   - **方式一（最稳推荐，免自签证书问题）**：点「🪟 弹出 OBS 绿幕窗」打开纯净 `#00b140` 绿幕独立窗（通过浏览器本地 `BroadcastChannel` 0ms 同步 60fps 口型/表情/字幕/弹幕），OBS 添加「窗口采集 + 色度键」即刻推流 B 站。
-   - **方式二（OBS 透明浏览器源）**：使用独立只读 `overlayToken`（存储在 `state/live-overlay-token`，权限 `0600`，仅授权 `/live?mode=overlay`、`/live2d/*` 与只读 `/ws/live-mirror`，严格隔离所有管理接口，支持一键刷新重置）。
-   - **本地一键录制实况**：浏览器实时合成「共享画面 + Live2D + 字幕弹幕 + 画面原声/小鲸鲸语音混音」导出 `.webm` 实况录像。
+1. **快节奏高密度 + 流式首句抢跑 + 专属元气主播声线**：
+   - `call-engine.mjs` 直播模式启用专属快节奏 `LIVESTREAM_TTS_INSTRUCTION`（语速轻快活泼利落、80ms 紧凑句间换气）与 **流式分句抢跑 TTS**，每轮输出 **2~4 句（55~110 字）高信息密度口语**，彻底告别电话慢速与长冷场。
+   - 导播节拍提速至 **450ms**，三档直播频率为 **`极速 2.0s`** / **`正常 3.8s`**（默认）/ **`轻松 7.5s`**，浏览器端画面差分采样提速至 **450ms**。
+2. **「主播即主体」第一人称控场视角**：
+   - 彻底脱离被动“陪聊/捧哏”视角，全程以「我（小鲸鲸）」主导游戏决策、视频进度、话题议程与立 Flag 整活，支持随时开麦插话与导播悄悄话（耳返）。
+3. **三层真正自主操作控制闭环（告别别人代玩！）**：
+   - **层 1 · 零配置演播台内置自玩游戏**：舞台内置 **🧩 2048 冲分 / ⚫ 五子棋（支持开启「弹幕挑战」，B 站水友发坐标如 `H8` 即可直接落白子与小鲸鲸实战！）/ 💣 扫雷排雷**，小鲸鲸通过 `[PLAY:...]` 亲手执行每一步操作并实时高能解说。
+   - **层 2 · 零配置本地视频自主遥控**：导入任意 `.mp4/.webm` 视频到舞台，小鲸鲸实时看画面 + 听通道 2 台词，并亲手输出 `[CTRL:pause|play|back|forward|speed:...]` 自己按暂停细讲、倒回 5 秒重看名场面或快进。
+   - **层 3 · 电脑「主播之手」(`templates/pet-live-pilot.mjs`) + `game-hub`**：跨平台零依赖本机控制器（macOS 原生 JXA CoreGraphics / Windows 原生 PowerShell `user32.dll`），仅允许白名单播控/游戏按键与归一化点击（需显式 `--allow-click`），支持 `/live` 演播台一键紧急暂停熔断，让小鲸鲸亲手控制电脑上的 B 站网页播放器与任意桌面游戏；同时兼容 `game-hub`（Minecraft / Balatro / 杀戮尖塔）。
+4. **B 站真直播间弹幕接入 (`templates/bili-live-danmaku.mjs`) & 公私防火墙 (`templates/bili-firewall.mjs`)**：
+   - 完整实现 WBI 签名 `getDanmuInfo`、`buvid3` + `uid` 鉴权、30s 心跳、Brotli/Zlib 嵌套解包与断线重连，支持自动检测自有直播间号、连接任意房间与模拟弹幕/礼物/SC/上舰演练。
+   - 硬性公私隔离（绝不读/写 QQ 私聊记忆）+ 入站弹幕 Prompt Injection 过滤 + 出站流式逐句隐私审计。
+5. **双路径零折腾 OBS 推流 + 本地合成录制**：
+   - **方式一（最稳推荐）**：一键弹出 `#00b140` 绿幕独立窗（本地 `BroadcastChannel` 0ms 同步，免自签证书问题），OBS 窗口采集 + 色度键直推 B 站。
+   - **方式二（OBS 透明浏览器源）**：独立只读 `overlayToken` 仅授权 `/live?mode=overlay`、`/live2d/*` 与只读 `/ws/live-mirror`，严格隔离后台管理接口。
+   - **本地一键录制实况**：自动兼容内置自玩游戏 / 本地视频 / 共享桌面，本地合成 WebM 实况视频并下载。
 
 ---
 
 ## 3. 相关模板文件
 
 - [`templates/bili-live-danmaku.mjs`](./templates/bili-live-danmaku.mjs) — B 站直播间 WBI + Brotli/Zlib 实时弹幕 WebSocket 客户端与房间探测
-- [`templates/live-web-endpoint.mjs`](./templates/live-web-endpoint.mjs) — `/ws/live` 演播台后端、`/ws/live-mirror` OBS 只读镜像与单人主播导播引擎
-- [`templates/live-studio-ui.mjs`](./templates/live-studio-ui.mjs) — `/live` 演播台前端与 `/live?mode=overlay` OBS 绿幕/透明覆盖源
-- [`templates/call-engine.mjs`](./templates/call-engine.mjs) — 新增 `isLivestream` 公开虚拟主播模式与出站隐私复检钩子
-- [`templates/bili-firewall.mjs`](./templates/bili-firewall.mjs) — 新增 `livestream` 频道审核支持
-- [`templates/qq-call-adapter.mjs`](./templates/qq-call-adapter.mjs) & [`templates/pet-portal.mjs`](./templates/pet-portal.mjs) — 路由挂载与只读 `overlayToken` 权限隔离
+- [`templates/live-web-endpoint.mjs`](./templates/live-web-endpoint.mjs) — `/ws/live` 演播台、`/ws/live-mirror` OBS 只读镜像、`/ws/pilot` 主播之手与 450ms 自主导播引擎
+- [`templates/live-studio-ui.mjs`](./templates/live-studio-ui.mjs) — `/live` 四大内容源自主演播台（内置 2048/五子棋/扫雷 + 本地视频自控 + 共享屏 + OBS 绿幕/透明源 + 实况录屏）
+- [`templates/pet-live-pilot.mjs`](./templates/pet-live-pilot.mjs) — 跨平台（macOS / Windows）零依赖「主播之手」本机键鼠安全控制器
+- [`templates/call-engine.mjs`](./templates/call-engine.mjs) — `isLivestream` 快节奏元气主播声线、流式分句抢跑 TTS、`[PLAY]`/`[CTRL]` 实时同步执行与出站审计
+- [`templates/bili-firewall.mjs`](./templates/bili-firewall.mjs) — `livestream` 频道隐私审核支持
+- [`templates/qq-call-adapter.mjs`](./templates/qq-call-adapter.mjs) & [`templates/pet-portal.mjs`](./templates/pet-portal.mjs) — `/ws/live`、`/ws/live-mirror`、`/ws/pilot` 与 `/api/live/pilot-script` 安全代理
 
 ---
 

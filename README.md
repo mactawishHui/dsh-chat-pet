@@ -83,8 +83,9 @@
     ├── video-web-endpoint.mjs    # Endpoint B：全双工 3D / Live2D 视频通话服务端 (/ws/video) + 模型列表接口（零新增进程）
     ├── video-call-ui.mjs         # 手机优先全屏 60fps DeepSeek-chan Live2D / 3D VRM 视频通话 PWA 前端
     ├── bili-live-danmaku.mjs     # B 站直播间官方 WBI + buvid3 + Brotli/Zlib 实时弹幕 WebSocket 客户端与房间探测
-    ├── live-web-endpoint.mjs     # VTuber 演播台后端 (/ws/live) + OBS 只读镜像 (/ws/live-mirror) + 单人主播导播引擎
-    ├── live-studio-ui.mjs        # /live 16:9 虚拟主播演播台前端 + OBS 绿幕独立窗/透明源 + 本地实况合成录制
+    ├── live-web-endpoint.mjs     # VTuber 自主演播台后端 (/ws/live) + OBS 只读镜像 (/ws/live-mirror) + 主播之手 (/ws/pilot)
+    ├── live-studio-ui.mjs        # /live 16:9 自主虚拟主播演播台（内置自玩2048/弹幕五子棋/扫雷 + 本地视频自控 + OBS源 + 实况录屏）
+    ├── pet-live-pilot.mjs        # 跨平台（macOS/Windows）零依赖「主播之手」本机键鼠安全控制器（让 AI 亲手控 B 站与桌面游戏）
     ├── disk-hygiene.mjs          # 零常驻磁盘代谢 GC（临时通话会话清理 / DSH 附件引用计数回收 / 旧 TTS 缓存清理）
     ├── qq-screen-adapter.mjs     # Endpoint A：QQ 原生屏幕共享容器 X11 捕获适配层
     ├── qq-life.mjs               # 多渠道闲逛 + 8 路全景记忆/回忆杀 + 动态手绘手账日记审查发布

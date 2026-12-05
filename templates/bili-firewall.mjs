@@ -95,7 +95,7 @@ export function auditPublicText(rawText = '', { kind = 'comment', privateBlockli
     comment: [1, 220],
     dm: [1, 260],
     dynamic: [4, 600],
-    livestream: [1, 300],
+    livestream: [1, 420],
   };
   const [minLen, maxLen] = limits[kind] || [1, 300];
   if (text.length < minLen) reasons.push(`字数过短(<${minLen})`);

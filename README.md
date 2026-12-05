@@ -10,10 +10,10 @@
 > - **零推理费用「实时 3D / Live2D 视频通话」模块指南**：[video-call-module.md](./video-call-module.md)（手机优先全屏 60fps DeepSeek-chan Live2D / 3D VRM 双向视频通话 + 50fps PCM 对口型 + 前后置镜头实时看景 + QQ 原生单向视频通话兼容）
 > - **VTuber 虚拟主播演播台与 B 站直播弹幕模块**：[vtuber-live-module.md](./vtuber-live-module.md)（`/live` 16:9 演播台：共享游戏/视频画面 + 通道 2 台词听译 + 60fps Live2D 单人主播自动解说 + B 站 WBI/Brotli 实时弹幕互动 + 公私记忆硬隔离 + OBS 绿幕独立窗/透明浏览器源 + 本地实况合成录制）
 > - **统一远程 HTTPS 管理台与看屏网关**：[pet-portal-module.md](./pet-portal-module.md)（免 SSH 手机/电脑直连，白名单搜好友昵称热更新 + 物理三通道整合 + 3D 视频通话入口 + 主人 QQ 私聊 `/白名单` 快捷口令）
-> - **「活人感」点歌翻唱与原创哼唱引擎**：[singing-module.md](./singing-module.md)（B 站原唱精准避坑检索 + 两阶段纯净人声 10ms 锁句防吃字/防漏下句 + 立体声 Mid/Side 居中主唱提纯与多人合唱识别 + 精确八度定调 + Pre-RVC 5 层真人微瑕 + 零嗡鸣交替反射与伴奏人声挖槽侧链避让 + LRU 秒唱曲库 + 15s 心跳保活防超时）
+> - **「活人感」点歌翻唱与原创哼唱引擎**：[singing-module.md](./singing-module.md)（B 站原唱避坑检索 + `Seed-VC` 扩散主引擎/200ep RVC 兜底 + 48s 静音谷底切分 0.00ms 无痕拼接 + UVR Karaoke 主唱/和声分离 + 词级 Paraformer 拆锚与零时间戳官方参考词校对 + 3 秒滑窗局部 F0 破音质检 + 唱说统一板式混响 + LRU 秒唱曲库）
 > - **「自己的生活」与全景日记模块指南**：[life-diary-module.md](./life-diary-module.md)（每日闲逛输入 + 8 路全景记忆聚合 + 成长里程碑/回忆杀 + 重吐槽碎碎念风格锚点 + 动态手绘手账配图 + 睡眠海马体整理）
 > - **独立可解耦「游戏伴侣与联机」模块指南**：[game-companion-module.md](./game-companion-module.md)（原生兼容 `VedalAI/neuro-sdk` 标准协议 + 闲时 0 MB 内存自休眠 Minecraft 1.21.1 云私服 & IP 敲门墙 + Mineflayer 具身语音联机队友 + Windows 零依赖 Steam Mod 桥接器）
-> - **B 站 1080p 多幕动态绘本 MV 自动制片模块**：[bilibili-mv-module.md](./bilibili-mv-module.md)（真·完整全曲防破音演唱最长 6 分钟 + 双语 `.lrc` 防漂移 + 统一「DeepSeek 大肥鱼」视觉基因 8 幕并发绘本 MV `storybook` + `uint16`/多线程 6× 实时渲染 ~30fps / 3.5 分钟出片 + 16:9 强钩子海报封面 + `.bili.json`）
+> - **B 站 1080p 多幕动态绘本 MV 自动制片模块**：[bilibili-mv-module.md](./bilibili-mv-module.md)（真·完整全曲防破音演唱最长 6 分钟 + 词级锚点锁死零漂移单/双语 `.lrc` + 2 路限频并发全年龄安全 8 幕绘本 `storybook` + `uint16`/多线程 6× 实时渲染 ~27–30fps / 3.5 分钟出片 / VBV `3200k` 控体积 + 唱说统一口播句界/尾音双护栏 + 16:9 强钩子海报封面 + `.bili.json`）
 > - **B 站独立创作者中心、QQ 远程后台与公私防火墙**：[bilibili-creator-module.md](./bilibili-creator-module.md)（扫码 0600 零明文登录 + **音频先审 → 通过再渲视频**两段式 + **常备 3 首库存** + **主人 QQ 私聊 `/bili` & MCP 全功能远程后台（24/7 推送 MP3/拼图/预览视频 + 4 位验证码二次确认）** + 公私记忆硬隔离防火墙 + 评论区点歌/投票识别 + 18:00 双定时自动发布与点歌回访）
 
 ---
@@ -33,9 +33,9 @@
 | **VTuber 虚拟主播演播台与 B 站弹幕** | 无 GPU 云服务器无法软渲推流、单人开播冷场/无人对话、公开直播易串私聊隐私、OBS 接入自签证书折腾 | **[`vtuber-live-module.md`](./vtuber-live-module.md)** + [`templates/live-studio-ui.mjs`](./templates/live-studio-ui.mjs) + [`templates/live-web-endpoint.mjs`](./templates/live-web-endpoint.mjs) + [`templates/bili-live-danmaku.mjs`](./templates/bili-live-danmaku.mjs)：浏览器端 `/live` 零服务器 GPU 合成「16:9 游戏/视频画面 + 60fps 可拖拽 Live2D 小鲸鲸 + 实时字幕 + 弹幕墙」+ 单人主播多级导播循环（礼物/SC > 弹幕 > 画面变化 > 防冷场解说 > 进房）+ 通道 2 屏幕台词听译 + B 站 WBI/Brotli 实时弹幕 + 公私硬隔离防火墙 + OBS 绿幕独立窗 (`BroadcastChannel` 0ms 同步) / 只读透明源 + 本地 1080p WebM 合成录屏 |
 | **独立「自己的生活」与全景手账日记** | 说说只有一句话、冷冰冰流水账、记忆重复与过期乌龙、散文腔/鸡汤味、缺手绘插画与节气回忆 | **[`life-diary-module.md`](./life-diary-module.md)** + [`templates/qq-life.mjs`](./templates/qq-life.mjs) + [`templates/memory-consolidator.mjs`](./templates/memory-consolidator.mjs) + [`templates/weather-solar.mjs`](./templates/weather-solar.mjs) + [`templates/diary-examples.json`](./templates/diary-examples.json)：每日 2 次多渠道闲逛（B站/豆瓣/社区热议/播客/节气天气 + 限频宝藏安利）+ 8 路全景记忆与回忆杀纪念日引擎 + 重吐槽碎碎念风格锚点 + **动态手绘手账配图**（按氛围自动切涂鸦/水彩手账风 1–2 张）+ **夜间睡眠海马体记忆整理**（去重/日期锚定/过期归档，0 常驻内存） |
 | **统一远程 HTTPS 管理台与看屏网关** | 外出没电脑无法给朋友加白名单、每次看屏需手动开 SSH 端口转发、暴露内网口不安全 | **[`pet-portal-module.md`](./pet-portal-module.md)** + [`templates/pet-portal.mjs`](./templates/pet-portal.mjs)：独立 TLS 1.3 HTTPS 网关（scrypt 密码哈希 + 防爆破锁定 + HttpOnly Cookie + 最小权限代理，内部 Token 绝不下发），手机一键搜 QQ 好友昵称热加私聊/群聊/语音白名单，电脑同页直开 1080p 物理三通道看屏，另附管理员 QQ 私聊 `/全白名单 加 QQ号` 快捷口令 |
-| **「活人感」点歌翻唱与原创哼唱引擎** | 传统 RVC 翻唱易残余原唱影子、唱转说声线割裂、多声部合唱塌陷、二胡/器乐独奏被误换人声、男声歌音调偏低、LRC 歌词漂移 | **[`singing-module.md`](./singing-module.md)** + [`curated-songs-catalog.json`](./curated-songs-catalog.json) + [`templates/vocal-humanizer.py`](./templates/vocal-humanizer.py) + [`templates/humanized-sing-engine.mjs`](./templates/humanized-sing-engine.mjs)：118 首精选直连目录 + B 站原唱避坑检索 + **纯人声 Paraformer + LLM 段落锁边与防漂移护栏** + **完整原曲域 UVR MDX-Net Karaoke (`UVR_MDXNET_KARA_2.onnx`) 主唱/和声分离** + **主引擎 `Seed-VC` 扩散歌声转换（DiT + 44.1kHz BigVGAN，零样本直连本尊原声参考轨 + 长曲静音谷底切分 0.00ms 无痕拼回 + 200-epoch RVC v2 自动兜底）** + **口播与唱歌统一录音棚麦/6 抽头板式混响声学链** + **纯器乐独奏无痕还原 (`--keep-orig-ranges`) & 柔声桥段独立人声推子 (`--vocal-duck-ranges`)** + `rubberband` 伴奏同步移调 + LRU 60 首曲库 |
+| **「活人感」点歌翻唱与原创哼唱引擎** | 传统 RVC 翻唱易残余原唱影子、唱转说声线割裂、多声部合唱/叠唱假声破音、二胡/器乐独奏被误换人声、间奏后 LRC 歌词脱轨与同音错字 | **[`singing-module.md`](./singing-module.md)** + [`curated-songs-catalog.json`](./curated-songs-catalog.json) + [`templates/vocal-humanizer.py`](./templates/vocal-humanizer.py) + [`templates/humanized-sing-engine.mjs`](./templates/humanized-sing-engine.mjs)：118 首精选直连目录 + B 站原唱避坑检索 + **Paraformer 词级时间戳拆锚 + 网易云纯文字参考校验 + LLM 零时间戳锚点锁死校对**（零间奏跳过、零同音错字）+ **完整原曲域 UVR MDX-Net Karaoke (`UVR_MDXNET_KARA_2.onnx`) 主唱/和声分离** + **主引擎 `Seed-VC` 扩散换声（DiT + 44.1kHz BigVGAN，直连本尊原声参考轨 + 48s 静音谷底切分 0.00ms 无痕拼回 + 200-epoch RVC v2 自动兜底）** + **3 秒滑窗局部 F0 破音/尖啸质检（上限 1150Hz）** + **唱说统一 6 抽头板式混响声学链** + **纯器乐无痕还原 (`--keep-orig-ranges`) & 柔声推子 (`--vocal-duck-ranges`)** + `rubberband` 伴奏同步移调 + LRU 60 首曲库 |
 | **独立「游戏伴侣与联机」模块** | AI 只能文字陪聊无法真正进游戏联机、4G 服务器常驻 MC 内存爆掉、公网离线私服易被扫爆、Steam Mod 难跨公网鉴权 | **[`game-companion-module.md`](./game-companion-module.md)** + [`templates/game-hub.mjs`](./templates/game-hub.mjs) + [`templates/mc-server-manager.mjs`](./templates/mc-server-manager.mjs) + [`templates/mc-companion.mjs`](./templates/mc-companion.mjs) + [`templates/pet-game-link.mjs`](./templates/pet-game-link.mjs)：**原生兼容 `VedalAI/neuro-sdk` v1 协议底座** + **闲时 0 MB 内存自休眠 PaperMC 1.21.1 私服**（Portal 一键 IP 敲门防扫描、systemd cgroup `MemoryMax=1350M` 隔离、10 分钟无人自动存档关服）+ **Mineflayer 具身联机队友**（快环生存反射 + 17 白名单技能零 `eval` + QQ 实时语音双向指挥与高光播报）+ **跨平台零依赖 Steam Mod 桥接器**（直通小丑牌 Balatro / 杀戮尖塔 / 恶魔轮盘 / Among Us） |
-| **B 站 1080p 多幕绘本 MV 自动制片（6× 实时提速）** | 旧版单线程 1080p 渲染需 ~22 分钟、8 幕串行画图耗时且偶发黑边/兽耳、高音破音、缺双语大字号歌词 | **[`bilibili-mv-module.md`](./bilibili-mv-module.md)** + [`templates/mv-renderer.py`](./templates/mv-renderer.py) + [`templates/cover-maker.py`](./templates/cover-maker.py) + [`templates/mv-maker.mjs`](./templates/mv-maker.mjs)：`studio_mv` 44.1kHz 真立体声整首演唱 + 4 路并发绘制 8 幕「DeepSeek 大肥鱼」防黑边/防猫耳绘本 + **`uint16` 定点混合 / 4 条窄边暗角 / 预烘焙顶栏 / `ThreadPoolExecutor(workers=3)` 滑动窗口多线程 + 24fps `superfast`**（实测 `~30fps`，单首渲染从 22 分钟压到 **~3.5 分钟**，峰值 ~545MB）+ 16:9 强钩子海报封面 + `.bili.json` |
+| **B 站 1080p 多幕绘本 MV 自动制片（6× 实时提速）** | 旧版单线程 1080p 渲染需 ~22 分钟、8 幕并发画图易限流/黑边/兽耳、MP4 体积膨胀、片尾口播截半句或踩到末句尾音 | **[`bilibili-mv-module.md`](./bilibili-mv-module.md)** + [`templates/mv-renderer.py`](./templates/mv-renderer.py) + [`templates/cover-maker.py`](./templates/cover-maker.py) + [`templates/mv-maker.mjs`](./templates/mv-maker.mjs)：`studio_mv` 44.1kHz 真立体声整首演唱 + 2 路限频并发退避重试绘制 8 幕「DeepSeek 大肥鱼」全年龄安全绘本 + **片尾口播句界自然截断 & 居中人声尾音能量追踪双护栏** + **`uint16` 定点混合 / 4 条窄边暗角 / 预烘焙顶栏 / `ThreadPoolExecutor(workers=3)` 多线程 + 24fps `superfast` CRF 21 / VBV `3200k` 体积封顶**（实测 `~27–30fps`，单首 ~3.5 分钟 / ~85–115 MB，峰值 ~545MB）+ 16:9 强钩子海报封面 + `.bili.json` |
 | **B 站独立创作者中心、QQ 远程后台与防火墙** | 网页后台远程审片/改歌词/修音不便、先渲视频浪费时间、库存易断档、公开平台隐私与风控风险 | **[`bilibili-creator-module.md`](./bilibili-creator-module.md)** + [`templates/bili-firewall.mjs`](./templates/bili-firewall.mjs) + [`templates/bili-client.mjs`](./templates/bili-client.mjs) + [`templates/bili-studio.mjs`](./templates/bili-studio.mjs) + [`templates/bili-studio-tools.mjs`](./templates/bili-studio-tools.mjs) + [`templates/qq-bili-admin.mjs`](./templates/qq-bili-admin.mjs) + [`templates/bili-daily-mv.mjs`](./templates/bili-daily-mv.mjs) + [`templates/bili-post-publish.mjs`](./templates/bili-post-publish.mjs)：**音频先审 → 通过再渲视频**两段式 + **常备 3 首兜底库存** + **主人私聊专属 QQ 远程后台**（`/bili` 快捷指令 + `qq_bili_studio`/`qq_bili_publish` MCP 工具 + 24/7 推送完整 MP3/局部语音条/8 幕拼图/480p 预览视频 + 改词/重画/定向修音 + 4 位验证码二次确认投稿）+ 公私记忆防火墙 + 评论区点歌/口语投票识别 + 18:00 定时发布与自动置顶/回访闭环 |
 | **私有资产库自动云端备份** | 梗库、梗图、记忆、日记、绘画长期积累不占本机空间、防服务器丢失 | [`templates/sync-vault.mjs`](./templates/sync-vault.mjs)：服务器经单仓库 Deploy Key 自动增量推送到私有 GitHub Vault，并自动生成 `MEMES.md` / `DRAWINGS.md` / `DIARY.md` 与 `memory/milestones.json` |
 
@@ -53,12 +53,12 @@
 ├── video-call-module.md          # 零推理费用「实时 3D / Live2D 视频通话」双端架构指南（/video 全屏 PWA + QQ 单向视频兼容）
 ├── vtuber-live-module.md         # VTuber 虚拟主播演播台与 B 站实时弹幕模块（/live 演播台 + OBS 绿幕/透明源 + 公私防火墙）
 ├── pet-portal-module.md          # 统一远程 HTTPS 管理台与看屏网关（免 SSH 白名单热管理 + 物理三通道 + QQ 快捷口令）
-├── singing-module.md             # 「活人感」点歌翻唱与原创哼唱引擎（两阶段锁句 + Mid/Side 提纯 + 无损 FLAC/代理 + 通话防幻觉状态机）
+├── singing-module.md             # 「活人感」点歌翻唱与原创哼唱引擎（Seed-VC 扩散主引擎 + 词级锚点锁死歌词校对 + 3s 滑窗 F0 质检 + 通话防幻觉）
 ├── curated-songs-catalog.json    # 预筛 118 首纯净原唱金曲 BVID 直连目录（零误搜，未命中自动回退避坑检索）
 ├── life-diary-module.md          # 「自己的生活」：闲逛输入 + 8 路全景记忆 + 手绘手账日记 + 睡眠记忆整理
 ├── game-companion-module.md      # 独立可解耦「游戏伴侣与联机」模块（Neuro-API 底座 + 自休眠 MC 1.21.1 私服 + Steam 桥接）
-├── bilibili-mv-module.md         # B 站 1080p 歌词 MV 自动制片引擎（复古磁带/网易云黑胶双主题 + 透明 AI 身份标识）
-├── bilibili-creator-module.md    # B 站独立创作者中心（扫码鉴权 + Portal 试看审批投稿 + 公私防火墙 + 社区互动）
+├── bilibili-mv-module.md         # B 站 1080p 多幕绘本 MV 制片引擎（6× 实时渲染 + 词级零漂移双语字幕 + 唱说统一口播双护栏）
+├── bilibili-creator-module.md    # B 站独立创作者中心（两段式音频先审 + QQ 远程后台/异步定时投稿 + 公私防火墙 + 社区互动）
 └── templates/
     ├── bili-firewall.mjs         # B 站公开平台「公私记忆防火墙」（隐私熔断 + 陌生人 Prompt Injection 检测 + 公开人设）
     ├── bili-client.mjs           # B 站官方 WBI 接口与 biliup 投稿封装（含 --dtime 定时发布 / 账号 / 数据 / 评论 / 私信 / 动态）
@@ -67,15 +67,15 @@
     ├── qq-bili-admin.mjs         # 主人私聊专属 QQ 远程管 B 站模块（/bili 快捷指令 + Owner-Only MCP + 24/7 推送 + 4 位验证码二次确认）
     ├── bili-daily-mv.mjs         # 每日 18:00 常备 3 首库存自动补库脚本（默认 audio_review 音频先审推 QQ，不经确认绝不自动发 B 站）
     ├── bili-post-publish.mjs     # 18:00 定时放出后自动收尾脚本（18:10/18:25 自动发置顶首评 + 回到原点歌评论通知交作业）
-    ├── mv-renderer.py            # 零浏览器/零 libass 6× 实时 1080p 歌词 MV 流式渲染器（uint16 定点混合 + 多线程 workers=3 + 24fps ~30fps）
+    ├── mv-renderer.py            # 零浏览器/零 libass 6× 实时 1080p 歌词 MV 流式渲染器（uint16 定点 + workers=3 + 24fps CRF21 / VBV 3200k）
     ├── cover-maker.py            # 独立 16:9 B 站海报封面合成器（支持 16:9 主视觉与 1:1 专辑图自适应延展，告别播放器截图）
-    ├── mv-maker.mjs              # 端到端编排器（4 路并发 8 幕绘本 + 同声纹情绪自适应口播 + 1080p MV + 16:9 强钩子海报 + .bili.json）
+    ├── mv-maker.mjs              # 端到端编排器（2 路限频并发全年龄 8 幕绘本 + 同声纹句界防截断口播 + 1080p MV + 16:9 海报 + .bili.json）
     ├── game-hub.mjs              # 平台无关统一游戏伴侣内核 & 标准 Neuro-API v1 网关（语音指挥 / 高光播报 / 记忆写回）
     ├── mc-server-manager.mjs     # 闲时 0 MB 内存 MC 1.21.1 自休眠托管器 & Portal IP 敲门唤醒代理（cgroup 隔离）
     ├── mc-companion.mjs          # Mineflayer 1.21.1 具身联机队友（快环生存反射 + 17 白名单安全技能，零 eval）
     ├── pet-game-link.mjs         # 跨平台零依赖本机 Steam Neuro-SDK 桥接器（ws://127.0.0.1:8000 <-> wss://.../ws/neuro）
-    ├── vocal-humanizer.py        # Praat TD-PSOLA 真人微瑕 / F0 测算 / 防叠加柔换气 / 手机近麦·房间外放·KTV 声学引擎
-    ├── humanized-sing-engine.mjs # 端到端活人唱歌引擎（B 站原唱检索 / Paraformer 打点 / htdemucs_ft / Seed-VC 扩散换声主引擎 + 200ep RVC 兜底 / 零残留清理）
+    ├── vocal-humanizer.py        # 活人声学引擎（长曲静音切拼 / 3s 滑窗 F0 质检 / 唱说统一板式混响 / 居中人声尾音追踪 / 器乐还原与柔声推子）
+    ├── humanized-sing-engine.mjs # 端到端活人唱歌引擎（B 站检索 / 词级 Paraformer + 官方参考词零时间戳校对 / Seed-VC 主引擎 + 200ep RVC 兜底）
     ├── pet-portal.mjs            # 统一远程 HTTPS 安全网关（scrypt 鉴权 / 防爆破 / 白名单可视化 / 同源 WSS 三通道代理）
     ├── screen-vision-engine.mjs  # 平台无关实时看屏内核（帧差节流 / 纯内存环形池 / 45s 屏幕台词槽 / 三模式）
     ├── screen-audio-listener.mjs # 通道 2 独立屏幕音轨后台静默听译器（静音/BGM 自动休眠 / 整屏防回声 / 永不打断）

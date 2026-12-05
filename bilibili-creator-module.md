@@ -133,13 +133,14 @@ systemctl list-timers 'bili-*'
 为解决“视频渲染耗时、网页端不便远程改歌词/修音/看质量、偶尔某首歌瑕疵导致断更”三大痛点，系统已升级为 **两段式制片 + 常备 3 首存货 + QQ 私聊主控台**：
 
 1. **两段式「音频先审 → 通过再渲视频」（[`templates/bili-studio-tools.mjs`](./templates/bili-studio-tools.mjs)）**：
-   - **Stage 1 (`audio_review`)**：默认先仅跑高保真演唱 + 自动 LRC + F0 自检（~3–4 分钟，不画图、不渲视频），完成后 24/7 推送完整 MP3 + 音质自检报告到主人 QQ 私聊；
-   - **精修闭环**：听出任何问题可零等待改 `.lrc`（行号替换/整体平移）、或触发定向修音 `remix`（透传 `KEEP_ORIG_RANGES` 还原二胡/器乐独奏段、`VOCAL_DUCK_RANGES` 柔声桥段独立人声推子、RVC 参数微调）；
-   - **Stage 2 (`pending_review`)**：音频审核通过后，通过 `/bili render <歌名>` 启动 4 路并发 8 幕绘本 + 6× 实时 1080p 渲染（单首仅 ~3.5 分钟），完成后自动推送 **封面 + 8 幕编号拼图 + 480p 轻量预览 MP4** 到主人 QQ 私聊终审。
+   - **Stage 1 (`audio_review`)**：默认先仅跑高保真 `Seed-VC` 演唱 + 词级锚点锁死 LRC + 3 秒滑窗局部 F0 质检（~3–4 分钟，不画图、不渲视频），完成后 24/7 推送完整 MP3 + 音质自检报告（含局部异常秒数区间 `glitch_windows`）到主人 QQ 私聊；
+   - **精修闭环**：听出任何问题可零等待改 `.lrc`（行号替换/整体平移）、触发单幕重画（复用全年龄清新构图安全负向词）、或触发定向修音 `remix`（透传 `KEEP_ORIG_RANGES` 还原二胡/器乐独奏段、`VOCAL_DUCK_RANGES` 柔声桥段独立人声推子、参数微调）；
+   - **Stage 2 (`pending_review`)**：音频审核通过后，通过 `/bili render <歌名>` 启动 2 路限频并发 8 幕绘本（复用已有分镜免重画）+ 6× 实时 1080p 渲染（单首仅 ~3.5 分钟，VBV `3200k` 控体积至 ~85–115 MB），完成后优先调用 `imageio-ffmpeg` 内置全功能 `libx264`（避开 OpenCloudOS `ffmpeg-free` 缺编码器坑）转码 480p 轻量预览 MP4，自动推送 **封面 + 8 幕编号拼图 + 480p 预览视频** 到主人 QQ 私聊终审。
 2. **常备 3 首兜底库存（`targetReserveCount = 3`）**：
    - [`templates/bili-daily-mv.mjs`](./templates/bili-daily-mv.mjs) 每日触发时自动统计当前处于 `audio_review` / `pending_review` / `scheduled` 的现代绘本 MV 存货数；不足 3 首即自动按歌单补库（默认 `autoScheduleDaily=false` 留待审不越权发 B 站），确保任意一两首歌返工时仍有现成成片兜底不断更。
 3. **主人私聊专属 QQ 远程管理台（[`templates/qq-bili-admin.mjs`](./templates/qq-bili-admin.mjs)）**：
    - **双通道统一内核**：`/bili ...` 快捷指令（0.2s 秒回、零 LLM Token：`overview / drafts / audio / clip / lrc / render / preview / video / queue / add / top / boost / run / comments / stats / pub / reject / confirm / cancel`）+ `qq_bili_studio` / `qq_bili_publish` 两个 Owner-Only MCP 工具（自然语言指挥改词/修音/重画第 N 幕）；
+   - **异步投稿与防超时回执**：4 位验证码二次确认投稿/定时发布后改为后台异步执行 `biliup`（超时放宽至 30 分钟，立即回复“已开始上传”彻底消除 QQ 侧同步超时误报），上传完成后自动推送 BV 号、定时放出时间或精确报错到主人 QQ；新视频过审后支持 `buildBiliDescV2()` / `updateVideoDesc()` 兜底简介真 `@` 艾特点歌人（投稿期不硬塞 `desc_v2` 避开低粉账号 `21010` 拦截）与 B 站动态真 `@` 通知；
    - **硬安全隔离**：严格校验 `key === private:${ownerQQ}`，群聊与非主人物理拒绝；所有外部/破坏性写操作（立即投稿、定时发布、发动态、废弃草稿）强制走 **10 分钟有效、单次消费的 4 位验证码二次确认**；
    - **24/7 主动推送（`/api/bili-admin/push`）**：无夜间免打扰，音频出炉直发完整 MP3、视频渲完直发封面+拼图+480p 预览、评论区新粉丝点歌/投票实时通知、18:00 定时稿件公开放出后自动汇报 BV 号与回访人数。
 

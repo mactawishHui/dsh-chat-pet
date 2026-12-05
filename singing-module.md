@@ -1,7 +1,7 @@
 # Humanized Singing Engine — 「活人感」点歌翻唱与原创哼唱引擎
 
-> **文档定位**：打破传统 RVC 翻唱“±0 音分修音太稳、换气被抹净、录音棚干冷感、与平时说话声线割裂”的 AI 感，提供一套同时支持 **点歌翻唱任意已有歌曲 (`qq_cover`)** 与 **原创写词谱曲哼唱 (`qq_sing`)** 的生产级活人感唱歌引擎，支持 **清唱 (`acappella`) / 房间外放跟唱 (`bedroom_bgm`) / KTV 包厢 (`ktv`) / B 站高保真立体声 MV (`studio_mv`)** 四种场景（含全链路高音防破音与去电音修复）。  
-> **核心模板**：[`templates/vocal-humanizer.py`](./templates/vocal-humanizer.py)（Praat TD-PSOLA 微瑕疵 + 呼吸/生活声学引擎）、[`templates/humanized-sing-engine.mjs`](./templates/humanized-sing-engine.mjs)（端到端检索/打点/分轨/定调/RVC/封装与自动清理引擎）。
+> **文档定位**：打破传统 RVC 翻唱“残留原唱影子、±0 音分修音太稳、换气被抹净、唱完开口像换了人”的 AI 感，提供一套以 **`Seed-VC` 扩散歌声转换为主引擎（200-epoch RVC v2 自动兜底）**、同时支持 **点歌翻唱任意已有歌曲 (`qq_cover`)** 与 **原创写词谱曲哼唱 (`qq_sing`)** 的生产级活人感唱歌引擎，覆盖 **清唱 (`acappella`) / 房间外放跟唱 (`bedroom_bgm`) / KTV 包厢 (`ktv`) / B 站高保真立体声 MV (`studio_mv`)** 四种场景（含词级锚点锁死防漂移歌词校对、唱说声学统一与 3 秒滑窗局部 F0 破音质检）。  
+> **核心模板**：[`templates/vocal-humanizer.py`](./templates/vocal-humanizer.py)（Praat TD-PSOLA 微瑕疵 / 长曲静音谷底切片与无痕拼接 / 3 秒滑窗局部 F0 质检 / 唱说统一板式混响声学引擎）、[`templates/humanized-sing-engine.mjs`](./templates/humanized-sing-engine.mjs)（端到端检索 / 词级 Paraformer 打点 + 锚点锁死官方参考词校对 / 分轨 / 定调 / Seed-VC 主引擎与 RVC 兜底 / 自动清理引擎）。
 
 ---
 
@@ -27,11 +27,12 @@ flowchart TD
   D --> D1["[studio_mv 通用防雷] UVR_MDXNET_KARA_2.onnx (完整原曲原生域)<br/>剥离多声部合唱/和声叠轨/叠加念白 -> 100% 纯净单声部主唱 + 纯立体声和声层"]
   D1 --> D2["阶段 B：纯净人声声学分析 + 纯人声 Paraformer + LLM 音乐段落锁边<br/>完整四句联/主歌+副歌收束（绝不停在四句第 3 句）· 严守下句前 ≥160ms<br/>自动输出超 57s 长曲的乐段静音缝多段切分点"]
   D2 --> E["Praat F0 贴合说话声线智能定调（锚定 ~268Hz）<br/>女声(232~435Hz) 原调 0 / 流行男声(168~231Hz) +3~+6 半音 + rubberband 伴奏同步移调<br/>低沉男声(<168Hz) 精准升八度 +12（伴奏原调 0）"]
-  E --> F["[Pre-RVC] vocal-humanizer.py<br/>日常: Mid/Side提纯+5层微瑕 · studio_mv: 零相位纯Mid+95Hz高通+宽松气声门限"]
-  F --> G["Replicate RVC v2（QQ 与 MV 全线统一 rmvpe 底座）<br/>studio_mv: rmvpe, filter=5, protect=0.18, index=0.16, rms=0.25<br/>日常: rmvpe, filter=3, protect=0.25, index=0.20 · curl 定向加速 + 24h 自动续期"]
-  G --> G2["[studio_mv] 自动 F0 音质门禁 (--stage qa_check)<br/>对比 Pre/Post-RVC 基频，拦截八度塌陷与剧烈跳变卡顿"]
-  G2 --> H["[Post-RVC] vocal-humanizer.py<br/>柔膝压缩 + 可选 -10.5dB 立体声和声层叠回 + 前瞻峰值限制(-1dBFS) + 空间润色/伴奏侧链避让"]
-  H --> I["24kHz 连续 WAV（实时通话直播）+ 乐段无痕分段 WAV（QQ 多条语音）<br/>入 v5 LRU 60 首曲库（记录 songEndSec 支持“继续唱”）+ 自动销毁临时目录"]
+  E --> F["[Pre-VC] vocal-humanizer.py<br/>日常: Mid/Side提纯+5层微瑕 · studio_mv: 零相位纯Mid+95Hz高通+宽松气声门限"]
+  F --> G["主引擎：Seed-VC 扩散换声 (DiT + 44.1kHz BigVGAN)<br/>直连本尊原声参考轨 · 长曲 48s 静音谷底切分 + 0.00ms 余弦无痕拼回<br/>云端不可用时自动无缝降级 200-epoch RVC v2 (rmvpe)"]
+  G --> G2["[studio_mv] 自动 F0 音质门禁 (--stage qa_check)<br/>上限 1150Hz · 全局八度偏离 + 3 秒滑窗局部破音/尖啸定位 (glitch_windows)"]
+  G2 --> H["[Post-VC] vocal-humanizer.py<br/>柔膝压缩 + -15dB 立体声和声叠回 + 器乐还原(--keep-orig-ranges)/柔声推子(--vocal-duck-ranges)<br/>+ 唱说统一 6 抽头板式早反射 + 前瞻峰值限制(-1dBFS)"]
+  H --> H2["毫秒对齐歌词导出：Paraformer 词级拆锚 + 网易云纯文字参考校验<br/>+ 锚点锁死零时间戳严格 JSON 校对（零间奏跳过/零同音错字）"]
+  H2 --> I["24kHz/44.1kHz WAV + 同步 .lrc（实时通话直播 / QQ 多条语音 / MV 直读）<br/>入 v6 LRU 60 首曲库（记录 songEndSec 支持“继续唱”）+ 自动销毁临时目录"]
 ```
 
 ---
@@ -101,10 +102,30 @@ flowchart TD
    - 实证结果：在接入全混音 `UVR_MDXNET_KARA_2` 剥离复音和声之后，**全线统一使用久经验证的 `rmvpe`**（`studio_mv: filter_radius=5, protect=0.18, index_rate=0.16, rms_mix_rate=0.25`；日常：`filter_radius=3, protect=0.25, index_rate=0.20`），主歌气声、飙高音拖腔与复杂合唱桥段全部丝滑通透、零男低音塌陷、零机械卡顿！
 4. **【严禁原唱混回 & 废弃双音区换声】**
    - 严禁在 Post-RVC 自动启用基于 `Side/Mid` 的 `apply_polyphonic_choir_rescue` 原唱混回（曾在《海底》中误把 26% 宽混响副歌替换回原唱）；彻底废弃“双音区 `-5/+5` 半音 `rubberband` 切轨”（相位重影且成本翻倍）。
-5. **自动 F0 音质门禁（`vocal-humanizer.py --stage qa_check`）**
-   - 每次 `studio_mv` RVC 完成后，自动对比 Pre-RVC 与 Post-RVC 干声的 Praat F0 轨迹，计算**严重八度偏离帧率（`|Δst| > 7st`）**与**相对原唱新增的剧烈跳变帧率（`>5st`）**，并将 `audioQa`（`passed / octave_glitch_pct / excess_jump_pct / glitch_windows`）写入 `.bili.json` 与草稿元数据；**若自检不通过（`passed=false`），每日定时流水线强制拦截不上传 B 站，绝不把瑕疵音频放出去！**
+5. **自动 F0 音质门禁与 3 秒滑窗局部破音定位（`vocal-humanizer.py --stage qa_check`）**
+   - 每次 `studio_mv` 换声完成后，自动对比换声前后干声的 Praat F0 轨迹（**基频上限已提至 `1150 Hz`**，防止 `>950 Hz` 假声/叠唱尖啸被误判无声而漏检），统计全局**严重八度偏离帧率**与**相对原唱新增剧烈跳变帧率**；
+   - **3 秒滑动窗口（步长 1.5s）局部震荡检测**：专门揪出整首 4 分钟平均值容易稀释的 **2–4 秒孤立破音/多声部叠唱撕裂段**（如无词双声部高八度假声叠唱导致的 `521 → 117 → 1196 Hz` 剧烈跳变），合并重叠异常段输出精确秒数 `glitch_windows`（含 `bad_pct` / `jump_pct`）并写入 `audioQa.summary`（如 `bad_wins=1 [240-244s]`）直推 QQ 审听告警；全局不通过（`passed=false`）则强制拦截不自动传 B 站。
 
-### 3.6 工程稳定性、选源避坑与零磁盘膨胀
+### 3.6 `Seed-VC` 扩散歌声转换主引擎（路线 D）+ 唱说声学统一 + 定向母带修音
+> 针对传统 RVC v2 翻唱「仍隐约听得出原唱影子、唱完转口播有空间割裂感」的痛点，经高辨识度曲目（赵本山《慌啥子嘛》）A/B 盲测验证，主链路已全面升级为 **Seed-VC 扩散换声主引擎**：
+1. **零样本直连本尊原声参考轨（`SING_VC_ENGINE=seed_vc`，默认开启）**：
+   - 采用 `Seed-VC`（DiT 扩散 + 44.1 kHz BigVGAN，`f0_condition=true` 精确锁音高，`cfg_rate=0.7`，`studio` 30 步 / 日常 25 步），直接对齐小鲸鲸原生参考音轨（`/opt/qq-cover/seedvc-ref-xiaojingjing.flac`），在完整保留旋律与真假声表现力的同时彻底洗掉原唱咬字影子，本尊声线还原度显著高于旧版 RVC；
+   - **长曲静音谷底切片与 0.00ms 无痕拼回**：整首 3–6 分钟歌曲自动经 `vocal-humanizer.py --stage split_vc_chunks`（`target_sec=48s, search_sec=±8s, overlap_sec=0.12s`）专挑静音谷底安全切块转换，再经 `--stage stitch_vc_chunks` 做重叠余弦无痕拼回，零接缝咔哒声且突破单次推理时长上限；
+   - **自动无缝降级兜底**：支持配置 `SEED_VC_FALLBACK_URLS` 多节点轮询；若云端服务异常，自动无缝降级至 200-epoch RVC v2（`rmvpe`）保证点歌与每日出片零中断。
+2. **唱歌与口播统一录音棚声学链**：
+   - `mix_mv_spoken_framing()` 中的 `_process_mv_spoken_voice()` 与唱歌总线采用**同款 6 抽头立体声板式早反射**（按 `0.68~0.76` 缩放保吐字清晰）与一致的少女本音提示词，彻底消除“唱完一开口说话像换了房间或换了人”的割裂感。
+3. **定向母带精修参数（配合 QQ `/bili remix` 使用）**：
+   - `--keep-orig-ranges "a:b,c:d"`：二胡、笛子等纯器乐独奏段 300ms 余弦无痕还原原曲，彻底根治高音乐器被误换成人声；
+   - `--vocal-duck-ranges "a:b:-3.0"`：柔声/轻唱桥段独立人声推子压低（不动伴奏），恢复歌曲情绪起伏；
+   - **多声部无词假声叠唱精修范式**：遇到无法单轨分离的双声部无词高八度假声（如《小幸运》`4:00.85–4:03.35`），以伴奏立体声 Side 声道（`L-R`）做采样级 FFT 互相关对齐（误差 `0.00ms`），仅对该 2.5 秒无词区做柔化低通 + 居中轻降的余弦淡入淡出过渡，实现零破音零违和衔接。
+
+### 3.7 词级锚点锁死「零时间戳」歌词校对 + 官方参考词校验（彻底根绝中后段脱轨）
+> 此前《小美满》《小幸运》均在 11 秒纯器乐间奏后出现整段歌词提前 11–15 秒脱轨，根因是旧版让 LLM 自由重输出整首 `[mm:ss.xx]` LRC——大模型自回归生成惯性会跳过间奏，且旧护栏只拦截“偏晚”而放过了“偏早”和中段漂移。现已从架构层面**永久根治**：
+1. **Paraformer 原生词级时间戳拆锚**：`transcribeTimestamps()` 读取 `sentence.words` 精确词级起止时间，凡超过 `6.5s` 的粘连大段（如主歌尾句+副歌首句粘成 18–21s），自动在句末标点、长分句逗号或 `≥0.55s` 气口处精准拆回真实乐句锚点；
+2. **官方标准参考词检索（严禁采用外部时间戳）**：`fetchOfficialReferenceLyrics()` 轻量查询网易云标准歌词**仅剥离纯文字**（剔除词曲制作人员行），并与本曲 Paraformer 实唱文本计算字符重合度（须 `≥35%`）交叉验证，杜绝同名异曲误配，彻底消灭高音同音错字；
+3. **锚点锁死零时间戳严格 JSON 校对**：`proofreadLyricsWithLlm()` 启用 `response_format: json_object` 并**禁止 LLM 输出任何时间戳**——模型仅按不可变锚点编号 `id` 输出纠错/自然断句后的 `lines`（纯哼唱杂音输出 `[]` 丢弃；日文歌输出 `pairs: [[日文, 中文]]`），附**双向字数长度护栏**（严禁跨锚点挪词），最终由确定性代码在每个锚点原生的 `[start, end]` 区间内按字数/音节权重插值。**数学上彻底不可能跳过任何间奏或发生中后段字幕脱轨！**
+
+### 3.8 工程稳定性、选源避坑与零磁盘膨胀
 - **精选金曲直连目录 + B 站原唱精准避坑**：优先命中预筛 118 首纯净原唱目录 [`curated-songs-catalog.json`](./curated-songs-catalog.json)（已验 BVID 直连零误搜，未命中自动回退实时检索）；实时检索自动屏蔽“录音棚大声听/专业录音棚试听/百万豪装/音响试听”（外放录屏大混响）、AMV 混剪、DJ/琴谱/光遇/KTV/MTV、左右耳、毕业歌会、多人大合唱与翻唱，并在同等条件下优先纯无损音频源而非夹带电影台词的影视 MV。
 - **全链路无损 FLAC 分轨传输 + `curl` 定向代理加速 + 同曲并发合并**：
   - 送入 Demucs 的粗切音频与分轨输出均采用 **100% 无损 FLAC**（`acappella` 模式跳过 `other` 伴奏下载），传输体积相比原始 WAV 缩减 **3~6 倍**且逐比特保留立体声相位（零损 Mid/Side 主唱提取）；
@@ -117,11 +138,14 @@ flowchart TD
 
 ## 4. 部署与接入要点
 
-### 4.1 Python 轻量环境（纯 CPU，~2 秒处理 45 秒歌声）
+### 4.1 Python 轻量环境与核心环境变量
 ```bash
 python3.11 -m venv /opt/qq-cover/venv
-/opt/qq-cover/venv/bin/pip install --no-cache-dir numpy scipy praat-parselmouth soundfile
+/opt/qq-cover/venv/bin/pip install --no-cache-dir numpy scipy praat-parselmouth soundfile onnxruntime
 ```
+- `SING_VC_ENGINE=seed_vc`（默认启用 Seed-VC 主引擎；设为 `rvc_v2` 可强制回退 RVC）
+- `SEED_VC_URL` / `SEED_VC_FALLBACK_URLS` / `HF_TOKEN_FILE`（默认 `/opt/qq-cover/hf_token.txt`）/ `SEED_VC_REF_AUDIO`（默认 `/opt/qq-cover/seedvc-ref-xiaojingjing.flac`）
+- `KEEP_ORIG_RANGES` / `VOCAL_DUCK_RANGES`（可选，单曲精修时由 `/bili remix` 自动透传）
 
 ### 4.2 HTTP 接口（`qq-tts` 本地服务 `:3210`）
 | 端点 | 参数 | 说明 |

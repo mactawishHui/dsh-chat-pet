@@ -791,11 +791,59 @@ export async function transcribeTimestamps(audioPath, { startSec = 0, maxSec = 1
         } else if (ev === 'result-generated') {
           const s = m.payload?.output?.sentence;
           if (s?.sentence_end && s.text && String(s.text).trim().length >= 1) {
-            sentences.push({
-              begin: startSec + (Number(s.begin_time) || 0) / 1000,
-              end: startSec + (Number(s.end_time) || 0) / 1000,
-              text: String(s.text).trim(),
-            });
+            const words = Array.isArray(s.words) ? s.words : [];
+            const rawBegin = startSec + (Number(s.begin_time) || 0) / 1000;
+            const rawEnd = startSec + (Number(s.end_time) || 0) / 1000;
+            // 利用 Paraformer 原生词级时间戳，在句号/长分句逗号/明显气口处把 15~25s 粘连大段精准拆回真实乐句锚点！
+            if (words.length >= 4 && (rawEnd - rawBegin) >= 6.5) {
+              const suffixLens = new Array(words.length).fill(0);
+              for (let k = words.length - 1; k >= 0; k--) {
+                const wl = String(words[k]?.text || '').trim().length;
+                suffixLens[k] = wl + (k + 1 < words.length ? suffixLens[k + 1] : 0);
+              }
+              let chunkWords = [];
+              let chunkChars = 0;
+              const flushChunk = () => {
+                if (!chunkWords.length) return;
+                const cBegin = startSec + (Number(chunkWords[0].begin_time) || 0) / 1000;
+                const cEnd = startSec + (Number(chunkWords.at(-1).end_time) || 0) / 1000;
+                const cText = chunkWords.map((w) => `${w.text || ''}${w.punctuation || ''}`).join('').trim();
+                if (cText) {
+                  sentences.push({
+                    begin: Number(cBegin.toFixed(3)),
+                    end: Number(Math.max(cBegin + 0.3, cEnd).toFixed(3)),
+                    text: cText,
+                  });
+                }
+                chunkWords = [];
+                chunkChars = 0;
+              };
+              for (let k = 0; k < words.length; k++) {
+                const w = words[k];
+                const prev = chunkWords.at(-1);
+                const gapSec = prev ? ((Number(w.begin_time) || 0) - (Number(prev.end_time) || 0)) / 1000 : 0;
+                const remChars = suffixLens[k];
+                if (chunkWords.length && gapSec >= 0.55 && chunkChars >= 4 && remChars >= 4) {
+                  flushChunk();
+                }
+                chunkWords.push(w);
+                chunkChars += String(w.text || '').trim().length;
+                const punc = String(w.punctuation || '');
+                const nextRem = k + 1 < words.length ? suffixLens[k + 1] : 0;
+                const isStrongStop = /[。！？.!?]/.test(punc) && chunkChars >= 4 && nextRem >= 4;
+                const isClauseStop = /[，,；;]/.test(punc) && chunkChars >= 6 && nextRem >= 5;
+                if (isStrongStop || isClauseStop) {
+                  flushChunk();
+                }
+              }
+              flushChunk();
+            } else {
+              sentences.push({
+                begin: rawBegin,
+                end: rawEnd,
+                text: String(s.text).trim(),
+              });
+            }
           }
         } else if (ev === 'task-finished' || ev === 'task-failed') {
           if (sendTimer) clearInterval(sendTimer);
@@ -874,6 +922,7 @@ function buildAlignedLyrics({
   introShift = 0.10,
   finalDur = 0,
   rawLyrics = '',
+  skipPreSplit = false,
 } = {}) {
   const rows = [];
   const upperBound = trimRelEnd > trimRelStart ? trimRelEnd + 0.20 : Infinity;
@@ -887,8 +936,19 @@ function buildAlignedLyrics({
       const shiftedStart = Math.max(0, b - trimRelStart + introShift);
       const shiftedEnd = Math.min(finalDur > 0 ? finalDur : Infinity, Math.max(shiftedStart + 0.35, e - trimRelStart + introShift));
       if (finalDur > 0 && shiftedStart >= finalDur - 0.15) continue;
-      for (const piece of splitLongLyricLine({ start: shiftedStart, end: shiftedEnd, text: s.text })) {
-        rows.push(piece);
+      if (skipPreSplit) {
+        const clean = cleanLyricSegmentText(s.text);
+        if (clean) {
+          rows.push({
+            start: Number(shiftedStart.toFixed(3)),
+            end: Number(shiftedEnd.toFixed(3)),
+            text: clean,
+          });
+        }
+      } else {
+        for (const piece of splitLongLyricLine({ start: shiftedStart, end: shiftedEnd, text: s.text })) {
+          rows.push(piece);
+        }
       }
     }
   } else if (rawLyrics && finalDur > 2) {
@@ -992,38 +1052,247 @@ export function parseLrc(lrcText = '') {
   return rows;
 }
 
+function stripLyricPunct(text) {
+  return String(text || '').replace(/[\s，。、；：！？,.!?\-—~"'「」『』()（）\[\]【】]/g, '');
+}
+
+function lyricTimingWeight(text) {
+  const s = String(text || '').trim();
+  if (!s) return 1;
+  const cjk = (s.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g) || []).length;
+  const latinWords = s.match(/[A-Za-z0-9]+/g) || [];
+  const latinWeight = latinWords.reduce((acc, w) => acc + Math.max(1, Math.round(w.length * 0.45)), 0);
+  return Math.max(2, cjk + latinWeight);
+}
+
+function distributeLinesInAnchor(anchor, rawLines = []) {
+  const start = Number(anchor.start);
+  const end = Math.max(start + 0.35, Number(anchor.end));
+  const dur = end - start;
+  let lines = rawLines.map((l) => cleanLyricSegmentText(l)).filter(Boolean);
+  if (!lines.length) return [];
+  if (lines.length === 1) {
+    return [{ start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), text: lines[0] }];
+  }
+
+  // 防止在极短锚点里拆出过碎闪现字幕（每句至少预留 ~0.45s）
+  while (lines.length > 1 && dur / lines.length < 0.45) {
+    let bestIdx = 0;
+    let bestLen = Infinity;
+    for (let i = 0; i < lines.length - 1; i++) {
+      const comb = lines[i].length + lines[i + 1].length;
+      if (comb < bestLen) {
+        bestLen = comb;
+        bestIdx = i;
+      }
+    }
+    lines.splice(bestIdx, 2, `${lines[bestIdx]} ${lines[bestIdx + 1]}`);
+  }
+  if (lines.length === 1) {
+    return [{ start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), text: lines[0] }];
+  }
+
+  const weights = lines.map((l) => lyricTimingWeight(l));
+  const totalW = weights.reduce((a, b) => a + b, 0);
+  let cursor = start;
+  return lines.map((text, idx) => {
+    const segStart = cursor;
+    const isLast = idx === lines.length - 1;
+    const rawEnd = isLast ? end : start + dur * (weights.slice(0, idx + 1).reduce((a, b) => a + b, 0) / totalW);
+    const maxAllowedEnd = isLast ? end : Math.max(segStart + 0.24, end - 0.24 * (lines.length - 1 - idx));
+    const segEnd = isLast ? end : Math.min(maxAllowedEnd, Math.max(segStart + 0.24, rawEnd));
+    cursor = segEnd;
+    return {
+      start: Number(segStart.toFixed(3)),
+      end: Number(Math.max(segStart + 0.2, isLast ? end : segEnd - 0.04).toFixed(3)),
+      text,
+    };
+  });
+}
+
+function distributeBilingualPairsInAnchor(anchor, rawPairs = []) {
+  const cleanPairs = [];
+  for (const p of (Array.isArray(rawPairs) ? rawPairs : [])) {
+    if (!Array.isArray(p) || p.length < 1) continue;
+    const ja = cleanLyricSegmentText(p[0]);
+    const zh = cleanLyricSegmentText(p[1] || '');
+    if (ja) cleanPairs.push([ja, zh]);
+  }
+  if (!cleanPairs.length) return [];
+  const distributedJa = distributeLinesInAnchor(anchor, cleanPairs.map((p) => p[0]));
+  // 若 distributeLinesInAnchor 因时长极短合并了相邻句，对应中文翻译也保持单句回退
+  if (distributedJa.length !== cleanPairs.length) {
+    const start = Number(anchor.start);
+    const end = Math.max(start + 0.35, Number(anchor.end));
+    const mergedJa = cleanPairs.map((p) => p[0]).join(' ');
+    const mergedZh = cleanPairs.map((p) => p[1]).filter(Boolean).join(' ');
+    const rows = [{ start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), text: mergedJa }];
+    if (mergedZh) rows.push({ start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), text: mergedZh });
+    return rows;
+  }
+  const rows = [];
+  for (let i = 0; i < distributedJa.length; i++) {
+    const slot = distributedJa[i];
+    const [ja, zh] = cleanPairs[i];
+    rows.push({ start: slot.start, end: slot.end, text: ja });
+    if (zh) rows.push({ start: slot.start, end: slot.end, text: zh });
+  }
+  return rows;
+}
+
+function fallbackSplitAnchors(anchors = []) {
+  return anchors.flatMap((a) => splitLongLyricLine(a));
+}
+
+function calcCharOverlapRatio(asrText, refText) {
+  const a = stripLyricPunct(asrText).toLowerCase();
+  const b = stripLyricPunct(refText).toLowerCase();
+  if (a.length < 12 || b.length < 12) return 0;
+  const refSet = new Set(b);
+  let hit = 0;
+  for (const ch of a) {
+    if (refSet.has(ch)) hit += 1;
+  }
+  return hit / a.length;
+}
+
 /**
- * 歌唱 ASR 同音错字与合并句 LLM 校对器（保留精确时间戳，把 Paraformer 高音同音误字校正为标准原词并拆分自然单句；外语歌自动输出标准双语 LRC）
+ * 轻量联网检索官方标准参考歌词（仅提取纯文字用于锚点校对纠错，绝不采用外部时间戳！）
+ * 通过与 Paraformer ASR 实唱文本的字符重合度校验，彻底避免同名异曲误匹配。
+ */
+async function fetchOfficialReferenceLyrics(songTitle, artist = '', asrJoinedText = '', log = console.error) {
+  const title = String(songTitle || '').replace(/[《》]/g, '').trim();
+  if (!title) return '';
+  const creditRe = /^(作词|作曲|编曲|制作人|演唱|歌手|原唱|词|曲|混音|母带|母带工程|录音|录音室|配唱|人声|吉他|钢琴|贝斯|鼓|弦乐|弦乐团|和声|合声|出品|发行|监制|策划|企划|统筹|文案|封面|鸣谢|版权|制作|编曲人|混音师|录音师|OP|SP|Lyricist|Composer|Arranger|Producer|Vocal|Piano|Guitar|Bass|Drums|Strings|Mix|Master)\s*[:：]/i;
+  const cleanNeteasePlain = (lrcStr) => String(lrcStr || '')
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trim())
+    .filter((l) => l && !creditRe.test(l) && !/^(纯音乐|此歌曲为没有填词)/.test(l))
+    .join('\n');
+
+  const queries = [...new Set([`${title} ${String(artist || '').trim()}`.trim(), title].filter(Boolean))];
+  let best = { score: 0, text: '', label: '' };
+
+  for (const qStr of queries) {
+    try {
+      const r1 = await fetch(`https://music.163.com/api/search/get/web?s=${encodeURIComponent(qStr)}&type=1&limit=6`, {
+        headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://music.163.com/' },
+        signal: AbortSignal.timeout(7000),
+      });
+      if (!r1.ok) continue;
+      const j1 = await r1.json();
+      const songs = (j1?.result?.songs || []).filter((s) => !/(伴奏|instrumental|karaoke|纯音乐|消音)/i.test(String(s?.name || '')));
+      for (const s of songs.slice(0, 4)) {
+        try {
+          const r2 = await fetch(`https://music.163.com/api/song/lyric?id=${s.id}&lv=1&kv=1&tv=1`, {
+            headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://music.163.com/' },
+            signal: AbortSignal.timeout(7000),
+          });
+          if (!r2.ok) continue;
+          const j2 = await r2.json();
+          const plain = cleanNeteasePlain(j2?.lrc?.lyric || '');
+          if (plain.length < 40) continue;
+          const score = calcCharOverlapRatio(asrJoinedText, plain);
+          const artistStr = (s.artists || []).map((a) => a.name).join('/');
+          const artistBonus = (artist && artistStr.includes(artist.replace(/\s+/g, ''))) ? 0.05 : 0;
+          const totalScore = score + artistBonus;
+          if (score >= 0.35 && totalScore > best.score) {
+            const tPlain = cleanNeteasePlain(j2?.tlyric?.lyric || '');
+            const combined = tPlain.length >= 40 ? `${plain}\n\n[参考中文译词]\n${tPlain}` : plain;
+            best = { score: totalScore, rawScore: score, text: combined, label: `${s.name}-${artistStr} (id=${s.id}, match=${(score * 100).toFixed(0)}%)` };
+          }
+        } catch {}
+      }
+      if (best.score >= 0.58) break;
+    } catch {}
+  }
+
+  if (best.text) {
+    log(`[sing-engine] 📖 命中官方参考歌词: ${best.label}`);
+    return best.text;
+  }
+  return '';
+}
+
+/**
+ * 歌唱 ASR 同音错字与合并句「锚点锁死零时间戳」LLM 校对器：
+ *  - 严禁 LLM 自行生成/修改任何时间戳！所有 Paraformer 原生 [start, end] 句锚点不可变；
+ *  - 自动检索官方标准歌词文本（仅作文字校对参考，经实唱重合度校验防同名误配），彻底消除同音错字；
+ *  - LLM 仅按锚点编号 id 输出严格 JSON 纠错与自然拆句（或输出空数组丢弃纯哼唱/杂音锚点）；
+ *  - 程序在每个锚点自身的 [start, end] 区间内按音节/字数权重确定性插值，数学上彻底根绝跳掉间奏或中后段歌词脱轨！
  */
 export async function proofreadLyricsWithLlm(lyrics = [], { songTitle = '', artist = '', isOriginal = false, rawLyrics = '', log = console.error } = {}) {
+  if (!Array.isArray(lyrics) || lyrics.length === 0) return [];
+  const anchors = lyrics
+    .map((r, idx) => {
+      const start = Number(r?.start ?? r?.begin);
+      const rawEnd = Number(r?.end);
+      const nextStart = Number(lyrics[idx + 1]?.start ?? lyrics[idx + 1]?.begin);
+      let end = Number.isFinite(rawEnd) && rawEnd > start + 0.25
+        ? rawEnd
+        : (Number.isFinite(nextStart) && nextStart > start + 0.35 ? nextStart - 0.05 : start + 3.0);
+      if (Number.isFinite(nextStart) && nextStart > start + 0.30) {
+        end = Math.min(end, nextStart - 0.04);
+      }
+      const text = cleanLyricSegmentText(r?.text);
+      return { id: idx + 1, start: Number(start.toFixed(3)), end: Number(Math.max(start + 0.35, end).toFixed(3)), text };
+    })
+    .filter((a) => a.text && Number.isFinite(a.start));
+
   const key = getDashscopeKey();
-  if (!key || !Array.isArray(lyrics) || lyrics.length < 3 || (!songTitle && !rawLyrics)) return lyrics;
+  if (!key || anchors.length < 3 || (!songTitle && !rawLyrics)) {
+    return fallbackSplitAnchors(anchors);
+  }
+
   try {
-    const timeline = formatLrc(lyrics, { title: '', artist: '', by: '' }).trim();
-    const kanaCount = (timeline.match(/[\u3040-\u30ff]/g) || []).length;
-    const hanCount = (timeline.match(/[\u4e00-\u9fff]/g) || []).length;
+    const joinedText = anchors.map((a) => a.text).join('\n');
+    const kanaCount = (joinedText.match(/[\u3040-\u30ff]/g) || []).length;
+    const hanCount = (joinedText.match(/[\u4e00-\u9fff]/g) || []).length;
     const isJapanese = (kanaCount >= 15 && kanaCount / Math.max(1, kanaCount + hanCount) >= 0.18)
       || /[\u3040-\u30ff]|樋口|米津|ヨルシカ|YOASOBI|Aimer|LiSA|宇多田|RADWIMPS|Official髭男|进击的巨人|恶魔之子/i.test(`${songTitle} ${artist}`);
+
+    let officialRef = '';
+    if (!isOriginal && !rawLyrics && songTitle) {
+      officialRef = await fetchOfficialReferenceLyrics(songTitle, artist, joinedText, log);
+    }
+
+    const anchorLines = anchors.map((a) => {
+      const dur = (a.end - a.start).toFixed(1);
+      return `${a.id} | [${formatLrcTimestamp(a.start).slice(1, -1)}-${formatLrcTimestamp(a.end).slice(1, -1)}, ${dur}s] ${a.text}`;
+    }).join('\n');
+
     const refBlock = isOriginal && rawLyrics
-      ? `原创作词参考：\n${String(rawLyrics).slice(0, 1500)}`
-      : `歌曲信息：《${songTitle}》${artist ? `（原唱：${artist}）` : ''}`;
+      ? `原创作词参考：\n${String(rawLyrics).slice(0, 2200)}`
+      : (officialRef
+        ? `歌曲信息：《${songTitle}》${artist ? `（原唱：${artist}）` : ''}\n\n官方标准歌词参考（请严格以此标准歌词修正下方各锚点的 ASR 同音误字！）：\n${officialRef.slice(0, 2600)}`
+        : `歌曲信息：《${songTitle}》${artist ? `（原唱：${artist}）` : ''}`);
+
     const prompt = [
       refBlock,
       '',
-      '以下是纯净人声轨语音识别得到的 LRC 时间轴（高音/拖音会导致同音错字或两三句粘成一行）：',
-      timeline,
+      '以下是纯净人声轨语音识别得到的编号歌词锚点（每行开头的数字是不可变锚点 id，括号里是真实演唱起止时间供你判断语速和句数）：',
+      anchorLines,
       '',
-      '请直接输出校对后的标准 LRC 文本（每行格式 `[mm:ss.xx]歌词`，不要任何解释或代码块）：',
       ...(isJapanese
         ? [
-            '1. 这是日文歌曲：请对照原曲真实日文歌词修正所有识别错误，并在每一句日文歌词紧接着用**完全相同的时间戳**附上一行准确、优美的中文翻译（标准网易云双语 LRC 格式，例如：\n[00:12.34]鉄の弾が正義の証明\n[00:12.34]铁弹是正义的证明）；',
-            '2. 若某一行粘连了 2~3 句完整乐句，拆回自然单句并按比例插值精确时间戳；',
-            '3. 所有时间戳必须单调非递减且严格贴合原识别锚点，严禁凭空编造未唱出的段落。',
+            '请严格输出一个 JSON 对象，格式为：',
+            '{"items":[{"id":1,"pairs":[["修正后的日文单句","对应优美中文翻译"]]}]}',
+            '硬性规则（违反会导致字幕错位）：',
+            `1. 必须按升序完整覆盖 id = 1 到 ${anchors.length}，每个 id 出现且仅出现一次，严禁输出任何时间戳；`,
+            '2. 每个 id 只能校对、拆分该 id 自身原文中实际唱出的词句，严禁把相邻 id 的歌词挪进当前 id，也严禁凭空编造未唱出的整段歌词；',
+            '3. 若某长锚点粘连了 2~4 句自然乐句，在当前 id 的 pairs 数组里拆成多条 ["日文单句","中文翻译"]；',
+            '4. 若某 id 仅是无意义哼唱/杂音（如 啊啊、嗯、Yeah 且非原词），输出 "pairs": [] 予以丢弃；',
+            '5. 务必彻底对照官方标准歌词，按发音对应把所有高音/拖音 ASR 误听替换为真实原词。只输出合法 JSON，不要代码块或解释。',
           ]
         : [
-            '1. 按原曲真实歌词修正所有同音错字，删掉开头/结尾无意义哼唱杂字（如嗯/啊/Yeah/就是）；',
-            '2. 若某一行粘连了 2~3 句完整乐句，拆回自然单句（每句 4~18 字），并按字数比例插值精确时间戳；',
-            '3. 所有时间戳必须单调递增且严格贴合原识别锚点，严禁凭空编造未唱出的段落。',
+            '请严格输出一个 JSON 对象，格式为：',
+            '{"items":[{"id":1,"lines":["修正后的自然单句1","修正后的自然单句2"]}]}',
+            '硬性规则（违反会导致字幕错位）：',
+            `1. 必须按升序完整覆盖 id = 1 到 ${anchors.length}，每个 id 出现且仅出现一次，严禁输出任何时间戳；`,
+            '2. 每个 id 只能对应其自身所唱到的那部分歌词，严禁跨 id 挪动歌词、严禁合并不同 id（哪怕某锚点横跨主歌尾句和副歌首句也绝不能移到下一个 id！每个 id 输出总字数必须与原文总字数基本一致），也严禁补写音频中未唱到的整段歌词；',
+            '3. 高音和混响会导致 ASR 出现严重同音误听（例如把“还在夜里看月亮”听成“爱在夜里看爹娘”），请务必严格对照上方官方标准歌词，把每个锚点里的同音/近音错字彻底替换成准确的原曲标准词句（若句尾因吐字轻被 ASR 吞掉 1~2 个收尾字如“答案”，对照原词补全）；',
+            '4. 若某长锚点（如 8~15s）粘连了 2~4 句自然乐句，在当前 id 的 lines 数组里按原曲自然乐句拆成单句（每句约 4~18 字，去掉句末标点）；',
+            '5. 若某 id 仅是纯哼唱/叹气/无意义杂字（如 啊啊、嗯、哦哦、呜呜、Yeah 且非原词），输出 "lines": [] 予以丢弃。只输出合法 JSON，不要代码块或解释。',
           ]),
     ].join('\n');
 
@@ -1033,37 +1302,127 @@ export async function proofreadLyricsWithLlm(lyrics = [], { songTitle = '', arti
       body: JSON.stringify({
         model: 'qwen-plus-latest',
         temperature: 0.1,
-        max_tokens: isJapanese ? 3800 : 2400,
+        max_tokens: isJapanese ? 4500 : 3200,
         enable_thinking: false,
+        response_format: { type: 'json_object' },
         messages: [
-          { role: 'system', content: '你是专业音乐歌词校对师，只输出标准 LRC 行（[mm:ss.xx]歌词），严禁输出解释文字。' },
+          { role: 'system', content: '你是专业音乐歌词校对师。你只做按锚点 id 对应的精准文字纠错与自然断句，绝不输出时间戳，只返回严格 JSON。' },
           { role: 'user', content: prompt },
         ],
       }),
       signal: AbortSignal.timeout(90000),
     });
-    if (!res.ok) return lyrics;
+    if (!res.ok) return fallbackSplitAnchors(anchors);
+
     const data = await res.json();
     let raw = String(data?.choices?.[0]?.message?.content || '').trim();
-    raw = raw.replace(/^```(?:lrc|text)?\s*/i, '').replace(/\s*```$/i, '').trim();
-    const cleaned = parseLrc(raw).map((r) => ({ ...r, text: cleanLyricSegmentText(r.text) })).filter((r) => r.text);
-    // 防时间轴漂移/越界护栏：严禁 LLM 拆分长句时把时间戳越算越偏（如漂移超过原始末句 >5s 或超出曲长）
-    const origFirst = Number(lyrics[0]?.start) || 0;
-    const origLastEnd = Math.max(...lyrics.map((r) => Number(r.end || r.start || 0)));
-    const cleanedFirst = Number(cleaned[0]?.start) || 0;
-    const cleanedLast = Math.max(...cleaned.map((r) => Number(r.start || 0)));
-    const driftBad = cleaned.length < 3
-      || cleanedLast > origLastEnd + 4.5
-      || Math.abs(cleanedFirst - origFirst) > 6.0;
-    if (!driftBad) {
-      log(`[sing-engine] ✨ LLM 歌词校对完成: ${lyrics.length} -> ${cleaned.length} 句（消除高音同音错字）`);
-      return cleaned;
+    raw = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    const sIdx = raw.indexOf('{');
+    const eIdx = raw.lastIndexOf('}');
+    if (sIdx < 0 || eIdx <= sIdx) {
+      log('[sing-engine] ⚠️ LLM 歌词校对未返回 JSON，回退原始锚点切分');
+      return fallbackSplitAnchors(anchors);
     }
-    log(`[sing-engine] ⚠️ LLM 歌词校对时间轴漂移超限 (origEnd=${origLastEnd.toFixed(1)}s vs llmEnd=${cleanedLast.toFixed(1)}s)，回退原始精确锚点防字幕脱轨`);
-    return lyrics;
+
+    const parsed = JSON.parse(raw.slice(sIdx, eIdx + 1));
+    const items = Array.isArray(parsed?.items) ? parsed.items : [];
+    if (!items.length) {
+      log('[sing-engine] ⚠️ LLM 歌词校对 items 为空，回退原始锚点切分');
+      return fallbackSplitAnchors(anchors);
+    }
+
+    const byId = new Map();
+    for (const it of items) {
+      const id = Number(it?.id);
+      if (Number.isInteger(id) && id >= 1 && id <= anchors.length && !byId.has(id)) {
+        byId.set(id, it);
+      }
+    }
+
+    let matchedAnchors = 0;
+    let droppedAnchors = 0;
+    let guardedAnchors = 0;
+    const outRows = [];
+
+    for (const anchor of anchors) {
+      const it = byId.get(anchor.id);
+      if (!it) {
+        guardedAnchors += 1;
+        outRows.push(...splitLongLyricLine(anchor));
+        continue;
+      }
+      matchedAnchors += 1;
+      const origCompact = stripLyricPunct(anchor.text);
+
+      if (isJapanese) {
+        const rawPairs = Array.isArray(it.pairs)
+          ? it.pairs
+          : (Array.isArray(it.lines) ? it.lines.map((l) => [l, '']) : null);
+        if (!Array.isArray(rawPairs)) {
+          guardedAnchors += 1;
+          outRows.push(...splitLongLyricLine(anchor));
+          continue;
+        }
+        if (rawPairs.length === 0) {
+          if (origCompact.length >= 10) {
+            guardedAnchors += 1;
+            outRows.push(...splitLongLyricLine(anchor));
+          } else {
+            droppedAnchors += 1;
+          }
+          continue;
+        }
+        const jaCompact = stripLyricPunct(rawPairs.map((p) => (Array.isArray(p) ? p[0] : '')).join(''));
+        if (origCompact.length >= 4 && jaCompact.length > Math.max(origCompact.length * 2.6 + 12, 52)) {
+          guardedAnchors += 1;
+          outRows.push(...splitLongLyricLine(anchor));
+          continue;
+        }
+        outRows.push(...distributeBilingualPairsInAnchor(anchor, rawPairs));
+      } else {
+        const rawLines = Array.isArray(it.lines)
+          ? it.lines
+          : (typeof it.text === 'string' ? [it.text] : null);
+        if (!Array.isArray(rawLines)) {
+          guardedAnchors += 1;
+          outRows.push(...splitLongLyricLine(anchor));
+          continue;
+        }
+        const cleanLines = rawLines.map((l) => cleanLyricSegmentText(l)).filter(Boolean);
+        if (cleanLines.length === 0) {
+          if (origCompact.length >= 10) {
+            guardedAnchors += 1;
+            outRows.push(...splitLongLyricLine(anchor));
+          } else {
+            droppedAnchors += 1;
+          }
+          continue;
+        }
+        const newCompact = stripLyricPunct(cleanLines.join(''));
+        const tooExpanded = origCompact.length >= 6 && newCompact.length > Math.max(origCompact.length * 1.65 + 6, 30);
+        const tooShrunk = origCompact.length >= 12 && newCompact.length < origCompact.length * 0.60;
+        if (tooExpanded || tooShrunk) {
+          guardedAnchors += 1;
+          outRows.push(...splitLongLyricLine(anchor));
+          continue;
+        }
+        outRows.push(...distributeLinesInAnchor(anchor, cleanLines));
+      }
+    }
+
+    if (outRows.length < 3 || matchedAnchors < Math.ceil(anchors.length * 0.5) || droppedAnchors > Math.floor(anchors.length * 0.45)) {
+      log(`[sing-engine] ⚠️ LLM 锚点覆盖不足 (matched=${matchedAnchors}/${anchors.length}, dropped=${droppedAnchors})，回退原始锚点切分`);
+      return fallbackSplitAnchors(anchors);
+    }
+
+    log(
+      `[sing-engine] ✨ LLM 锚点锁死歌词校对完成: ${anchors.length} 锚点 -> ${outRows.length} 句`
+      + ` (丢弃杂音 ${droppedAnchors}, 单点护栏回退 ${guardedAnchors}, 零时间轴漂移)`
+    );
+    return outRows;
   } catch (err) {
     log(`[sing-engine] 歌词 LLM 校对跳过(${err?.message || err})`);
-    return lyrics;
+    return fallbackSplitAnchors(anchors);
   }
 }
 
@@ -1869,6 +2228,7 @@ async function runHumanizedVocalPipeline({
         }
       } catch {}
     }
+    const willProofread = Boolean(asrSource.length > 0 && (songTitle || rawLyrics));
     lyrics = buildAlignedLyrics({
       asrSents: asrSource,
       trimRelStart: asrTrimStart,
@@ -1876,9 +2236,12 @@ async function runHumanizedVocalPipeline({
       introShift,
       finalDur,
       rawLyrics,
+      skipPreSplit: willProofread,
     });
     if (lyrics.length >= 3) {
       lyrics = await proofreadLyricsWithLlm(lyrics, { songTitle, artist, isOriginal, rawLyrics, log });
+    } else if (willProofread && lyrics.length > 0) {
+      lyrics = fallbackSplitAnchors(lyrics);
     }
     if (lyrics.length) {
       const lrcPath = outFile.replace(/\.[^.]+$/, '') + '.lrc';

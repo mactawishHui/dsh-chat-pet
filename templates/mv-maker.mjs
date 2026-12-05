@@ -25,6 +25,7 @@ import {
   coverSong,
   makeOriginalSong,
   transcribeTimestamps,
+  proofreadLyricsWithLlm,
   formatLrc,
   parseLrc,
 } from './humanized-sing-engine.mjs';
@@ -506,13 +507,25 @@ async function generateMvSpokenLines({
     outro = outro.replace(/[，,、。！？!？]*$/, '') + suffix;
   }
 
+  const trimSpokenAtBoundary = (text, maxLen) => {
+    const s = String(text || '').trim();
+    if (s.length <= maxLen) return s;
+    const head = s.slice(0, maxLen);
+    const minCut = Math.floor(maxLen * 0.55);
+    const sentenceEnd = Math.max(head.lastIndexOf('。'), head.lastIndexOf('！'), head.lastIndexOf('？'), head.lastIndexOf('!'), head.lastIndexOf('?'));
+    if (sentenceEnd >= minCut) return head.slice(0, sentenceEnd + 1);
+    const clauseEnd = Math.max(head.lastIndexOf('，'), head.lastIndexOf(','), head.lastIndexOf('；'), head.lastIndexOf('、'));
+    if (clauseEnd >= minCut) return head.slice(0, clauseEnd) + '。';
+    return head;
+  };
+
   const moodProf = SONG_MOOD_PROFILES[mood] || SONG_MOOD_PROFILES.warm;
   return {
     mood,
     moodLabel: moodProf.label,
     ttsInstruction: moodProf.ttsInstruction,
-    intro: intro.slice(0, 48),
-    outro: outro.slice(0, 96),
+    intro: trimSpokenAtBoundary(intro, 64),
+    outro: trimSpokenAtBoundary(outro, 145),
   };
 }
 
@@ -880,14 +893,17 @@ export async function renderMusicVideo({
     }
   }
 
-  // 可选：通过 DashScope Paraformer 自动生成 .lrc
+  // 可选：通过 DashScope Paraformer 自动生成 .lrc（叠加锚点锁死 LLM 校对）
   if (!resolvedLrc && autoAsr) {
     log('[mv-maker] 🎙️ 未找到 LRC，尝试调用 Paraformer 自动生成同步歌词…');
     const sents = await transcribeTimestamps(audio, { startSec: 0, maxSec: 365 });
     if (sents.length) {
       const autoPath = out.replace(/\.[^.]+$/, '') + '.lrc';
       fs.mkdirSync(path.dirname(path.resolve(autoPath)), { recursive: true });
-      const rows = sents.map((s) => ({ start: s.begin, end: s.end, text: s.text }));
+      let rows = sents.map((s) => ({ start: s.begin, end: s.end, text: s.text }));
+      if (rows.length >= 3 && resolvedTitle) {
+        rows = await proofreadLyricsWithLlm(rows, { songTitle: resolvedTitle, artist, isOriginal: original, log });
+      }
       fs.writeFileSync(autoPath, formatLrc(rows, { title: resolvedTitle, artist, by: singer }), 'utf8');
       resolvedLrc = autoPath;
       log(`[mv-maker] 自动 LRC 已生成: ${resolvedLrc} (${rows.length} 句)`);

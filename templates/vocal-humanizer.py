@@ -338,15 +338,16 @@ def run_f0_qa_gate(rvc_vocal_path, orig_vocal_path, pitch_shift=0, sr=44100):
 
     snd_o = parselmouth.Sound(orig, sampling_frequency=sr)
     snd_r = parselmouth.Sound(rvc, sampling_frequency=sr)
-    pit_o = snd_o.to_pitch(time_step=0.02, pitch_floor=70.0, pitch_ceiling=950.0)
-    pit_r = snd_r.to_pitch(time_step=0.02, pitch_floor=70.0, pitch_ceiling=950.0)
+    # 提升上限至 1150Hz，避免 >950Hz 假声/多声部叠唱尖啸被 Praat 判成无声而漏检
+    pit_o = snd_o.to_pitch(time_step=0.02, pitch_floor=70.0, pitch_ceiling=1150.0)
+    pit_r = snd_r.to_pitch(time_step=0.02, pitch_floor=70.0, pitch_ceiling=1150.0)
     f_o = pit_o.selected_array['frequency']
     f_r = pit_r.selected_array['frequency']
     m_len = min(len(f_o), len(f_r))
     f_o = f_o[:m_len]
     f_r = f_r[:m_len]
 
-    # 仅在双方均明显有声（能量高于全局 p85 的 12%）的帧上对比，忽略气声/静音底噪
+    # 仅在双方均明显有声（能量高于全局 p85 的 14%）的帧上对比，忽略气声/静音底噪
     hop = max(1, int(sr * 0.02))
     e_r = np.array([calc_rms(rvc[i * hop:min(n, (i + 1) * hop)]) for i in range(m_len)], dtype=np.float64)
     e_th = max(0.010, float(np.percentile(e_r, 85)) * 0.14)
@@ -358,42 +359,75 @@ def run_f0_qa_gate(rvc_vocal_path, orig_vocal_path, pitch_shift=0, sr=44100):
 
     expected = f_o[both_voiced] * (2.0 ** (float(pitch_shift) / 12.0))
     signed_err_st = 12.0 * np.log2((f_r[both_voiced] + 1e-6) / (expected + 1e-6))
-    # 精准识别真正的 RVC 异常（避免把 Praat 对原唱气声的半频误判冤枉成 RVC 故障！）：
-    #   1. 向下八度塌陷（男低音怪声）：原唱合法女声/目标音高 >= 210Hz，但 RVC 跌落 > 7 半音且落入 < 180Hz 异常低频区；
-    #   2. 向上倍频尖叫：原唱预期 <= 450Hz，但 RVC 飙高 > 7 半音且冲破 > 760Hz 异常尖啸区。
+    # 精准识别真正的 RVC/Seed-VC 异常（避免把 Praat 对原唱气声的半频误判冤枉成换声故障！）：
+    #   1. 向下八度塌陷（男低音怪声）：原唱合法女声/目标音高 >= 210Hz，但换声跌落 > 7 半音且落入 < 180Hz 异常低频区；
+    #   2. 向上倍频尖叫：原唱预期 <= 450Hz，但换声飙高 > 7 半音且冲破 > 760Hz 异常尖啸区；
+    #   3. 多声部和声撕裂尖啸：换声冲破 > 920Hz 且偏离原唱 > 4 半音。
     r_v = f_r[both_voiced]
-    bad_frame = ((expected >= 210.0) & (signed_err_st < -7.0) & (r_v < 180.0)) | ((expected <= 450.0) & (signed_err_st > 7.0) & (r_v > 760.0))
+    bad_frame = (
+        ((expected >= 210.0) & (signed_err_st < -7.0) & (r_v < 180.0))
+        | ((expected <= 450.0) & (signed_err_st > 7.0) & (r_v > 760.0))
+        | ((r_v > 920.0) & (signed_err_st > 4.0))
+    )
     octave_glitch_pct = float(100.0 * np.mean(bad_frame))
 
-    # 统计新增的连续剧烈跳变（排除原唱本身合法的大跳音程）
+    # 统计新增的连续剧烈跳变（排除原唱本身合法的大跳音程），并定位每帧局部震荡
+    vo_idx = np.flatnonzero(both_voiced)
     vo_r = f_r[both_voiced]
     vo_o = f_o[both_voiced]
-    j_r = float(100.0 * np.mean(np.abs(12.0 * np.log2((vo_r[1:] + 1e-6) / (vo_r[:-1] + 1e-6))) > 5.0))
-    j_o = float(100.0 * np.mean(np.abs(12.0 * np.log2((vo_o[1:] + 1e-6) / (vo_o[:-1] + 1e-6))) > 5.0))
+    step_r_st = np.abs(12.0 * np.log2((vo_r[1:] + 1e-6) / (vo_r[:-1] + 1e-6)))
+    step_o_st = np.abs(12.0 * np.log2((vo_o[1:] + 1e-6) / (vo_o[:-1] + 1e-6)))
+    j_r = float(100.0 * np.mean(step_r_st > 5.0))
+    j_o = float(100.0 * np.mean(step_o_st > 5.0))
     excess_jump_pct = max(0.0, j_r - j_o)
 
-    # 定位出现持续八度偏离的 5 秒时间窗口（便于人工精准回听）
-    glitch_windows = []
     full_bad = np.zeros(m_len, dtype=bool)
     full_bad[both_voiced] = bad_frame
-    step_5s = int(5.0 / 0.02)
-    for start_f in range(0, m_len, step_5s):
-        sl_v = both_voiced[start_f:start_f + step_5s]
-        if int(np.sum(sl_v)) < 15:
+    full_excess_jump = np.zeros(m_len, dtype=bool)
+    if len(vo_idx) > 1:
+        near_adj = (vo_idx[1:] - vo_idx[:-1]) <= 4  # <= 80ms 相邻有声帧
+        excess_j = near_adj & (step_r_st > 5.5) & (step_o_st < 4.0)
+        full_excess_jump[vo_idx[1:][excess_j]] = True
+
+    # 3 秒滑动窗口（步长 1.5s）精准揪出孤立 2~4 秒破音/多声部叠唱撕裂段，避免被整首 4 分钟平均值稀释！
+    raw_wins = []
+    win_f = int(3.0 / 0.02)
+    stride_f = int(1.5 / 0.02)
+    for start_f in range(0, m_len, stride_f):
+        end_f = min(m_len, start_f + win_f)
+        sl_v = both_voiced[start_f:end_f]
+        if int(np.sum(sl_v)) < 12:
             continue
-        sl_bad = float(100.0 * np.mean(full_bad[start_f:start_f + step_5s][sl_v]))
-        if sl_bad >= 15.0:
+        sl_bad = float(100.0 * np.mean(full_bad[start_f:end_f][sl_v]))
+        sl_jmp = float(100.0 * np.mean(full_excess_jump[start_f:end_f][sl_v]))
+        if sl_bad >= 12.0 or sl_jmp >= 18.0 or (sl_bad + sl_jmp) >= 22.0:
             s_sec = int(round(start_f * 0.02))
-            glitch_windows.append({'start_sec': s_sec, 'end_sec': s_sec + 5, 'bad_pct': round(sl_bad, 1)})
+            e_sec = int(round(end_f * 0.02))
+            if raw_wins and s_sec <= raw_wins[-1]['end_sec']:
+                raw_wins[-1]['end_sec'] = max(raw_wins[-1]['end_sec'], e_sec)
+                raw_wins[-1]['bad_pct'] = max(raw_wins[-1]['bad_pct'], round(sl_bad, 1))
+                raw_wins[-1]['jump_pct'] = max(raw_wins[-1]['jump_pct'], round(sl_jmp, 1))
+            else:
+                raw_wins.append({
+                    'start_sec': s_sec,
+                    'end_sec': e_sec,
+                    'bad_pct': round(sl_bad, 1),
+                    'jump_pct': round(sl_jmp, 1),
+                })
+    glitch_windows = raw_wins[:10]
 
     passed = (octave_glitch_pct < 4.5) and (excess_jump_pct < 3.5)
-    summary = f"{'PASS' if passed else 'FAIL'} (octave_glitch={octave_glitch_pct:.1f}%, excess_jump={excess_jump_pct:.1f}%, bad_wins={len(glitch_windows)})"
+    win_hint = ''
+    if glitch_windows:
+        win_tags = ','.join(f"{w['start_sec']}-{w['end_sec']}s" for w in glitch_windows[:4])
+        win_hint = f" [{win_tags}]"
+    summary = f"{'PASS' if passed else 'FAIL'} (octave_glitch={octave_glitch_pct:.1f}%, excess_jump={excess_jump_pct:.1f}%, bad_wins={len(glitch_windows)}{win_hint})"
     return {
         'passed': bool(passed),
         'voiced_frames': n_voiced,
         'octave_glitch_pct': round(octave_glitch_pct, 2),
         'excess_jump_pct': round(excess_jump_pct, 2),
-        'glitch_windows': glitch_windows[:8],
+        'glitch_windows': glitch_windows,
         'summary': summary,
     }
 
@@ -1622,6 +1656,46 @@ def mix_mv_spoken_framing(song_path, out_path, intro_path='', outro_path='', fir
 
     cur_dur = len(work) / float(sr)
     eff_last_sing = (last_sing_sec + lead_shift) if last_sing_sec > 0.5 else max(0.0, cur_dur - 12.0)
+    # 末句长尾音人声能量护栏：即便 parseLrc 估算末句仅 4s，若居中人声频段仍在延续拖音，自动顺延到真正唱完，绝不抢拍踩住末句！
+    detected_tail_end = eff_last_sing
+    try:
+        mid_sig = 0.5 * (work[:, 0] + work[:, 1])
+        side_sig = 0.5 * (work[:, 0] - work[:, 1])
+        sos_vb = signal.butter(4, [250.0 / (sr * 0.5), 3200.0 / (sr * 0.5)], btype='band', output='sos')
+        mid_vb = signal.sosfiltfilt(sos_vb, mid_sig)
+        side_vb = signal.sosfiltfilt(sos_vb, side_sig)
+        hop_t = int(0.10 * sr)
+        n_fr = len(mid_vb) // hop_t
+        if n_fr > 20:
+            m_env = np.array([calc_rms(mid_vb[i * hop_t:(i + 1) * hop_t]) for i in range(n_fr)], dtype=np.float64)
+            s_env = np.array([calc_rms(side_vb[i * hop_t:(i + 1) * hop_t]) for i in range(n_fr)], dtype=np.float64)
+            ref_m = float(np.percentile(m_env, 80))
+            m_th = max(0.015, ref_m * 0.28)
+            scan_start_f = max(0, int(round((eff_last_sing - 1.5) / 0.10)))
+            scan_end_f = min(n_fr, int(round(min(cur_dur - 1.2, eff_last_sing + 10.0) / 0.10)))
+            base_f = max(0, min(n_fr - 1, int(round(eff_last_sing / 0.10))))
+            # 先确认 eff_last_sing 附近是否处于人声尾音段，再沿连续人声帧向后延展（允许最多 0.4s 清辅音/换气微隙）
+            in_tail = False
+            for idx_f in range(scan_start_f, min(n_fr, base_f + 3)):
+                is_vox = (m_env[idx_f] >= m_th) and (s_env[idx_f] < 1e-4 or m_env[idx_f] >= s_env[idx_f] * 1.12)
+                if is_vox:
+                    in_tail = True
+            if in_tail:
+                last_vox_f = base_f
+                gap_cnt = 0
+                for idx_f in range(base_f, scan_end_f):
+                    is_vox = (m_env[idx_f] >= m_th) and (s_env[idx_f] < 1e-4 or m_env[idx_f] >= s_env[idx_f] * 1.12)
+                    if is_vox:
+                        last_vox_f = idx_f
+                        gap_cnt = 0
+                    else:
+                        gap_cnt += 1
+                        if gap_cnt >= 5:  # 连续 >= 0.5s 无人声主能量，说明尾音已唱完，进入纯器乐尾奏
+                            break
+                detected_tail_end = max(eff_last_sing, (last_vox_f + 1) * 0.10)
+                eff_last_sing = detected_tail_end
+    except Exception:
+        pass
     # 强硬防漂移护栏：即便 LRC 末句时间戳异常超出歌曲总长，也绝不允许把片尾口播推到歌曲结束后产生十几秒黑静音！
     eff_last_sing = min(eff_last_sing, max(0.0, cur_dur - 1.0))
 
@@ -1673,6 +1747,7 @@ def mix_mv_spoken_framing(song_path, out_path, intro_path='', outro_path='', fir
         'outro_start': round(float(outro_start), 3),
         'outro_end': round(float(outro_end), 3),
         'lead_shift': round(float(lead_shift), 3),
+        'detected_tail_end': round(float(detected_tail_end), 3),
         'total_dur': round(len(work) / float(sr), 3),
     }
 

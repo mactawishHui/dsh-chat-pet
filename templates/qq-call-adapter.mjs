@@ -126,32 +126,45 @@ async function fetchFriendWhitelistMap(cfg) {
 }
 
 /**
- * 扫描 X11 是否存在可见（IsViewable）的 QQ 语音（360x640）或视频（720x640 / 800x600）通话窗口
- * 明确排除 960x640 的 QQ 主窗口与未映射（IsUnMapped）的隐藏预建窗
+ * 扫描 X11 是否存在可见（IsViewable）的 QQ 语音/视频来电与通话窗口
+ * 不依赖固定标题（LinuxQQ 来电窗标题常为「语音通话 / 视频通话 / 音视频通话」而非「QQ」）与固定尺寸，
+ * 通过 WM_CLASS ("qq" "QQ") + 可见性检测，排除 960x640 主窗口、极小托盘窗与屏幕共享窗
  */
 async function findCallWindow() {
   try {
     const out = await dockerExec(`
       export LC_ALL=C.UTF-8
-      DISPLAY=:1 xwininfo -root -tree 2>/dev/null | grep '"QQ"' | grep -E ' (360x640|720x640|800x600)\\+' | while read -r line; do
+      DISPLAY=:1 xwininfo -root -tree 2>/dev/null | grep '("qq" "QQ")' | while read -r line; do
         wid=$(printf '%s' "$line" | awk '{print $1}')
         if DISPLAY=:1 xwininfo -id "$wid" 2>/dev/null | grep -q 'Map State: IsViewable'; then
           printf '%s\\n' "$line"
-          break
         fi
       done
     `);
-    const line = out.trim().split('\n')[0] || '';
-    if (!line) return null;
-    const m = line.match(/^\s*(0x[0-9a-fA-F]+)\s+"QQ".*?(\d+)x(\d+)\+(-?\d+)\+(-?\d+)\s+\+(-?\d+)\+(-?\d+)/);
-    if (!m) return null;
-    return {
-      wid: m[1],
-      w: Number(m[2]),
-      h: Number(m[3]),
-      x: Math.max(0, Number(m[6])),
-      y: Math.max(0, Number(m[7]))
-    };
+    const lines = out.trim().split('\n').map((l) => l.trim()).filter(Boolean);
+    const candidates = [];
+    for (const line of lines) {
+      const m = line.match(/^(0x[0-9a-fA-F]+)\s+(?:"([^"]*)"|\(has no name\)):\s+\([^)]*\)\s+(\d+)x(\d+)([+-]\d+)([+-]\d+)\s+([+-]\d+)([+-]\d+)/);
+      if (!m) continue;
+      const wid = m[1];
+      const title = m[2] || '';
+      const w = Number(m[3]);
+      const h = Number(m[4]);
+      const x = Math.max(0, Number(m[7]));
+      const y = Math.max(0, Number(m[8]));
+      // 排除 QQ 主窗口（960x640）、极小托盘/辅助窗、屏幕共享邀请小浮窗（350x160）和屏幕共享大窗
+      if (w === 960 && h === 640 && title === 'QQ') continue;
+      if (w < 260 || h < 240) continue;
+      if (/屏幕共享|共享屏幕|screen/i.test(title)) continue;
+      candidates.push({ wid, title, w, h, x, y });
+    }
+    if (!candidates.length) return null;
+    // 优先选标题含“通话/语音/视频”的窗口，其次选非 960x640 的最新弹出窗
+    candidates.sort((a, b) => {
+      const score = (c) => (/通话|语音|视频|call|av/i.test(c.title) ? 2 : 0) + (c.w <= 820 && c.h <= 760 ? 1 : 0);
+      return score(b) - score(a);
+    });
+    return candidates[0];
   } catch {
     return null;
   }
@@ -159,8 +172,8 @@ async function findCallWindow() {
 
 /**
  * 通过实时帧 RGB 像素质心精准定位 QQ 来电/通话窗口内的：
- *   - 绿色接听圆钮 (accept)
- *   - 红色挂断/拒接圆钮 (reject)
+ *   - 绿色接听圆钮 (accept) — 兼容正常亮度与弹窗遮罩变暗态
+ *   - 红色挂断/拒接圆钮 (reject) — 兼容正常亮度与弹窗遮罩变暗态
  *   - 中部弹窗蓝色「我知道了」按钮 (ok)
  * 彻底摆脱 360x640 与 720x640/800x600 窗口尺寸差异导致的硬编码坐标偏差
  */
@@ -201,23 +214,23 @@ async function detectCallButtons(win) {
         const g = stdout[idx + 1];
         const b = stdout[idx + 2];
         if (y >= botStart) {
-          if (g >= 150 && g - r >= 45 && g - b >= 25) {
+          if (g >= 85 && g - r >= 40 && g - b >= 22) {
             gSumX += x; gSumY += y; gCnt++;
-          } else if (r >= 185 && r - g >= 70 && r - b >= 70) {
+          } else if (r >= 105 && r - g >= 55 && r - b >= 45) {
             rSumX += x; rSumY += y; rCnt++;
           }
         }
         if (y <= midEnd && x >= midXStart && x <= midXEnd) {
-          if (b >= 185 && b - r >= 75 && g >= 95 && g <= 185) {
+          if (b >= 185 && b - r >= 75 && g >= 95 && g <= 195) {
             bSumX += x; bSumY += y; bCnt++;
           }
         }
       }
     }
     return {
-      accept: gCnt >= 30 ? { x: x0 + Math.round(gSumX / gCnt), y: y0 + Math.round(gSumY / gCnt), pixels: gCnt } : null,
-      reject: rCnt >= 30 ? { x: x0 + Math.round(rSumX / rCnt), y: y0 + Math.round(rSumY / rCnt), pixels: rCnt } : null,
-      ok: bCnt >= 30 ? { x: x0 + Math.round(bSumX / bCnt), y: y0 + Math.round(bSumY / bCnt), pixels: bCnt } : null,
+      accept: gCnt >= 25 ? { x: x0 + Math.round(gSumX / gCnt), y: y0 + Math.round(gSumY / gCnt), pixels: gCnt } : null,
+      reject: rCnt >= 25 ? { x: x0 + Math.round(rSumX / rCnt), y: y0 + Math.round(rSumY / rCnt), pixels: rCnt } : null,
+      ok: bCnt >= 25 ? { x: x0 + Math.round(bSumX / bCnt), y: y0 + Math.round(bSumY / bCnt), pixels: bCnt } : null,
     };
   } catch {
     return {};
@@ -692,7 +705,7 @@ class NativeQQCallDaemon {
     this.activeWin = win;
     const w = win.w || 360;
     const h = win.h || 640;
-    log(`[call-adapter] 检测到 QQ 来电窗口 WID=${win.wid} ${w}x${h}+${win.x}+${win.y}`);
+    log(`[call-adapter] 检测到 QQ 来电窗口 WID=${win.wid} title="${win.title || ''}" ${w}x${h}+${win.x}+${win.y}`);
 
     // 等弹窗稳定，若存在“异常提示/我知道了”白框则精准点掉（不误点接听）以露出来电人名字
     await sleep(1100);
@@ -750,7 +763,7 @@ class NativeQQCallDaemon {
       return;
     }
 
-    const isVideoCall = Boolean(card.isVideoCall || (stillThere.w && stillThere.w >= 600));
+    const isVideoCall = Boolean(card.isVideoCall || /视频/.test(stillThere.title || '') || (stillThere.w && stillThere.w >= 600));
 
     // 模拟真人接听节奏（额外随机延迟 400–1100ms）
     const extraDelay = 400 + Math.floor(Math.random() * 700);

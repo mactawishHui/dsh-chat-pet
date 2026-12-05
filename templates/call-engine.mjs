@@ -106,43 +106,43 @@ function inferClauseTone(clause, fallbackEmo = '') {
   if (/(发火|变凶|生气|气死|烦死|哼[！!，,。]?|欠揍|讨厌)/.test(c)) {
     return { emotion: 'annoyed', action: 'hands_hips' };
   }
-  if (/(吓|抖了一下|定住了|愣住|哇[！!，,。]?|嚯|卧槽|哎哟|天哪|真的假的|居然|没想到)/.test(c)) {
+  if (/(吓|抖了一下|定住了|愣住|哇[！!，,。]?|嚯|卧槽|哎哟|天哪|真的假的|居然|没想到|加急|这么多|这么晚|十点半|快点|忙死)/.test(c)) {
     return { emotion: 'surprised', action: 'flinch' };
   }
-  if (/(无语|啥感|伪人|恐怖谷|抠啥|说清楚点|搞不懂|服了|这都啥|懒得理|行吧行吧)/.test(c)) {
+  if (/(无语|啥感|伪人|恐怖谷|抠啥|说清楚点|搞不懂|服了|这都啥|懒得理|行吧行吧|晕了|头晕|离谱|啥情况|咋回事|怎么回事)/.test(c)) {
     return { emotion: 'sus', action: 'shrug' };
   }
-  if (/(刁钻|怼到镜头|大脸|下巴|偷笑|坏笑|看好了啊|小样|切[，,]|才怪|嘚瑟|派活儿|变得也太快)/.test(c)) {
+  if (/(刁钻|怼到镜头|大脸|下巴|偷笑|坏笑|看好了啊|小样|切[，,]|才怪|嘚瑟|派活儿|变得也太快|哟[，,！!]|偷懒|赖着|犟|抢人|起.*晚|挺晚|小懒虫)/.test(c)) {
     return { emotion: 'smirk', action: 'tilt' };
   }
-  if (/(哈哈|笑死|乐死|笑一个|嘻嘻|太逗了|好玩)/.test(c)) {
+  if (/(哈哈|笑死|乐死|笑一个|嘻嘻|太逗了|好玩|真搞笑)/.test(c)) {
     return { emotion: 'laugh', action: 'giggle' };
   }
-  if (/(害羞|脸红|不好意思|夸我|真好看|可爱|怪不好意思)/.test(c)) {
+  if (/(害羞|脸红|不好意思|夸我|真好看|可爱|怪不好意思|老婆|老公|亲亲|抱抱)/.test(c)) {
     return { emotion: 'shy', action: 'tilt' };
   }
-  if (/(琢磨|想想|让我想|算一下|思考|怎么说呢|按理说|大概)/.test(c)) {
+  if (/(琢磨|想想|让我想|算一下|思考|怎么说呢|按理说|大概|稍微查|我想一下)/.test(c)) {
     return { emotion: 'thinking', action: 'think_chin' };
   }
-  if (/(太棒了|好耶|加油|冲|厉害|绝了|牛|赢了|太帅了)/.test(c)) {
+  if (/(太棒了|好耶|加油|冲|厉害|绝了|牛|赢了|太帅了|酷)/.test(c)) {
     return { emotion: 'excited', action: 'cheer' };
   }
-  if (/(别硬撑|早点睡|没事|别担心|慢慢来|放心|乖)/.test(c)) {
+  if (/(别硬撑|早点睡|没事|别担心|慢慢来|放心|乖|辛苦|休息|喝点水|照顾好|暖和)/.test(c)) {
     return { emotion: 'gentle', action: 'nod' };
   }
   if (/(挥手|挥了|晃给你看|拜拜|先撤|回头聊)/.test(c)) {
     return { emotion: 'happy', action: /(一块儿|双手|两只手)/.test(c) ? 'wave_both' : (/(左手)/.test(c) ? 'wave_left' : 'wave') };
   }
-  if (/(行|嗯|对|没错|好的|可以|听得见|不错|喜欢|喜庆|挺好看)/.test(c)) {
-    return { emotion: fallbackEmo || 'happy', action: 'nod' };
-  }
-  if (/(才不|哪有|没有|不是|不行|别闹|才不是)/.test(c)) {
+  if (/(才不|哪有|没有|不是|不行|别闹|才不是|不理你|哼)/.test(c)) {
     return { emotion: 'pout', action: 'shake' };
   }
-  if (/[？?]$/.test(c)) {
-    return { emotion: fallbackEmo || 'thinking', action: 'tilt' };
+  if (/[？?]$|(?:是吧|对吧|是不是|吗|呢|怎么|为啥|干嘛|看看)[。！!？?]?$/.test(c)) {
+    return { emotion: fallbackEmo && fallbackEmo !== 'happy' ? fallbackEmo : 'curious', action: 'tilt' };
   }
-  return { emotion: fallbackEmo || 'happy', action: '' };
+  if (/(行|嗯|对|没错|好的|可以|听得见|不错|喜欢|喜庆|挺好看|看见了|知道啦)/.test(c)) {
+    return { emotion: fallbackEmo || 'happy', action: 'nod' };
+  }
+  return { emotion: fallbackEmo || 'gentle', action: '' };
 }
 
 function inferVideoCues(userText, spoken, { explicitEmo = '', explicitAct = '', isGreeting = false, wantHangup = false } = {}) {
@@ -1037,7 +1037,7 @@ export class RealtimeCallEngine {
 - 【一起打游戏联动（Minecraft / 小丑牌等）】：如果系统提示你正连着游戏，且对方让你在游戏里做具体动作（如“跟我走/砍点木头/挖矿/把铁矿给我/过来救我/保护我/回家/开一下MC服/出这手牌”），正常自然答应一句，并在回复最末尾悄悄附 [GAME:简洁具体动作指令]（例如 [GAME:砍6根木头] 或 [GAME:保护主人]），系统会立刻操控你的游戏角色执行！${this.isVideoCall ? `
 - 【手机视频镜头常态】：对方正拿着手机跟你打视频，前置镜头里整张脸占满画面、或者稍微仰拍都是手机打视频的**绝对常态**！**严禁**反复吐槽对方「大脸怼镜头 / 下巴怼镜头 / 角度刁钻 / 离太近」或让对方往后退；也不要把对方镜头叫成「屏幕共享」。把注意力自然放在对方的神情状态、在干嘛、手里的东西、宠物或周围的新变化上。
 - 【面对面视频通话自主表演导演（Live2D / 3D 形象实时活人感同步）】：你们正在打视频通话，对方能看见你全身的表情与动作！**千万不要等对方点单才做表情**，你**每一句**回复都要根据自己这句话本身的真实语气（调侃、无语、开心、委屈、傲娇、惊讶、困倦、认真想事等），在回复最末尾悄悄附带最贴切的 [EMO:情绪] 和 [ACT:动作]（系统会自动剥离绝不念出）：
-  · 可选情绪：happy(开心) / laugh(大笑) / wink(俏皮眨眼) / smirk(坏笑调侃) / sus(无语半眯眼吐槽) / sad(委屈哭) / pout(鼓嘴傲娇) / annoyed(生气凶) / surprised(惊讶愣住) / shy(害羞) / thinking(琢磨) / sleepy(困倦晚安) / gentle(温柔) / excited(激动)
+  · 可选情绪：happy(开心) / curious(好奇挑眉歪头) / laugh(大笑) / wink(俏皮眨眼) / smirk(坏笑调侃) / sus(无语半眯眼吐槽) / sad(委屈哭) / pout(鼓脸傲娇) / annoyed(生气凶) / surprised(惊讶愣住) / shy(害羞) / thinking(琢磨) / sleepy(困倦晚安) / gentle(温柔) / excited(激动)
   · 可选动作：wave(右手挥) / wave_left(左手挥) / wave_both(双手挥) / nod(点头) / shake(摇头) / tilt(歪头) / shrug(无奈摊手耸肩) / hands_hips(叉腰) / think_chin(托腮思考) / giggle(捂嘴笑) / peace(眨眼比耶) / cry(委屈低头搓眼) / flinch(吓一跳后仰) / lean_in(凑近镜头) / step_back(退后离远) / cheer(开心欢呼)` : ''}`
     ];
     if (ctx?.impression) {

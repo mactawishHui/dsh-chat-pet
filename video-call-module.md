@@ -49,8 +49,10 @@ flowchart LR
 ### 3.1 Live2D Cubism 4/5 默认引擎（DeepSeek-chan · 大肥鱼）+ 3D VRM 一键双切
 - **自动多模型适配（`DeepSeek-chan · 大肥鱼` 主推 + `Mao` 备选）**：
   - 在 `pixi-live2d-display` 的 `internalModel.on('beforeModelUpdate')` 钩子中逐帧直驱核心参数，零异步淡入延迟。
-  - **DeepSeek-chan 专属高精表情与动作映射（509 参数）**：直接驱动原生原画情绪图层——爱心眼（`key4`）、`＞＜` 笑眼（`key5`）、屑屑眼（`key6`）、圈圈眼（`key3`）、流泪（`key2`）、脸红（`key7`）、黑脸（`key1`）、流冷汗（`key13`）、兔牙（`key9`）、前倾（`LeanInput`）、撅嘴（`Mouthpucker`），以及 **思考回复时头顶自动亮起的 DeepSeek 专属「加载中」光圈（`key8`）**！
-  - **5 档元音 + VBridger 口型**：同时驱动 `ParamMouthOpenY / ParamMouthForm / MouthSmile_L/R / Mouthpucker` 与 `ParamA/I/U/E/O`，说话时情绪嘴型平滑让位给真实口型。
+  - **DeepSeek-chan 专属高精表情、少女保守穿搭与动作映射（509 参数）**：
+    - 默认开启模型原生内置的**保守少女体型与高领长裙穿搭**（`Clothes2=0.4` 清秀少女体型 + `Clothes3=1.0` 胸口全遮白衬衫 + `Clothes1=-1.0` 优雅长裙），并支持抽屉内一键切换 `🌸 少女长裙` / `🎀 少女短裙` / `🧸 Q版萌妹`。
+    - **细腻日常微表情 + 物理双写**：同时驱动物理输入（`AngleX/Y/Z`、`PositionX/Y/Z`、`ParamBrowLAngleSmoothing/RAngleSmoothing`）与微表情参数（`EyeSmile`、`LEyeSquint/REyeSquint`、`BrowInnerUp`、`CheeckPuff` 鼓脸、`MouthX`、`MouthSmile_L/R`、`curious` 单侧挑眉歪头等），并结合原生情绪图层（爱心眼 `key4`、`＞＜` 笑眼 `key5`、屑屑眼 `key6`、流泪 `key2`、脸红 `key7`、黑脸 `key1`、冷汗 `key13`、兔牙 `key9`、以及思考回复时头顶专属「加载中」光圈 `key8`），让正常聊天时脸上也有真实清晰的表情起伏与头发/鲸尾随动。
+  - **样本级 50fps PCM + VBridger 双保险对口型**：在 `enqueuePcm24k` 解码 24kHz PCM 时直接逐 20ms 计算精确 RMS + 低/高频共振峰比例 + 过零率，并严格绑定 `playCtx.currentTime`（与 `AnalyserNode` 双路融合，彻底免疫 iOS Safari / 蓝牙音频下 `AnalyserNode` 静默的问题），说话时同步将 `ParamSilence` 归 `0` 并驱动 `ParamMouthOpenY / JawOpen / MouthFunnel / MouthPuckerWiden / ParamMouthForm / ParamA·I·U·E·O`，打断 0ms 瞬闭嘴。
   - **Cubism 5.0 遮罩兼容性自动修复**：加载时自动识别使用黑底 `MultiplyColor + ScreenColor` 叠加的鼻影等微遮罩（兼容 `pixi-live2d-display@0.4.0`），彻底杜绝鼻尖黑块且不破坏任何原有面部遮罩。
   - **成对动作回位 + 3 区分区戳屏互动**：挥手（举手/放下）、比耶/思考（竖手指/收回）、偷笑（狗尾草/收回）自动成对播完回位；戳头部触发害羞脸红/`＞＜`，戳身体触发爱心眼举手，戳裙摆鲸尾触发屑屑眼鼓腮。
 - **贴图极致瘦身**：原始 5 张 4096×4096 PNG 贴图（45.7 MB）在部署前缩放为 2048×2048 高质 WebP（`q=88`，alpha `q=95`），体积直降 **22.6× 至 ~2.0 MB**；配合预压缩 `.moc3.gz` 与 7 天本地私有缓存，手机端画质清晰且二次打开 0 KB 秒进。
@@ -67,7 +69,7 @@ flowchart LR
 - **手机手持构图防误判**：系统提示词内置硬规则，明确手机前置视频通话里整张脸占画面大部分是完全正常的日常视角，禁止把普通手持自拍吐槽成「大脸怼镜头/离太近/角度刁钻」，也禁止把手机摄像头画面错说成「屏幕共享」。
 
 ### 3.4 Endpoint A：QQ 原生单向视频通话兼容
-- `qq-call-adapter.mjs` 兼容 LinuxQQ 实际映射的 `360×640` / `720×640` / `800×600` 通话窗口，并通过 RGB 像素质心定位绿/红/蓝按钮（精准接听、挂断与消框）。
+- `qq-call-adapter.mjs` 通过 WM_CLASS `("qq" "QQ")` + `Map State: IsViewable` 自动识别任意标题（兼容 LinuxQQ 来电窗标题为「语音通话 / 视频通话 / 音视频通话」而非「QQ」）与任意非主窗尺寸的来电弹窗；RGB 像素质心定位兼容正常亮度与「异常提示」弹窗遮罩变暗态的绿/红/蓝按钮（精准消框、接听与挂断）。
 - 识别为好友单聊视频来电后，经双层白名单校验自动接听，并保持宠物端关镜（免软渲染负担），同时以 `nice -n 15` 轻量抓取对方镜头送入 `ScreenVisionEngine`。
 
 ---

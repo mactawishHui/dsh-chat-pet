@@ -577,6 +577,10 @@ export function renderLiveStudioHtml() {
           <div class="hint">
             想让小鲸鲸自己暂停/倒回电脑里的 B 站视频、刷评论或自己操作单机/Steam 游戏？下载零依赖本机脚本 <b>主播之手 (pet-live-pilot.mjs)</b> 在你电脑运行一条命令即可（仅白名单键鼠，随时 Ctrl+C 或演播台熔断）：
           </div>
+          <div class="field" style="margin-top:4px">
+            <label>锁定游戏窗口关键词（用 | 分隔，可改任意游戏名）</label>
+            <input id="inpPilotWindow" type="text" value="人狼村|Raging|隐形守护者|Invisible" maxlength="64" />
+          </div>
           <div id="pilotCmdBox" class="urlBox">加载启动命令中…</div>
           <div class="row">
             <a class="navLink" href="/api/live/pilot-script" download="pet-live-pilot.mjs" style="flex:1;text-align:center">⬇️ 下载 pet-live-pilot.mjs</a>
@@ -1911,7 +1915,7 @@ if (!isOverlayMode) {
         dot.className = screenStream ? 'dot warn' : 'dot';
         txt.textContent = screenStream ? '🕵️ 影游演练(未连鼠标)' : '🕵️ 请共享游戏窗口';
         badge.textContent = '等待主播之手'; badge.style.color = '#fcd34d';
-        info.innerHTML = '请共享 Steam《隐形守护者》窗口，并在 Windows PowerShell 运行「🎬 操控/OBS」里的 <b>主播之手命令</b> 即可自动抢点！';
+        info.innerHTML = '请共享任意 Steam 剧情/互动影游窗口（如《人狼村之谜》《隐形守护者》），并在 Windows PowerShell 运行「🎬 操控/OBS」里的 <b>主播之手命令</b> 即可自适应键位并自动推进！';
       }
     } else if (sourceMode === 'local_video') {
       dot.className = 'dot ok';
@@ -1954,7 +1958,7 @@ if (!isOverlayMode) {
       renderBuiltinGame();
       syncGameStateToServer();
     } else if (mode === 'fmv') {
-      if ($('inpTitle').value.includes('2048')) $('inpTitle').value = '小鲸鲸实况《隐形守护者》· 生死抉择！';
+      if ($('inpTitle').value.includes('2048')) $('inpTitle').value = '小鲸鲸实况剧情影游 · 边推边聊！';
       selectSceneBtn('fmv');
     } else if (mode === 'local_video') {
       selectSceneBtn('watch');
@@ -1962,7 +1966,7 @@ if (!isOverlayMode) {
       selectSceneBtn('chat');
     }
     if (ws?.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'source_mode', mode, fmvTitle: '《隐形守护者》' }));
+      ws.send(JSON.stringify({ type: 'source_mode', mode }));
     }
     updateControlStatusUi();
   }
@@ -2555,10 +2559,13 @@ if (!isOverlayMode) {
   function renderFmvLedger(mem) {
     if (!mem) return;
     const lines = [];
-    if (mem.recentChoices?.length) lines.push('🎯 近期抉择：' + mem.recentChoices.slice(-4).map((c) => '「' + c.label + '」').join(' → '));
-    if (mem.deadEnds?.length) lines.push('💀 已踩死局：' + mem.deadEnds.slice(-3).map((d) => d.note).join('；'));
-    if (mem.plotBeats?.length) lines.push('📖 剧情脉络：' + mem.plotBeats.slice(-4).map((p) => p.text).join(' → '));
-    $('fmvLedgerBox').textContent = lines.length ? lines.join(' | ') : '等待剧情推进与抉择记录…';
+    if (mem.controls?.verifiedAdvance) lines.push('✅ 翻页键：' + mem.controls.verifiedAdvance);
+    if (mem.controls?.badAdvanceKeys?.length) lines.push('⛔ 禁用误触：' + mem.controls.badAdvanceKeys.map((b) => b.key + '(' + b.reason + ')').join('；'));
+    if (mem.controls?.keyMapNotes?.length) lines.push('📘 键位：' + mem.controls.keyMapNotes.slice(-2).join('；'));
+    if (mem.recentChoices?.length) lines.push('🎯 抉择：' + mem.recentChoices.slice(-4).map((c) => '「' + c.label + '」').join(' → '));
+    if (mem.deadEnds?.length) lines.push('💀 死局：' + mem.deadEnds.slice(-3).map((d) => d.note).join('；'));
+    if (mem.plotBeats?.length) lines.push('📖 剧情：' + mem.plotBeats.slice(-4).map((p) => p.text).join(' → '));
+    $('fmvLedgerBox').textContent = lines.length ? lines.join(' | ') : '等待剧情推进与自适应键位记录…';
   }
 
   function connectStudioWs() {
@@ -2610,7 +2617,11 @@ if (!isOverlayMode) {
       } else if (m.type === 'fmv_decision' && m.decision) {
         const d = m.decision;
         const coordStr = Number.isFinite(d.x) ? (' (' + Math.round(d.x * 100) + '%,' + Math.round(d.y * 100) + '%)') : '';
-        const tag = d.kind === 'dead_end' ? '💀 死局重选' : (d.kind === 'qte' ? '⚡ QTE救场' : '🎯 影游选分支');
+        const tag = d.kind === 'dead_end' ? '💀 死局重选'
+          : (d.kind === 'qte' ? '⚡ QTE救场'
+          : (d.kind === 'dismiss_menu' ? '🔙 关闭菜单'
+          : (d.kind === 'vn_next' ? '⏭️ 翻页继续'
+          : (d.kind === 'advance' ? '▶️ 进入剧情' : '🎯 影游选分支'))));
         const msgText = tag + '：「' + d.label + '」' + coordStr + (m.executed ? '' : (' [' + (m.skipReason || '未点击') + ']'));
         flashAiAction(msgText);
         appendConsoleLog(tag, '小鲸鲸快反(' + (d.ms || 0) + 'ms)', '「' + d.label + '」' + (d.reason ? (' — ' + d.reason) : ''), 'act');
@@ -2753,7 +2764,13 @@ if (!isOverlayMode) {
     }
     if (tokRes?.overlayToken) { cachedOverlayToken = tokRes.overlayToken; renderObsUrl(); }
     const gTok = gTokRes?.token || '<你的GameToken>';
-    $('pilotCmdBox').textContent = 'node pet-live-pilot.mjs --portal ' + location.origin + ' --token ' + gTok + ' --window "隐形守护者|Invisible" --allow-click --insecure';
+    const renderPilotCmd = () => {
+      const kw = ($('inpPilotWindow')?.value || '').trim();
+      const winArg = kw ? (' --window "' + kw.replace(/"/g, '') + '"') : '';
+      $('pilotCmdBox').textContent = 'node pet-live-pilot.mjs --portal ' + location.origin + ' --token ' + gTok + winArg + ' --allow-click --insecure';
+    };
+    renderPilotCmd();
+    $('inpPilotWindow')?.addEventListener('input', renderPilotCmd);
   }
 
   $('btnLogin').addEventListener('click', async () => {

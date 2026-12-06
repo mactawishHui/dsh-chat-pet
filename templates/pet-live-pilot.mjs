@@ -9,8 +9,8 @@
  *   3. 新增 QTE 专项动作：rapid_click（快速连点圆环/目标）与 mash（快速连按空格/按键），均严格白名单且限制最大连击次数。
  *   4. 安全熔断：默认仅开键盘/播控，需显式加 --allow-click 才允许点击；随时 Ctrl+C 或在 /live 演播台一键「🛑 紧急暂停操控」。
  *
- * Windows PowerShell 一键用法（玩 Steam《隐形守护者》推荐）：
- *   node pet-live-pilot.mjs --portal https://<服务器IP或域名>:8443 --token <GameToken> --window "隐形守护者|Invisible" --allow-click --insecure
+ * Windows PowerShell 一键用法（玩 Steam《人狼村之谜》/《隐形守护者》等剧情影游推荐）：
+ *   node pet-live-pilot.mjs --portal https://<服务器IP或域名>:8443 --token <GameToken> --window "人狼村|Raging|隐形守护者|Invisible" --allow-click --insecure
  */
 
 import tls from 'node:tls';
@@ -224,19 +224,22 @@ while ($true) {
 
     if ($hwnd -ne [IntPtr]::Zero) { [PilotWin32]::FocusIfNeeded($hwnd) }
 
-    if ($op -eq "click" -or $op -eq "rapid_click" -or $op -eq "double_click") {
+    if ($op -eq "click" -or $op -eq "rapid_click" -or $op -eq "double_click" -or $op -eq "right_click") {
       $px = [int]($rx + $rw * [double]$cmd.x)
       $py = [int]($ry + $rh * [double]$cmd.y)
+      $isRight = ($op -eq "right_click")
+      $downFlag = if ($isRight) { 0x0008 } else { 0x0002 }
+      $upFlag = if ($isRight) { 0x0010 } else { 0x0004 }
       $cnt = if ($op -eq "double_click") { 2 } elseif ($op -eq "rapid_click") { [Math]::Max(2, [Math]::Min(10, [int]$cmd.count)) } else { 1 }
       $gap = if ($cmd.intervalMs) { [Math]::Max(55, [Math]::Min(200, [int]$cmd.intervalMs)) } else { 85 }
       [PilotWin32]::SetCursorPos($px + 1, $py) | Out-Null
       Start-Sleep -Milliseconds 10
       [PilotWin32]::SetCursorPos($px, $py) | Out-Null
       Start-Sleep -Milliseconds 22
-      for ($i = 0; $i -lt $cnt; $i++) {
-        [PilotWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+      for ($i = 0; $i < $cnt; $i++) {
+        [PilotWin32]::mouse_event($downFlag, 0, 0, 0, [UIntPtr]::Zero)
         Start-Sleep -Milliseconds 35
-        [PilotWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        [PilotWin32]::mouse_event($upFlag, 0, 0, 0, [UIntPtr]::Zero)
         if ($i -lt ($cnt - 1)) { Start-Sleep -Milliseconds $gap }
       }
       $out = @{ ok = $true; px = $px; py = $py; title = $winTitle; count = $cnt }
@@ -372,13 +375,16 @@ async function macKey(keyName, holdMs = 55, count = 1, intervalMs = 85) {
   `);
 }
 
-async function macClick(normX, normY, count = 1, intervalMs = 85) {
+async function macClick(normX, normY, count = 1, intervalMs = 85, right = false) {
   const rx = cfg.region ? cfg.region.x : null;
   const ry = cfg.region ? cfg.region.y : null;
   const rw = cfg.region ? cfg.region.w : null;
   const rh = cfg.region ? cfg.region.h : null;
   const cnt = Math.max(1, Math.min(10, Math.round(count)));
   const gap = Math.max(55, Math.min(200, Math.round(intervalMs)));
+  const downEv = right ? '$.kCGEventRightMouseDown' : '$.kCGEventLeftMouseDown';
+  const upEv = right ? '$.kCGEventRightMouseUp' : '$.kCGEventLeftMouseUp';
+  const btn = right ? '$.kCGMouseButtonRight' : '$.kCGMouseButtonLeft';
   await runMacJxa(`
     ObjC.import('CoreGraphics');
     const main = $.CGMainDisplayID();
@@ -387,12 +393,12 @@ async function macClick(normX, normY, count = 1, intervalMs = 85) {
     const x = ${rx !== null ? `${rx} + ${rw} * ${normX}` : `sw * ${normX}`};
     const y = ${ry !== null ? `${ry} + ${rh} * ${normY}` : `sh * ${normY}`};
     const pt = { x, y };
-    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, $.kCGMouseButtonLeft));
+    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, ${btn}));
     delay(0.025);
     for (let i = 0; i < ${cnt}; i++) {
-      $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, pt, $.kCGMouseButtonLeft));
+      $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, ${downEv}, pt, ${btn}));
       delay(0.035);
-      $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, pt, $.kCGMouseButtonLeft));
+      $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, ${upEv}, pt, ${btn}));
       if (i < ${cnt - 1}) delay(${(gap / 1000).toFixed(3)});
     }
   `);
@@ -442,7 +448,7 @@ async function executePilotCommand(cmd) {
       if (!r?.ok) throw new Error(r?.error || 'win click failed');
       return r;
     }
-    await macClick(x, y, count, intervalMs);
+    await macClick(x, y, count, intervalMs, mode === 'right_click');
     return { ok: true };
   };
 
@@ -479,19 +485,20 @@ async function executePilotCommand(cmd) {
     await sendKey(k, 40, cnt, 80);
     return { ok: true, message: `QTE 连按 [${k}] ×${cnt}` };
   }
-  if (action === 'click' || action === 'double_click' || action === 'rapid_click') {
+  if (action === 'click' || action === 'double_click' || action === 'rapid_click' || action === 'right_click') {
     if (!cfg.allowClick) {
       return { ok: false, message: '本机未加 --allow-click 参数，已拒绝鼠标点击' };
     }
-    const x = Number(cmd?.x);
-    const y = Number(cmd?.y);
+    const x = Number(cmd?.x ?? 0.5);
+    const y = Number(cmd?.y ?? 0.5);
     if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0.02 || x > 0.98 || y < 0.02 || y > 0.98) {
       return { ok: false, message: '点击坐标越界' };
     }
     const cnt = action === 'rapid_click' ? Math.max(3, Math.min(10, Number(cmd?.count || 6))) : (action === 'double_click' ? 2 : 1);
     const res = await sendClick(x, y, action, cnt, 85);
     const winTag = res?.title ? ` [${res.title.slice(0, 14)}]` : '';
-    return { ok: true, message: `${action === 'rapid_click' ? `QTE连点×${cnt}` : '点击'} (${(x * 100).toFixed(0)}%, ${(y * 100).toFixed(0)}%)${winTag}` };
+    const actTxt = action === 'rapid_click' ? `QTE连点×${cnt}` : (action === 'right_click' ? '右键关闭/返回' : '左键点击');
+    return { ok: true, message: `${actTxt} (${(x * 100).toFixed(0)}%, ${(y * 100).toFixed(0)}%)${winTag}` };
   }
   return { ok: false, message: `未知指令: ${action}` };
 }

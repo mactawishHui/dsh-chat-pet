@@ -90,6 +90,14 @@ function parseCtrlTag(rawValue) {
       return { action: 'double_click', x: Math.max(0.02, Math.min(0.98, x)), y: Math.max(0.02, Math.min(0.98, y)) };
     }
   }
+  const rclickM = low.match(/^right_click(?:\s*[:=]\s*([0-9.]+)\s*[,:]\s*([0-9.]+))?$/);
+  if (rclickM) {
+    const x = rclickM[1] !== undefined ? Number(rclickM[1]) : 0.5;
+    const y = rclickM[2] !== undefined ? Number(rclickM[2]) : 0.5;
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      return { action: 'right_click', x: Math.max(0.02, Math.min(0.98, x)), y: Math.max(0.02, Math.min(0.98, y)) };
+    }
+  }
   const clickM = low.match(/^click\s*[:=]\s*([0-9.]+)\s*[,:]\s*([0-9.]+)$/);
   if (clickM) {
     const x = Number(clickM[1]);
@@ -132,8 +140,15 @@ export function attachLiveWebEndpoint(httpServer, {
     sourceMode: 'builtin_game', // builtin_game | fmv | local_video | screen | chat
     gameState: null,
     videoState: null,
-    fmvTitle: '《隐形守护者》',
+    fmvTitle: '',
   };
+
+  function syncGameTitleFromWindow(winTitle) {
+    const t = String(winTitle || '').trim();
+    if (!t || t.length < 2 || /^(program manager|task switching|chrome|edge|powershell)/i.test(t)) return;
+    stageSourceState.fmvTitle = t.slice(0, 28);
+    activeLive?.fmvBrain?.setGameTitle(stageSourceState.fmvTitle);
+  }
 
   const mirrorSnapshot = {
     live: false,
@@ -248,13 +263,28 @@ export function attachLiveWebEndpoint(httpServer, {
         emitToStudio({ type: 'video_ctrl', ...parsed, ts: Date.now() });
         return;
       }
+      let finalCmd = parsed;
+      // 互动影游/视觉小说闭环护栏：拦截已被实测拉黑的误触推进键（例如按 Space 会弹菜单！），自动替换为已验证翻页方式
+      if (stageSourceState.sourceMode === 'fmv' && activeLive?.fmvBrain) {
+        const blocked = activeLive.fmvBrain.isBlockedAdvanceCmd(parsed);
+        if (blocked) {
+          const fallback = activeLive.fmvBrain.getPreferredAdvanceCmd();
+          log(`[live-pilot] 🛡️ 拦截已被拉黑的误触指令 (${blocked.sig}: ${blocked.reason})，自动改用: ${JSON.stringify(fallback)}`);
+          finalCmd = fallback;
+        }
+      }
       if (pilotClient?.ws?.readyState === WebSocket.OPEN && pilotEnabled) {
         const id = `p_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
-        log(`[live-pilot] 🖐️ 小鲸鲸下发本机操控指令: ${JSON.stringify(parsed)}`);
-        sendJsonWs(pilotClient.ws, { type: 'pilot_cmd', id, ...parsed });
-        emitToStudio({ type: 'pilot_action', id, ...parsed, ts: Date.now() });
+        log(`[live-pilot] 🖐️ 小鲸鲸下发本机操控指令: ${JSON.stringify(finalCmd)}`);
+        sendJsonWs(pilotClient.ws, { type: 'pilot_cmd', id, ...finalCmd });
+        emitToStudio({ type: 'pilot_action', id, ...finalCmd, ts: Date.now() });
+        if (stageSourceState.sourceMode === 'fmv' && activeLive?.fmvBrain) {
+          const latestFid = activeLive.vision?.getLatestFrame()?.id || 0;
+          activeLive.fmvBrain.recordExternalAction(finalCmd, latestFid);
+          activeLive.lastPilotActionAt = Date.now();
+        }
       } else {
-        emitToStudio({ type: 'pilot_action', skipped: true, reason: pilotEnabled ? '主播之手未连接' : '已紧急暂停操控', ...parsed, ts: Date.now() });
+        emitToStudio({ type: 'pilot_action', skipped: true, reason: pilotEnabled ? '主播之手未连接' : '已紧急暂停操控', ...finalCmd, ts: Date.now() });
       }
     }
   }
@@ -373,34 +403,58 @@ export function attachLiveWebEndpoint(httpServer, {
   }
 
   /**
-   * 互动影游（《隐形守护者》等）独立并行快反循环：
-   * 即使小鲸鲸嘴上正在说话，后台每 550ms 仍独立扫描 10×10 刻度网格帧，
-   * 发现限时选项 / QTE / 死神降临重选界面时 ~1.2s 内立刻抢先通过主播之手点击保命！
+   * 互动影游 / 视觉小说（《人狼村之谜》《隐形守护者》等）独立并行快反循环：
+   *   1. 说话期间照样并行抢点限时选项 / QTE / 死局重选，并在发现误弹菜单时立即右键/Esc 关闭并拉黑误触键；
+   *   2. 闭环反馈核查：上一次点击/按键后 ~1.1s 主动要新帧核查是否生效或误弹菜单，动态学习并同步键位；
+   *   3. 视觉小说静态对话平滑推进：画面静止 >= 2.6s 且主播说完话后，自动使用已验证左键/Enter 静默翻页，不啰嗦刷屏！
    */
   async function runFmvReflexTick() {
     const cur = activeLive;
     if (!cur || !cur.engine?.active || !cur.fmvBrain || cur.fmvBrain.busy) return;
     if (stageSourceState.sourceMode !== 'fmv' || !fmvReflexEnabled) return;
-    const latest = cur.vision?.getLatestFrame();
-    if (!latest || !Buffer.isBuffer(latest.buf)) return;
     const now = Date.now();
+    const probe = cur.fmvBrain.controls?.lastProbe;
+    const needProbeVerify = Boolean(probe && (now - probe.sentAt >= 1050) && (now - probe.sentAt <= 10000));
+    const screenStaticMs = now - (cur.lastSignificantFrameAt || cur.startedAt || now);
+    const hasPilotNow = Boolean(pilotClient?.ws?.readyState === WebSocket.OPEN && pilotEnabled);
+    const canAutoAdvance = Boolean(
+      hasPilotNow &&
+      cur.engine.isIdleForBroadcast() &&
+      screenStaticMs >= 2600 &&
+      (now - (cur.lastTurnEndedAt || 0) >= 950) &&
+      (now - (cur.lastPilotActionAt || 0) >= 1800)
+    );
+
+    let latest = cur.vision?.getLatestFrame();
+    if ((needProbeVerify || canAutoAdvance) && (!latest || (now - latest.ts > 950))) {
+      cur.vision?.requestFreshFrame('fmv_probe');
+      await new Promise((r) => setTimeout(r, 240));
+      latest = cur.vision?.getLatestFrame();
+    }
+    if (!latest || !Buffer.isBuffer(latest.buf)) return;
     if (now - latest.ts > 4500) return;
-    if (latest.id === cur.lastReflexFrameId) return;
-    if (latest.changeScore < 0.022 && now - (cur.lastReflexScanAt || 0) < 1700) return;
+
+    const sameFrame = latest.id === cur.lastReflexFrameId;
+    if (sameFrame && !canAutoAdvance && !needProbeVerify) return;
+    if (sameFrame && now - (cur.lastReflexScanAt || 0) < 2200) return;
+    if (!sameFrame && !needProbeVerify && !canAutoAdvance && latest.changeScore < 0.022 && now - (cur.lastReflexScanAt || 0) < 1600) return;
 
     cur.lastReflexFrameId = latest.id;
     cur.lastReflexScanAt = now;
     const audioCtx = cur.vision.getRecentAudioContext();
-    const recentDm = mirrorSnapshot.recentDanmaku.filter((d) => d.kind === 'danmaku' && now - d.ts < 25000).slice(-5);
+    const recentDm = mirrorSnapshot.recentDanmaku.filter((d) => d.kind === 'danmaku' && now - d.ts < 25000).slice(-4);
 
     const decision = await cur.fmvBrain.inspectFrame(latest.buf, {
       recentAudio: audioCtx.text || '',
       recentDanmaku: recentDm,
       storyGoal: cur.config?.topicHint || '',
+      frameId: latest.id,
+      screenStaticMs,
+      canAutoAdvance,
     });
     if (!decision) return;
     if (decision.kind === 'none') {
-      if (decision.plotBeat) {
+      if (decision.plotBeat || decision.controlsUpdated) {
         emitToStudio({ type: 'fmv_memory', memory: cur.fmvBrain.getMemorySnapshot() });
       }
       return;
@@ -408,7 +462,7 @@ export function attachLiveWebEndpoint(httpServer, {
 
     let executed = false;
     let skipReason = '';
-    if (pilotClient?.ws?.readyState === WebSocket.OPEN && pilotEnabled) {
+    if (hasPilotNow) {
       const id = `fmv_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
       sendJsonWs(pilotClient.ws, {
         type: 'pilot_cmd',
@@ -420,6 +474,7 @@ export function attachLiveWebEndpoint(httpServer, {
         count: decision.count,
       });
       executed = true;
+      cur.lastPilotActionAt = Date.now();
     } else {
       skipReason = pilotEnabled ? '主播之手未连接(演练模式)' : '已紧急暂停操控';
     }
@@ -433,8 +488,11 @@ export function attachLiveWebEndpoint(httpServer, {
       ts: Date.now(),
     });
 
-    queues.fmvReactions.push({ decision, executed, ts: Date.now() });
-    if (queues.fmvReactions.length > 3) queues.fmvReactions.shift();
+    // vn_next 是常规文字翻页：静默推进到下一句即可，不触发冗长抢话播报（让新出现的下一句自然走精炼反应！）
+    if (decision.kind !== 'vn_next') {
+      queues.fmvReactions.push({ decision, executed, ts: Date.now() });
+      if (queues.fmvReactions.length > 2) queues.fmvReactions.shift();
+    }
   }
 
   async function ensureFreshVisual(vision, { wantFresh = false } = {}) {
@@ -521,7 +579,7 @@ export function attachLiveWebEndpoint(httpServer, {
       return;
     }
 
-    // ── 优先级 0.5：互动影游快反抢点后的即时情绪爆发与推理接话 ──
+    // ── 优先级 0.5：互动影游快反抢点后的精炼即时接话（不啰嗦、不水字数） ──
     if (queues.fmvReactions.length && sinceLastDone >= 350) {
       const item = queues.fmvReactions.shift();
       const d = item.decision;
@@ -529,18 +587,24 @@ export function attachLiveWebEndpoint(httpServer, {
       try {
         const { imageParts, notes } = await ensureFreshVisual(cur.vision, { wantFresh: false });
         const ledger = cur.fmvBrain ? cur.fmvBrain.getStorySummaryForVoice() : '';
+        const isLight = d.kind === 'advance' || d.kind === 'dismiss_menu';
         const actionDesc = d.kind === 'dead_end'
-          ? `你刚刚触发了坏结局（${d.deadEndNote || '死神降临'}），并第一时间自己点击了「${d.label}」准备回溯重选！`
+          ? `刚刚触发了坏结局（${d.deadEndNote || '死局'}），你已立刻点了「${d.label}」重来！`
           : d.kind === 'qte'
-            ? `刚才突然弹出极限 QTE（${d.label}），你手速拉满立刻执行了 ${d.action} 救场！`
-            : d.kind === 'advance'
-              ? `你刚刚点击了「${d.label}」推进下一段剧情。`
-              : `刚刚弹出分支选项${d.options?.length ? `（${d.options.join(' / ')}）` : ''}，你果断亲手点选了「${d.label}」（理由：${d.reason || '直觉判断'}）！`;
+            ? `刚弹出 QTE（${d.label}），你立刻执行了 ${d.action} 救场！`
+            : d.kind === 'dismiss_menu'
+              ? `刚才不小心按出了菜单弹窗，你已经立刻关闭菜单并记住了不能用那个键翻页，准备改用安全翻页键继续！`
+              : d.kind === 'advance'
+                ? `你刚刚点了「${d.label}」进剧情。`
+                : `刚出分支选项${d.options?.length ? `（${d.options.join(' / ')}）` : ''}，你点选了「${d.label}」（理由：${d.reason || '直觉'}）。`;
+        const lengthRule = isLight
+          ? '只需极简自然说 1 句短话（12~25 字），绝不啰嗦！句尾附 [EMO:...] [ACT:...]。'
+          : '用主播第一人称精炼说 1~2 句（25~55 字）：直接讲为什么这么选或吐槽刚才翻车，绝不水字数、绝不强行长篇分析！句尾附 [EMO:...] [ACT:...]。';
         const prompt = [
           ...(ledger ? [ledger] : []),
           ...notes,
-          `[互动影游刚刚发生的真实操作] ${actionDesc}${item.executed ? '' : '（注：当前未连本机鼠标，仅在画面高亮标记了你的选择）'}`,
-          '立刻以第一人称主播主体情绪拉满地接上解说：解释你为什么选这个、吐槽刚才的惊险或死局、预测下一步反转或跟弹幕对赌！说 2~3 句高密有梗口语（55~105 字），句尾附 [EMO:...] [ACT:...]。',
+          `[刚执行的剧情操作] ${actionDesc}${item.executed ? '' : '（注：未连本机鼠标，仅高亮标记）'}`,
+          lengthRule,
         ].join('\n');
         await cur.engine.speakLivestreamTurn(prompt, { imageParts });
       } finally {
@@ -618,7 +682,7 @@ export function attachLiveWebEndpoint(httpServer, {
               ].join('\n')
             : [
                 gameNote,
-                '现在轮到你（小鲸鲸）亲自操作下一步！请认真看完上面的真实棋盘/盘面和合法可行参考，自己做出最聪明或最有节目效果的一步，务必在回复中附带精确的 [PLAY:...] 标签（系统会立刻替你在屏幕上落子/滑动/排雷），同时用第一人称高能快节奏解说你的战术思路、吐槽局势、跟直播间水友立 flag 或打赌！说 2~3 句高密口语（55~105 字），附 [EMO:...] [ACT:...]。',
+                '现在轮到你亲自走下一步！看清真实棋盘和合法参考，直接附精确的 [PLAY:...] 标签落子/滑动/排雷，同时用 1~2 句利落短口语（20~48 字）讲清这一步意图或吐槽局势，别啰嗦！附 [EMO:...] [ACT:...]。',
               ].join('\n');
           await cur.engine.speakLivestreamTurn(prompt);
         } finally {
@@ -642,7 +706,7 @@ export function attachLiveWebEndpoint(httpServer, {
       }
     }
 
-    // ── 优先级 3：画面显著变化 / 剧情推进 → 实时高密主播反应（可自主控视频/控电脑！） ──
+    // ── 优先级 3：画面显著变化 / 剧情推进 → 精炼紧跟节奏（剧情游戏推进优先，绝不对着一句话啰嗦！） ──
     if (!isBuiltinGame && cur.commentaryEnabled && queues.screenChange && sinceLastDone >= pace.sceneGapMs) {
       const sc = queues.screenChange;
       queues.screenChange = null;
@@ -654,27 +718,37 @@ export function attachLiveWebEndpoint(httpServer, {
           const vidNote = formatVideoStateNote();
           const fmvLedger = stageSourceState.sourceMode === 'fmv' && cur.fmvBrain ? cur.fmvBrain.getStorySummaryForVoice() : '';
           const scene = cur.config?.scene || 'game';
-          const ctrlExtra = isLocalVideo
-            ? '如果看到超离谱/高能的一帧想停下来细扒，可以直接附 [CTRL:pause] 暂停，或者 [CTRL:back] 倒回 5 秒重看；如果视频停着你想继续看就附 [CTRL:play]！'
-            : (stageSourceState.sourceMode === 'fmv'
-              ? '（限时选项/QTE 会由你的快反大脑自动抢点，你专注代入主角身份推理剧情、分析谁在撒谎、吐槽角色心机和带弹幕节奏！）'
-              : (hasPilot
-                ? '你已连着「主播之手」，如果想操作游戏/视频（暂停/倒回/按键/点击），直接附 [CTRL:...] 自己上手操作！'
-                : ''));
-          const sceneGuide = scene === 'fmv'
-            ? `你是正在亲手打互动影游（${stageSourceState.fmvTitle}）的主播本人！剧情画面刚切到新镜头/关键台词，立刻代入主角身份拆解人物微表情、怀疑对象、剧情伏笔，带弹幕推理下一步怎么活下去！${ctrlExtra}`
-            : (scene === 'watch'
-              ? `你是正在带全直播间刷视频的主播本人！画面刚推进到新镜头/高能瞬间，请立刻用第一人称抓住画面细节、字幕和刚才听到的台词猛输出你的犀利锐评、玩梗吐槽或神预测！${ctrlExtra}`
-              : `你是正在直播打游戏/闯关的主播本人！画面刚有明显新变化/战况推进，请立刻用第一人称高能解说你此刻面临的局面、下一步打算、翻车惊呼或神操作整活，绝不要像局外人捧哏！${ctrlExtra}`);
-          const prompt = [
-            `[实时盯屏高能反应 · 画面变化 Δ=${sc.changeScore.toFixed(2)}]`,
-            ...(fmvLedger ? [fmvLedger] : []),
-            ...(vidNote ? [vidNote] : []),
-            ...(audioCtx.note ? [audioCtx.note] : []),
-            `${sceneGuide} 说 2~4 句紧密高信息密度口语（55~110 字），句尾附 [EMO:...] [ACT:...]。`,
-          ].join('\n');
+          let promptLines;
+          if (scene === 'fmv') {
+            const gameLabel = stageSourceState.fmvTitle || '这款剧情游戏';
+            const advTip = hasPilot
+              ? '如果这是文字对话停住等翻页，顺手附推进操作（按上面【操作键位画像】优先左键安全区 [CTRL:click:0.50,0.72] 或 [CTRL:key:enter]，严禁盲按 space！如果误弹菜单立刻 [CTRL:right_click:0.50,0.50] 关掉）！'
+              : '';
+            promptLines = [
+              `[剧情画面推进 · ${gameLabel}]`,
+              ...(fmvLedger ? [fmvLedger] : []),
+              ...(audioCtx.note ? [audioCtx.note] : []),
+              `你正在推进剧情！铁律：跟着剧情走，不要过度脑补瞎猜，不要说水词套话！
+- 如果是普通对话/过场句：**只说 1 句超短干脆反应（12~28 字）**，提炼出这屏的新信息或随口轻评就行；
+- 只有遇到明显大反转、关键线索、人物暴露破绽时，才说 **2 句（35~58 字）** 简短猜测！
+${advTip} 句尾附 [EMO:...] [ACT:...]。`,
+            ];
+          } else {
+            const ctrlExtra = isLocalVideo
+              ? '看到高能细节可附 [CTRL:pause] 细讲或 [CTRL:back] 倒回；讲完附 [CTRL:play]。'
+              : (hasPilot ? '如需自己操控画面，可附 [CTRL:...]。' : '');
+            const sceneGuide = scene === 'watch'
+              ? `画面切到新镜头！用第一人称抓住画面细节或刚才听到的台词利落吐槽/点评（1~2 句，25~55 字），拒绝废话！${ctrlExtra}`
+              : `游戏战况更新！第一人称简明报点、吐槽或说明下一步打算（1~2 句，22~50 字），不啰嗦！${ctrlExtra}`;
+            promptLines = [
+              `[画面变化 Δ=${sc.changeScore.toFixed(2)}]`,
+              ...(vidNote ? [vidNote] : []),
+              ...(audioCtx.note ? [audioCtx.note] : []),
+              `${sceneGuide} 句尾附 [EMO:...] [ACT:...]。`,
+            ];
+          }
           const latest = cur.vision.getLatestFrame();
-          const spoken = await cur.engine.speakLivestreamTurn(prompt, { imageParts });
+          const spoken = await cur.engine.speakLivestreamTurn(promptLines.join('\n'), { imageParts });
           if (spoken && latest) {
             cur.lastCommentedFrameId = latest.id;
             if (audioCtx.text) cur.lastAudioTextCommented = audioCtx.text;
@@ -688,8 +762,9 @@ export function attachLiveWebEndpoint(httpServer, {
       return;
     }
 
-    // ── 优先级 4：高速防冷场持续控场（每 2~4 秒紧跟画面/剧情/节奏，不让直播间掉空气！） ──
-    if (!isBuiltinGame && cur.commentaryEnabled && sinceLastDone >= pace.idleSec * 1000) {
+    // ── 优先级 4：节奏保持与卡屏推进（剧情模式卡在同一句绝不反复水字数分析，直接推进下一句！） ──
+    const effectiveIdleMs = (cur.config?.scene === 'fmv' ? Math.max(pace.idleSec * 1000, 4200) : pace.idleSec * 1000);
+    if (!isBuiltinGame && cur.commentaryEnabled && sinceLastDone >= effectiveIdleMs) {
       cur.directorBusy = true;
       try {
         const { imageParts, notes, latest } = await ensureFreshVisual(cur.vision, { wantFresh: true });
@@ -700,31 +775,51 @@ export function attachLiveWebEndpoint(httpServer, {
         const isSameStatic = Boolean(hasScreen && latest.id === cur.lastCommentedFrameId);
 
         if (hasScreen) {
-          // 如果本地视频正被小鲸鲸自己暂停细讲完了，提示她可以按 [CTRL:play] 继续播放！
           const pausedHint = (isLocalVideo && stageSourceState.videoState?.playing === false)
-            ? '注意：你刚才把视频暂停了，如果点评完了记得附 [CTRL:play] 自己按继续播放哦！'
-            : '';
-          const pilotHint = hasPilot
-            ? '你已连着「主播之手」，如果画面停在选关/按钮/对话或需要推进，可以直接发 [CTRL:key:...] / [CTRL:click:x,y] / [CTRL:scroll_down] / [CTRL:play] 自己动手推进！'
+            ? '注意：你刚才把视频暂停了，点评完记得附 [CTRL:play] 继续播放！'
             : '';
           const fmvLedger = stageSourceState.sourceMode === 'fmv' && cur.fmvBrain ? cur.fmvBrain.getStorySummaryForVoice() : '';
           const scene = cur.config?.scene || 'game';
-          const angle = isSameStatic && !hasNewAudio
-            ? '画面暂时没大动，不要重复描述同一件事！请由你主播本人顺着刚才的话题延展深聊、发表犀利观点、立个赌约 flag 或抛个好玩的选择题让弹幕投票！'
-            : (scene === 'fmv'
-              ? `紧盯此刻互动影游（${stageSourceState.fmvTitle}）的演员表情、字幕与配音台词，以主角第一人称持续推理剧情、盘谁是内鬼、怀疑谁在演戏或和弹幕押注下一步走向！`
+          let prompt;
+          if (scene === 'fmv') {
+            if (isSameStatic && !hasNewAudio) {
+              // 剧情画面卡在同一句没动：绝不重复水分析！专注翻页/关菜单推进进度
+              const pref = cur.fmvBrain?.getPreferredAdvanceCmd();
+              const prefTag = pref?.action === 'key'
+                ? `[CTRL:key:${pref.key || 'enter'}]`
+                : `[CTRL:click:${(pref?.x ?? 0.50).toFixed(2)},${(pref?.y ?? 0.72).toFixed(2)}]`;
+              prompt = [
+                ...(fmvLedger ? [fmvLedger] : []),
+                ...notes,
+                hasPilot
+                  ? `[画面停在当前对话框没推进] 严禁重复分析刚才那句台词！如果看到弹出了菜单/设置窗，立刻附 [CTRL:right_click:0.50,0.50] 或 [CTRL:key:escape] 关掉；否则立刻附 ${prefTag} 翻到下一句！嘴上只需极简顺口带 1 句（8~18 字，如“点下一句看看”/“先把菜单关了”），绝不啰嗦！附 [EMO:...] [ACT:...]。`
+                  : '[画面暂时静止] 简短 1 句（12~25 字）顺口聊一句进度或问弹幕看法，绝不重复刚才说过的分析！附 [EMO:...] [ACT:...]。',
+              ].join('\n');
+            } else {
+              prompt = [
+                ...(fmvLedger ? [fmvLedger] : []),
+                ...notes,
+                `[推进剧情跟进] 紧扣刚出现的新画面/新台词，只说 1 句干脆短评（15~32 字，遇到大反转才说 2 句不超过 55 字），绝不说套话水词！${hasPilot ? '若文字对话停着等翻页，顺手附左键推进 [CTRL:click:0.50,0.72]（按操作键位画像，绝不盲按 space）！' : ''} 句尾附 [EMO:...] [ACT:...]。`,
+              ].join('\n');
+            }
+          } else {
+            const pilotHint = hasPilot
+              ? '你已连着「主播之手」，需要操作可直接附 [CTRL:click:x,y] / [CTRL:key:...] / [CTRL:play]。'
+              : '';
+            const angle = isSameStatic && !hasNewAudio
+              ? '画面暂时没大动，不要重复描述同一件事！顺口接一个短梗或问弹幕一句（1~2 句，20~42 字）即可，绝不水字数！'
               : (scene === 'watch'
-                ? '紧盯此刻的视频画面和最近听到的台词旁白，由你主播本人持续输出高密度吐槽、细节拆解、剧情推理或玩梗互动！'
-                : '紧盯此刻的游戏画面与战况细节，由你主播本人高能推进思路、报点、吐槽难度、立 flag 或跟弹幕拌嘴！'));
-          const prompt = [
-            `[主播实时控场 · 距上句 ${sinceLastDone < 1000 ? 1 : Math.round(sinceLastDone / 1000)}s]`,
-            ...(fmvLedger ? [fmvLedger] : []),
-            ...(vidNote ? [vidNote] : []),
-            ...notes,
-            ...(pausedHint ? [pausedHint] : []),
-            ...(pilotHint ? [pilotHint] : []),
-            `${angle} 绝不重复刚才说过的句式！输出 2~4 句高信息密度快节奏口语（55~110 字），句尾附 [EMO:...] [ACT:...]。`,
-          ].join('\n');
+                ? '紧扣此刻视频画面与台词，利落吐槽或点评（1~2 句，25~55 字）！'
+                : '紧扣游戏画面推进操作或简明解说（1~2 句，22~48 字）！');
+            prompt = [
+              `[主播控场 · 距上句 ${sinceLastDone < 1000 ? 1 : Math.round(sinceLastDone / 1000)}s]`,
+              ...(vidNote ? [vidNote] : []),
+              ...notes,
+              ...(pausedHint ? [pausedHint] : []),
+              ...(pilotHint ? [pilotHint] : []),
+              `${angle} 绝不重复刚才说过的句式！句尾附 [EMO:...] [ACT:...]。`,
+            ].join('\n');
+          }
           const spoken = await cur.engine.speakLivestreamTurn(prompt, { imageParts });
           if (spoken) {
             cur.lastCommentedFrameId = latest.id;
@@ -732,9 +827,9 @@ export function attachLiveWebEndpoint(httpServer, {
             cur.staticRiffCount = isSameStatic && !hasNewAudio ? (cur.staticRiffCount + 1) : 0;
           }
         } else {
-          // 纯杂谈电台模式（未共享屏幕）：高密度主播主线话题推进
-          const prompt = `[电台杂谈主播控场 · 距上句 ${Math.round(sinceLastDone / 1000)}s]
-现在是你的个人弹幕杂谈专场！由你主播本人主动掌控话题方向：抛一个有意思的二次元/游戏/日常脑洞话题、分享你最近练歌的趣事、或者发起一个让弹幕投票/点歌的整活互动！输出 2~4 句高密度紧凑口语（55~105 字），绝不重复上一句，句尾附 [EMO:...] [ACT:...]。`;
+          // 纯杂谈电台模式（未共享屏幕）
+          const prompt = `[电台杂谈控场 · 距上句 ${Math.round(sinceLastDone / 1000)}s]
+现在是你的个人弹幕杂谈时间！抛一个好玩的二次元/游戏/生活短话题或和弹幕轻松互动（2 句干脆口语，30~60 字），绝不啰嗦套话，句尾附 [EMO:...] [ACT:...]。`;
           await cur.engine.speakLivestreamTurn(prompt);
         }
       } finally {
@@ -821,6 +916,9 @@ export function attachLiveWebEndpoint(httpServer, {
           hostname: String(msg.hostname || '').slice(0, 24),
         };
         log(`[live-pilot] 🖐️ 主播之手握手就绪: os=${pilotClient.info.platform} allowClick=${pilotClient.info.allowClick} win=${pilotClient.info.windowTitle || '-'}`);
+        if (pilotClient.info.windowFound && pilotClient.info.windowTitle) {
+          syncGameTitleFromWindow(pilotClient.info.windowTitle);
+        }
         emitToStudio({ type: 'pilot_status', connected: true, enabled: pilotEnabled, info: pilotClient.info });
         syncControlModeToEngine();
       } else if (msg.type === 'pilot_ping') {
@@ -830,6 +928,9 @@ export function attachLiveWebEndpoint(httpServer, {
           pilotClient.info.windowFound = Boolean(msg.windowFound);
           pilotClient.info.windowTitle = String(msg.windowTitle || '');
           pilotClient.info.windowBounds = msg.windowBounds || null;
+          if (pilotClient.info.windowFound && pilotClient.info.windowTitle) {
+            syncGameTitleFromWindow(pilotClient.info.windowTitle);
+          }
           if (prevFound !== pilotClient.info.windowFound || prevTitle !== pilotClient.info.windowTitle) {
             emitToStudio({ type: 'pilot_status', connected: true, enabled: pilotEnabled, info: pilotClient.info });
           }
@@ -1123,6 +1224,8 @@ export function attachLiveWebEndpoint(httpServer, {
           fmvBrain,
           startedAt: Date.now(),
           lastTurnEndedAt: Date.now(),
+          lastSignificantFrameAt: Date.now(),
+          lastPilotActionAt: 0,
           lastWelcomeAt: 0,
           lastCommentedFrameId: 0,
           lastReflexFrameId: 0,
@@ -1194,12 +1297,14 @@ export function attachLiveWebEndpoint(httpServer, {
         if (!activeLive?.vision) return;
         const b64 = String(msg.data || '');
         if (!b64 || b64.length > 950 * 1024) return;
+        const chScore = Number(msg.changeScore || 0);
+        if (chScore >= 0.015) activeLive.lastSignificantFrameAt = Date.now();
         activeLive.vision.pushFrame(Buffer.from(b64, 'base64'), {
           source: 'live-screen',
           label: String(msg.label || '直播舞台画面'),
           width: Number(msg.width || 0),
           height: Number(msg.height || 0),
-          changeScore: Number(msg.changeScore || 0),
+          changeScore: chScore,
           force: Boolean(msg.force),
         });
         return;

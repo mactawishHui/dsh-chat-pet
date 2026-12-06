@@ -384,12 +384,13 @@ export function renderLiveStudioHtml() {
       </div>
     </div>
 
-    <!-- 舞台主操作条：四大舞台源 + 开播 + 录屏 + OBS -->
+    <!-- 舞台主操作条：五大舞台源 + 开播 + 录屏 + OBS -->
     <div id="stageBar">
       <div class="barGroup">
         <button id="btnSrcGame" class="srcBtn pillActive">🎮 自玩游戏</button>
-        <button id="btnSrcVideo" class="srcBtn">🎬 导入视频自控</button>
-        <button id="btnSrcScreen" class="srcBtn">🖥️ 共享电脑画面</button>
+        <button id="btnSrcFmv" class="srcBtn">🕵️ 互动影游</button>
+        <button id="btnSrcVideo" class="srcBtn">🎬 视频自控</button>
+        <button id="btnSrcScreen" class="srcBtn">🖥️ 共享屏幕</button>
         <button id="btnSrcChat" class="srcBtn">💬 纯杂谈</button>
       </div>
       <div class="barGroup">
@@ -422,9 +423,10 @@ export function renderLiveStudioHtml() {
           <div class="field">
             <label>主播定位（全第一人称主体控场）</label>
             <div class="segRow">
-              <button class="sceneBtn pillActive" data-scene="game">🎮 主播打游戏</button>
-              <button class="sceneBtn" data-scene="watch">🎬 主播刷视频</button>
-              <button class="sceneBtn" data-scene="chat">💬 主播杂谈</button>
+              <button class="sceneBtn pillActive" data-scene="game">🎮 游戏</button>
+              <button class="sceneBtn" data-scene="fmv">🕵️ 互动影游</button>
+              <button class="sceneBtn" data-scene="watch">🎬 刷视频</button>
+              <button class="sceneBtn" data-scene="chat">💬 杂谈</button>
             </div>
           </div>
           <div class="field">
@@ -460,6 +462,20 @@ export function renderLiveStudioHtml() {
           <div class="toggleRow">
             <span>🔊 共享桌面时网页监听（本地视频自动开声）</span>
             <input id="chkPreviewAudio" type="checkbox" />
+          </div>
+        </div>
+
+        <div id="fmvCard" class="card" style="display:none">
+          <div class="cardTitle"><span>🕵️ 互动影游快反 & 剧情账本</span><button id="btnClearFmvMem" class="sm">清空账本</button></div>
+          <div class="toggleRow">
+            <span>⚡ 说话中并行快反抢点（倒计时选项/QTE）</span>
+            <input id="chkFmvReflex" type="checkbox" checked />
+          </div>
+          <div class="hint" style="color:#93c5fd">
+            已自动给 AI 大脑叠加观众不可见的 10×10 隐形坐标刻度网，防点歪！
+          </div>
+          <div id="fmvLedgerBox" class="hint" style="background:#080d1a;border:1px solid var(--line);border-radius:8px;padding:7px;max-height:110px;overflow-y:auto">
+            等待剧情推进与抉择记录…
           </div>
         </div>
 
@@ -657,6 +673,7 @@ let cachedOverlayToken = overlayTokenParam;
 let sourceMode = 'builtin_game'; // builtin_game | local_video | screen | chat
 let pilotConnected = false;
 let pilotEnabled = true;
+let pilotInfo = null;
 
 let screenStream = null;
 let localVideoUrl = '';
@@ -1282,7 +1299,7 @@ function applyAvatarConfig(cfg) {
 }
 
 function updateBadgeLiveState(live, title, scene) {
-  const sceneMap = { game: '🎮 主播打游戏', watch: '🎬 主播刷视频', chat: '💬 主播杂谈' };
+  const sceneMap = { game: '🎮 主播打游戏', fmv: '🕵️ 互动影游', watch: '🎬 主播刷视频', chat: '💬 主播杂谈' };
   $('hudLiveTag').classList.toggle('on', Boolean(live));
   $('hudLiveDot').classList.toggle('live', Boolean(live));
   $('hudLiveWord').textContent = live ? 'LIVE' : 'STANDBY';
@@ -1875,11 +1892,27 @@ if (!isOverlayMode) {
   function updateControlStatusUi() {
     const dot = $('ctrlDot'), txt = $('ctrlStatusText'), badge = $('pilotBadge'), info = $('ctrlInfoText');
     $('pilotKillRow').style.display = pilotConnected ? 'flex' : 'none';
+    $('fmvCard').style.display = sourceMode === 'fmv' ? 'flex' : 'none';
+    const winTag = pilotInfo?.windowFound && pilotInfo?.windowTitle
+      ? (' · 已锁窗口「' + pilotInfo.windowTitle.slice(0, 12) + '」' + (pilotInfo.windowBounds ? ('(' + pilotInfo.windowBounds.w + '×' + pilotInfo.windowBounds.h + ')') : ''))
+      : '';
     if (sourceMode === 'builtin_game') {
       dot.className = 'dot ok';
       txt.textContent = '🎮 小鲸鲸自玩: ' + activeGame.toUpperCase();
       badge.textContent = '内置自玩中'; badge.style.color = '#86efac';
       info.innerHTML = '当前为 <b>内置自玩游戏</b>：小鲸鲸亲自操作盘面并高能解说，无需任何人代点！';
+    } else if (sourceMode === 'fmv') {
+      if (pilotConnected) {
+        dot.className = pilotEnabled ? 'dot ok' : 'dot warn';
+        txt.textContent = pilotEnabled ? ('🕵️ 影游双脑接管' + (pilotInfo?.windowFound ? '·锁窗' : '')) : '⏸️ 影游操控已暂停';
+        badge.textContent = pilotEnabled ? '快反+主播之手就绪' : '操控已暂停'; badge.style.color = pilotEnabled ? '#86efac' : '#fcd34d';
+        info.innerHTML = '已开启 <b>互动影游双脑模式</b>' + winTag + '：说话中也能并行抢点倒计时选项、QTE 与坏结局重选！';
+      } else {
+        dot.className = screenStream ? 'dot warn' : 'dot';
+        txt.textContent = screenStream ? '🕵️ 影游演练(未连鼠标)' : '🕵️ 请共享游戏窗口';
+        badge.textContent = '等待主播之手'; badge.style.color = '#fcd34d';
+        info.innerHTML = '请共享 Steam《隐形守护者》窗口，并在 Windows PowerShell 运行「🎬 操控/OBS」里的 <b>主播之手命令</b> 即可自动抢点！';
+      }
     } else if (sourceMode === 'local_video') {
       dot.className = 'dot ok';
       txt.textContent = '🎬 主播自控视频';
@@ -1890,7 +1923,7 @@ if (!isOverlayMode) {
         dot.className = pilotEnabled ? 'dot ok' : 'dot warn';
         txt.textContent = pilotEnabled ? '🖐️ 主播之手已接管' : '⏸️ 主播之手已暂停';
         badge.textContent = pilotEnabled ? '主播之手在线' : '操控已暂停'; badge.style.color = pilotEnabled ? '#86efac' : '#fcd34d';
-        info.innerHTML = '已连接本机 <b>主播之手</b>：小鲸鲸可亲手控制电脑里的 B 站播放器与桌面游戏！';
+        info.innerHTML = '已连接本机 <b>主播之手</b>' + winTag + '：小鲸鲸可亲手控制电脑里的 B 站播放器与桌面游戏！';
       } else {
         dot.className = screenStream ? 'dot ok' : 'dot warn';
         txt.textContent = screenStream ? '🖥️ 450ms高速盯屏' : '🖥️ 请选择共享画面';
@@ -1908,24 +1941,28 @@ if (!isOverlayMode) {
   function setSourceMode(mode) {
     sourceMode = mode;
     document.querySelectorAll('.srcBtn').forEach((b) => b.classList.remove('pillActive'));
-    const btnMap = { builtin_game: 'btnSrcGame', local_video: 'btnSrcVideo', screen: 'btnSrcScreen', chat: 'btnSrcChat' };
+    const btnMap = { builtin_game: 'btnSrcGame', fmv: 'btnSrcFmv', local_video: 'btnSrcVideo', screen: 'btnSrcScreen', chat: 'btnSrcChat' };
     $(btnMap[mode])?.classList.add('pillActive');
 
+    const isVidSource = mode === 'screen' || mode === 'fmv';
     $('gameStageWrap').classList.toggle('active', mode === 'builtin_game');
-    $('studioBackdrop').classList.toggle('hidden', mode !== 'chat' && !(mode === 'screen' && !screenStream) && !(mode === 'local_video' && !localVideoUrl));
-    $('screenVideo').classList.toggle('active', (mode === 'screen' && Boolean(screenStream)) || (mode === 'local_video' && Boolean(localVideoUrl)));
+    $('studioBackdrop').classList.toggle('hidden', mode !== 'chat' && !(isVidSource && !screenStream) && !(mode === 'local_video' && !localVideoUrl));
+    $('screenVideo').classList.toggle('active', (isVidSource && Boolean(screenStream)) || (mode === 'local_video' && Boolean(localVideoUrl)));
 
     if (mode === 'builtin_game') {
       selectSceneBtn('game');
       renderBuiltinGame();
       syncGameStateToServer();
+    } else if (mode === 'fmv') {
+      if ($('inpTitle').value.includes('2048')) $('inpTitle').value = '小鲸鲸实况《隐形守护者》· 生死抉择！';
+      selectSceneBtn('fmv');
     } else if (mode === 'local_video') {
       selectSceneBtn('watch');
     } else if (mode === 'chat') {
       selectSceneBtn('chat');
     }
     if (ws?.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'source_mode', mode }));
+      ws.send(JSON.stringify({ type: 'source_mode', mode, fmvTitle: '《隐形守护者》' }));
     }
     updateControlStatusUi();
   }
@@ -1939,17 +1976,28 @@ if (!isOverlayMode) {
     stopScreenShare(false);
     setSourceMode('builtin_game');
   });
+  $('btnSrcFmv').addEventListener('click', () => {
+    setSourceMode('fmv');
+    if (!screenStream) toggleScreenShare('fmv');
+  });
   $('btnSrcVideo').addEventListener('click', () => {
     $('inpLocalVideo').click();
   });
   $('btnSrcScreen').addEventListener('click', () => {
     setSourceMode('screen');
-    if (!screenStream) toggleScreenShare();
+    if (!screenStream) toggleScreenShare('screen');
   });
   $('btnSrcChat').addEventListener('click', () => {
     stopScreenShare(false);
     stopLocalVideo();
     setSourceMode('chat');
+  });
+  $('chkFmvReflex').addEventListener('change', () => {
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'fmv_toggle_reflex', enabled: $('chkFmvReflex').checked }));
+  });
+  $('btnClearFmvMem').addEventListener('click', () => {
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'fmv_clear_memory' }));
+    $('fmvLedgerBox').textContent = '剧情推理账本已清空，准备开启新章节！';
   });
 
   // =========================================================================
@@ -2130,7 +2178,7 @@ if (!isOverlayMode) {
   $('inpTitle').addEventListener('change', pushConfigUpdate);
   $('inpTopicHint').addEventListener('change', pushConfigUpdate);
   $('chkAutoComment').addEventListener('change', pushConfigUpdate);
-  $('chkPreviewAudio').addEventListener('change', () => { if (sourceMode === 'screen') $('screenVideo').muted = !$('chkPreviewAudio').checked; });
+  $('chkPreviewAudio').addEventListener('change', () => { if (sourceMode === 'screen' || sourceMode === 'fmv') $('screenVideo').muted = !$('chkPreviewAudio').checked; });
 
   $('btnPilotToggle').addEventListener('click', () => {
     pilotEnabled = !pilotEnabled;
@@ -2211,9 +2259,41 @@ if (!isOverlayMode) {
     setTimeout(() => captureAndSendScreenFrame(true), 250);
   }
 
+  function drawInvisibleAiGrid(ctx, cw, ch) {
+    // 只画在发给 AI 大脑的离屏 JPEG 上（观众画面、OBS 与录屏 100% 干净无网格！）
+    ctx.save();
+    ctx.lineWidth = 1;
+    ctx.font = 'bold 11px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 1; i <= 9; i++) {
+      const f = i / 10;
+      const x = Math.round(cw * f) + 0.5;
+      const y = Math.round(ch * f) + 0.5;
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.36)';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ch); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(cw, y); ctx.stroke();
+      ctx.setLineDash([]);
+      const lbl = f.toFixed(1);
+      // 刻度文字正居中压在对应虚线上，配半透明深底防误读偏移
+      const drawBadge = (bx, by) => {
+        ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
+        ctx.fillRect(bx - 12, by - 6, 24, 12);
+        ctx.fillStyle = 'rgba(125, 211, 252, 0.96)';
+        ctx.fillText(lbl, bx, by);
+      };
+      drawBadge(x, 8);
+      drawBadge(x, ch - 8);
+      drawBadge(14, y);
+      drawBadge(cw - 14, y);
+    }
+    ctx.restore();
+  }
+
   function captureAndSendScreenFrame(force = false) {
     if (!isLive || !ws || ws.readyState !== WebSocket.OPEN) return;
-    if (sourceMode !== 'screen' && sourceMode !== 'local_video') return;
+    if (sourceMode !== 'screen' && sourceMode !== 'fmv' && sourceMode !== 'local_video') return;
     const vid = $('screenVideo');
     if (vid.readyState < 2 || !vid.videoWidth || !vid.videoHeight) return;
     diffCtx.drawImage(vid, 0, 0, 16, 9);
@@ -2227,26 +2307,29 @@ if (!isOverlayMode) {
       changeScore = Math.min(1, diff / (144 * 255));
     }
     const now = Date.now();
-    if (!force && changeScore < 0.032 && now - lastFrameSentAt < 4200) return;
+    const minDiff = sourceMode === 'fmv' ? 0.018 : 0.032;
+    const maxGap = sourceMode === 'fmv' ? 2200 : 4200;
+    if (!force && changeScore < minDiff && now - lastFrameSentAt < maxGap) return;
     prevLumaGrid = luma; lastFrameSentAt = now;
     const scale = Math.min(1, 960 / vid.videoWidth);
     const cw = Math.max(320, Math.round(vid.videoWidth * scale));
     const ch = Math.max(180, Math.round(vid.videoHeight * scale));
     if (snapCanvas.width !== cw || snapCanvas.height !== ch) { snapCanvas.width = cw; snapCanvas.height = ch; }
     snapCtx.drawImage(vid, 0, 0, cw, ch);
-    const b64 = snapCanvas.toDataURL('image/jpeg', 0.74).split(',')[1] || '';
+    if (sourceMode === 'fmv') drawInvisibleAiGrid(snapCtx, cw, ch);
+    const b64 = snapCanvas.toDataURL('image/jpeg', sourceMode === 'fmv' ? 0.78 : 0.74).split(',')[1] || '';
     if (!b64) return;
     try {
       ws.send(JSON.stringify({
         type: 'frame', data: b64, width: cw, height: ch,
         changeScore: Number(changeScore.toFixed(4)),
-        label: sourceMode === 'local_video' ? ('舞台视频《' + localVideoTitle + '》') : '直播共享电脑画面',
+        label: sourceMode === 'fmv' ? '互动影游实时画面(带10x10坐标标尺)' : (sourceMode === 'local_video' ? ('舞台视频《' + localVideoTitle + '》') : '直播共享电脑画面'),
         force,
       }));
     } catch {}
   }
 
-  async function toggleScreenShare() {
+  async function toggleScreenShare(targetMode = 'screen') {
     if (screenStream) { stopScreenShare(true); return; }
     try {
       stopLocalVideo();
@@ -2273,15 +2356,17 @@ if (!isOverlayMode) {
         const src = captureCtx.createMediaStreamSource(aStream);
         const proc = captureCtx.createScriptProcessor(4096, 1, 1);
         const silentGain = captureCtx.createGain(); silentGain.gain.value = 0;
-        proc.onaudioprocess = (e) => { if (isLive && sourceMode === 'screen') sendTaggedPcm(2, downsampleToPcm16k(e.inputBuffer.getChannelData(0), captureCtx.sampleRate)); };
+        proc.onaudioprocess = (e) => { if (isLive && (sourceMode === 'screen' || sourceMode === 'fmv')) sendTaggedPcm(2, downsampleToPcm16k(e.inputBuffer.getChannelData(0), captureCtx.sampleRate)); };
         src.connect(proc); proc.connect(silentGain); silentGain.connect(captureCtx.destination);
         screenAudioNode = { src, proc, silentGain };
         ensurePlayAudio();
         try { recScreenSource = playCtx.createMediaStreamSource(aStream); recScreenSource.connect(recAudioDest); } catch {}
       }
-      setSourceMode('screen');
+      setSourceMode(targetMode === 'fmv' ? 'fmv' : 'screen');
       startFastFrameSampler();
-      toast(aTracks.length ? '🖥️ 电脑画面 + 独立音轨已共享（450ms 高速盯屏）' : '🖥️ 电脑画面已共享');
+      toast(targetMode === 'fmv'
+        ? '🕵️ 已进入互动影游双脑模式（带隐形坐标网格 + 450ms 快反扫描）！'
+        : (aTracks.length ? '🖥️ 电脑画面 + 独立音轨已共享（450ms 高速盯屏）' : '🖥️ 电脑画面已共享'));
     } catch (err) {
       if (err?.name !== 'NotAllowedError') toast('共享画面失败: ' + (err?.message || err));
     }
@@ -2290,9 +2375,9 @@ if (!isOverlayMode) {
   function stopScreenShare(notify = true) {
     if (frameSamplerTimer && sourceMode !== 'local_video') { clearInterval(frameSamplerTimer); frameSamplerTimer = null; }
     if (screenAudioNode) { try { screenAudioNode.src.disconnect(); screenAudioNode.proc.disconnect(); screenAudioNode.silentGain.disconnect(); } catch {} screenAudioNode = null; }
-    if (recScreenSource && sourceMode === 'screen') { try { recScreenSource.disconnect(); } catch {} recScreenSource = null; }
+    if (recScreenSource && (sourceMode === 'screen' || sourceMode === 'fmv')) { try { recScreenSource.disconnect(); } catch {} recScreenSource = null; }
     if (screenStream) { screenStream.getTracks().forEach((t) => t.stop()); screenStream = null; }
-    if (sourceMode === 'screen') {
+    if (sourceMode === 'screen' || sourceMode === 'fmv') {
       const vid = $('screenVideo'); vid.srcObject = null; vid.classList.remove('active');
       $('studioBackdrop').classList.remove('hidden');
       updateControlStatusUi();
@@ -2311,7 +2396,7 @@ if (!isOverlayMode) {
 
     if (sourceMode === 'builtin_game') {
       try { recCtx.drawImage(gCanvas, 0, 0, W, H); } catch {}
-    } else if (sourceMode === 'screen' || sourceMode === 'local_video') {
+    } else if (sourceMode === 'screen' || sourceMode === 'fmv' || sourceMode === 'local_video') {
       const vid = $('screenVideo');
       if (vid.readyState >= 2 && vid.videoWidth > 0) {
         const s = Math.min(W / vid.videoWidth, H / vid.videoHeight);
@@ -2467,6 +2552,15 @@ if (!isOverlayMode) {
     requestAnimationFrame(() => el.classList.add('pop'));
   }
 
+  function renderFmvLedger(mem) {
+    if (!mem) return;
+    const lines = [];
+    if (mem.recentChoices?.length) lines.push('🎯 近期抉择：' + mem.recentChoices.slice(-4).map((c) => '「' + c.label + '」').join(' → '));
+    if (mem.deadEnds?.length) lines.push('💀 已踩死局：' + mem.deadEnds.slice(-3).map((d) => d.note).join('；'));
+    if (mem.plotBeats?.length) lines.push('📖 剧情脉络：' + mem.plotBeats.slice(-4).map((p) => p.text).join(' → '));
+    $('fmvLedgerBox').textContent = lines.length ? lines.join(' | ') : '等待剧情推进与抉择记录…';
+  }
+
   function connectStudioWs() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     ws = new WebSocket(proto + '//' + location.host + '/ws/live');
@@ -2482,12 +2576,12 @@ if (!isOverlayMode) {
       if (m.type === 'hello') {
         if (m.overlayToken) { cachedOverlayToken = m.overlayToken; renderObsUrl(); }
         if (m.room?.roomInfo) { $('inpRoomId').value = String(m.room.roomInfo.roomId); updateRoomUi({ state: m.room.connected ? 'connected' : 'disconnected', ...m.room }); }
-        if (m.pilot) { pilotConnected = Boolean(m.pilot.connected); pilotEnabled = m.pilot.enabled !== false; updateControlStatusUi(); }
+        if (m.pilot) { pilotConnected = Boolean(m.pilot.connected); pilotEnabled = m.pilot.enabled !== false; pilotInfo = m.pilot.info || null; updateControlStatusUi(); }
         if (m.live) setLiveUi(true);
       } else if (m.type === 'started') {
         setLiveUi(true);
         if (sourceMode === 'builtin_game') syncGameStateToServer();
-        else if (sourceMode === 'screen' || sourceMode === 'local_video') setTimeout(() => captureAndSendScreenFrame(true), 250);
+        else if (sourceMode === 'screen' || sourceMode === 'fmv' || sourceMode === 'local_video') setTimeout(() => captureAndSendScreenFrame(true), 250);
         toast('🔴 已开播！小鲸鲸已接管舞台自主控场');
       } else if (m.type === 'stopped') {
         setLiveUi(false); toast('⏹️ 已结束本场直播');
@@ -2508,8 +2602,20 @@ if (!isOverlayMode) {
       } else if (m.type === 'pilot_status') {
         pilotConnected = Boolean(m.connected);
         pilotEnabled = m.enabled !== false;
+        pilotInfo = m.info || null;
         updateControlStatusUi();
-        if (pilotConnected) toast('🖐️ 本机「主播之手」控制器已连接！');
+        if (pilotConnected) toast('🖐️ 主播之手已连接' + (pilotInfo?.windowFound ? ('并锁定窗口「' + pilotInfo.windowTitle + '」') : '！'));
+      } else if (m.type === 'fmv_memory') {
+        renderFmvLedger(m.memory);
+      } else if (m.type === 'fmv_decision' && m.decision) {
+        const d = m.decision;
+        const coordStr = Number.isFinite(d.x) ? (' (' + Math.round(d.x * 100) + '%,' + Math.round(d.y * 100) + '%)') : '';
+        const tag = d.kind === 'dead_end' ? '💀 死局重选' : (d.kind === 'qte' ? '⚡ QTE救场' : '🎯 影游选分支');
+        const msgText = tag + '：「' + d.label + '」' + coordStr + (m.executed ? '' : (' [' + (m.skipReason || '未点击') + ']'));
+        flashAiAction(msgText);
+        appendConsoleLog(tag, '小鲸鲸快反(' + (d.ms || 0) + 'ms)', '「' + d.label + '」' + (d.reason ? (' — ' + d.reason) : ''), 'act');
+        if (Number.isFinite(d.x) && Number.isFinite(d.y)) showPilotClickRipple(d.x, d.y);
+        if (m.memory) renderFmvLedger(m.memory);
       } else if (m.type === 'pilot_action') {
         const desc = m.skipped ? ('⛔ 未执行(' + m.reason + ')') : ('🖐️ 主播操作：' + m.action + (m.key ? ' [' + m.key + ']' : '') + (m.x !== undefined ? (' (' + Math.round(m.x * 100) + '%,' + Math.round(m.y * 100) + '%)') : ''));
         flashAiAction(desc);
@@ -2592,7 +2698,7 @@ if (!isOverlayMode) {
     const text = $('inpCue').value.trim();
     if (!text) return;
     if (!isLive || ws?.readyState !== WebSocket.OPEN) { toast('请先点「开始直播」再发耳返'); return; }
-    ws.send(JSON.stringify({ type: 'director_cue', text, withScreen: sourceMode === 'screen' || sourceMode === 'local_video' }));
+    ws.send(JSON.stringify({ type: 'director_cue', text, withScreen: sourceMode === 'screen' || sourceMode === 'fmv' || sourceMode === 'local_video' }));
     appendConsoleLog('🎧 耳返', '导播', text);
     $('inpCue').value = '';
   }
@@ -2647,7 +2753,7 @@ if (!isOverlayMode) {
     }
     if (tokRes?.overlayToken) { cachedOverlayToken = tokRes.overlayToken; renderObsUrl(); }
     const gTok = gTokRes?.token || '<你的GameToken>';
-    $('pilotCmdBox').textContent = 'node pet-live-pilot.mjs --portal ' + location.origin + ' --token ' + gTok + ' --allow-click --insecure';
+    $('pilotCmdBox').textContent = 'node pet-live-pilot.mjs --portal ' + location.origin + ' --token ' + gTok + ' --window "隐形守护者|Invisible" --allow-click --insecure';
   }
 
   $('btnLogin').addEventListener('click', async () => {

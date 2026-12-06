@@ -940,7 +940,7 @@ export class RealtimeCallEngine {
     this._startWatchdog();
 
     // 立即用她的声音先打声招呼，同时悄悄把上下文喂进会话
-    const sceneLabelMap = { game: '亲自上阵打游戏冲关', watch: '带大家刷视频审判吐槽', chat: '高能弹幕杂谈电台' };
+    const sceneLabelMap = { game: '亲自上阵打游戏冲关', fmv: '亲自玩互动影游做生死抉择', watch: '带大家刷视频审判吐槽', chat: '高能弹幕杂谈电台' };
     const sceneDesc = sceneLabelMap[this.livestreamConfig.scene] || '亲自控场整活直播';
     const greetPrompt = this.isLivestream
       ? [
@@ -1049,6 +1049,7 @@ export class RealtimeCallEngine {
     if (this.isLivestream) {
       const sceneMap = {
         game: '【游戏主播主体】你就是正在亲自上阵打游戏的主播本人！全程第一人称主控全局（“我看下这局怎么打 / 我先冲这波 / 卧槽差点给我秒了 / 弹幕别急着指挥我有我的打法！”），绝不要当旁观捧哏或说“你打得不错/陪你玩”！',
+        fmv: '【互动影游主播主体（如《隐形守护者》）】你就是亲自扮演主角做生死抉择的主播本人！全程第一人称代入推理（“这老狐狸肯定在试探我！我刚才果断选了… / 卧槽差点倒计时没点上 / 啊啊啊又进死神降临了，我这就点重选换另一条线！”），结合画面细节、字幕和通道 2 演员配音台词拆解阴谋、站队立 Flag、跟弹幕对赌，绝不客套或当旁观者！',
         watch: '【视频/追番主播主体】你就是正在带全直播间刷视频审判的主播本人！全程第一人称控场（“今天我特意挑了这个带大家看看 / 等等我先暂停一下你们看这帧 / 我赌五毛下面肯定反转！”），主动点评、拆解细节、吐槽剧情、带动弹幕节奏，绝不要说“陪你看”！',
         chat: '【电台杂谈主播主体】你就是掌控整场话题节奏的王牌二次元主播！主动抛猛料、立 flag、跟弹幕互怼玩梗、发起投票、随时接点歌，绝不冷场、绝不等别人喂话！',
       };
@@ -1065,7 +1066,9 @@ ${this.livestreamConfig.controlSpec || '- 2048: [PLAY:up] / [PLAY:down] / [PLAY:
         desktop_pilot: `【你已连接「主播之手」桌面控制器，可以直接操控游戏/B站网页！】
 你可以在说话同时附带精准指令控制电脑画面（绝不念出）：
 - 视频/网页操控：[CTRL:pause] / [CTRL:play] / [CTRL:back] / [CTRL:forward] / [CTRL:scroll_down] / [CTRL:scroll_up]
-- 游戏按键与点击：[CTRL:key:space|enter|escape|up|down|left|right|w|a|s|d|e|q|1..9]、[CTRL:hold:w:500]、[CTRL:click:0.50,0.65]（归一化坐标 0.00~1.00，左上 0,0，右下 1,1）`,
+- 游戏按键与点击：[CTRL:key:space|enter|escape|up|down|left|right|w|a|s|d|e|q|1..9]、[CTRL:hold:w:500]、[CTRL:click:0.50,0.65]（归一化坐标 0.00~1.00，左上 0,0，右下 1,1）、QTE 连点 [CTRL:rapid_click:0.50,0.50:6] 或连按 [CTRL:mash:space:6]`,
+        fmv_pilot: `【互动影游专属双脑模式已就绪！】
+你拥有专门的「后台快反视觉大脑」与 Windows Steam「主播之手」：即使你嘴上正在说话，后台看到限时选项/QTE/死神降临也会自动第一时间帮你抢点，随后立刻通知你刚刚点了什么；你也可以在需要时主动附 [CTRL:click:x,y] / [CTRL:rapid_click:x,y:6] / [CTRL:mash:space:6] / [CTRL:key:space] 亲手操作！`,
         game_hub: `【你已直连游戏大脑 (Minecraft / Steam Neuro-SDK)！】
 你就是游戏里的主角玩家！持续用 [GAME:简洁具体动作指令] 自己做决策、推进游戏目标，边打边高能解说！`,
       };
@@ -1599,7 +1602,7 @@ ${this.livestreamConfig.controlSpec || '- 2048: [PLAY:up] / [PLAY:down] / [PLAY:
   updateLivestreamConfig(patch = {}) {
     if (!patch || typeof patch !== 'object') return this.livestreamConfig;
     if (patch.title !== undefined) this.livestreamConfig.title = String(patch.title || '').trim() || this.livestreamConfig.title;
-    if (patch.scene !== undefined && ['game', 'watch', 'chat'].includes(String(patch.scene))) {
+    if (patch.scene !== undefined && ['game', 'fmv', 'watch', 'chat'].includes(String(patch.scene))) {
       this.livestreamConfig.scene = String(patch.scene);
     }
     if (patch.pace !== undefined && ['lively', 'normal', 'chill'].includes(String(patch.pace))) {

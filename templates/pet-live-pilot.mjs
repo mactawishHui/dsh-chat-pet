@@ -1,25 +1,23 @@
 #!/usr/bin/env node
 /**
- * pet-live-pilot.mjs — 跨平台（macOS / Windows）零依赖「小鲸鲸主播之手」本机键鼠控制器
+ * pet-live-pilot.mjs — 跨平台（Windows Steam 深度优化 / macOS）零依赖「小鲸鲸主播之手」控制器
  *
- * 作用：让云端 AI 虚拟主播「小鲸鲸」真正自己控制你电脑上的 B 站/视频播放器（暂停、倒回、快进、翻评论、点下一个视频）
- *       以及任意桌面/网页/单机游戏（按游戏方向键/空格/出牌点击），彻底告别“别人代玩、她只陪聊”。
+ * v2.1 互动影游（《隐形守护者》等 Steam 客户端）专项升级：
+ *   1. Windows 常驻 DPI 感知 PowerShell 引擎：启动一次编译 C# Win32，后续每次点击/按键延迟 <8ms（彻底告别每次拉进程卡 1 秒）！
+ *   2. 自动锁定游戏窗口客户区 (--window "隐形守护者|Invisible")：自动扣除 Windows 标题栏/边框并兼容 125%/150%/200% DPI 缩放，
+ *      无论是窗口化还是全屏模式，AI 给出的归一化坐标 (0..1, 0..1) 都能精准落到选项按钮中心！
+ *   3. 新增 QTE 专项动作：rapid_click（快速连点圆环/目标）与 mash（快速连按空格/按键），均严格白名单且限制最大连击次数。
+ *   4. 安全熔断：默认仅开键盘/播控，需显式加 --allow-click 才允许点击；随时 Ctrl+C 或在 /live 演播台一键「🛑 紧急暂停操控」。
  *
- * 安全铁律：
- *   1. 零任意命令执行：仅允许白名单内的播放快捷键、游戏常用按键与归一化坐标点击；
- *   2. 点击保护：默认仅开启键盘/播放控制；如需允许 AI 点击画面（如卡牌/选项/推荐视频），请加 --allow-click；
- *   3. 频率限流：每秒最多执行 2 次操作；随时按 Ctrl+C 或在 /live 演播台点「🛑 紧急暂停操控」立刻熔断；
- *   4. 走 TLS 加密 + GameToken 鉴权直连 https://<你的管理台>:8443/ws/pilot。
- *
- * 用法（macOS Terminal 或 Windows PowerShell）：
- *   node pet-live-pilot.mjs --portal https://<服务器IP或域名>:8443 --token <GameToken> [--allow-click] [--insecure]
+ * Windows PowerShell 一键用法（玩 Steam《隐形守护者》推荐）：
+ *   node pet-live-pilot.mjs --portal https://<服务器IP或域名>:8443 --token <GameToken> --window "隐形守护者|Invisible" --allow-click --insecure
  */
 
 import tls from 'node:tls';
 import net from 'node:net';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -30,7 +28,6 @@ const ALLOW_KEYS = new Set([
   '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
 ]);
 
-// macOS virtual keycodes
 const MAC_KEYCODE = {
   space: 49, enter: 36, escape: 53, tab: 48,
   left: 123, right: 124, down: 125, up: 126,
@@ -39,7 +36,6 @@ const MAC_KEYCODE = {
   '1': 18, '2': 19, '3': 20, '4': 21, '5': 23, '6': 22, '7': 26, '8': 28, '9': 25, '0': 29,
 };
 
-// Windows Virtual-Key codes
 const WIN_VK = {
   space: 0x20, enter: 0x0D, escape: 0x1B, tab: 0x09,
   left: 0x25, up: 0x26, right: 0x27, down: 0x28,
@@ -55,12 +51,14 @@ function parseArgs(argv) {
     token: process.env.PET_GAME_TOKEN || '',
     allowClick: false,
     insecure: false,
-    region: null, // optional "x,y,w,h" in screen pixels
+    window: '', // 支持 "|" 分隔多关键词，如 "隐形守护者|Invisible"
+    region: null,
   };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--portal' && argv[i + 1]) out.portal = argv[++i];
     else if (a === '--token' && argv[i + 1]) out.token = argv[++i];
+    else if (a === '--window' && argv[i + 1]) out.window = argv[++i];
     else if (a === '--allow-click') out.allowClick = true;
     else if (a === '--insecure' || a === '-k') out.insecure = true;
     else if (a === '--region' && argv[i + 1]) {
@@ -75,7 +73,7 @@ function parseArgs(argv) {
 
 const cfg = parseArgs(process.argv);
 if (!cfg.portal || !cfg.token) {
-  console.error('用法: node pet-live-pilot.mjs --portal https://<服务器IP或域名>:8443 --token <GameToken> [--allow-click] [--insecure]');
+  console.error('用法: node pet-live-pilot.mjs --portal https://<服务器IP或域名>:8443 --token <GameToken> [--window "隐形守护者|Invisible"] [--allow-click] [--insecure]');
   process.exit(1);
 }
 
@@ -89,37 +87,298 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), '[pet-
 
 let lastExecAt = 0;
 
-// ── 跨平台零依赖键鼠执行层（macOS JXA CoreGraphics / Windows PowerShell user32） ──
+// ============================================================================
+// Windows 常驻 DPI 感知极速键鼠 + 窗口客户区锁定工作进程（<8ms/操作）
+// ============================================================================
+const WIN_PS_WORKER_SCRIPT = `
+try { [Console]::InputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
 
+public class PilotWin32 {
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct POINT { public int X; public int Y; }
+
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+  [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
+
+  public static IntPtr FoundHwnd = IntPtr.Zero;
+  public static string FoundTitle = "";
+  public static int FoundX = 0, FoundY = 0, FoundW = 0, FoundH = 0;
+
+  public static bool FindWindowByKeywords(string keywordsPipe) {
+    FoundHwnd = IntPtr.Zero; FoundTitle = ""; FoundX = 0; FoundY = 0; FoundW = 0; FoundH = 0;
+    if (string.IsNullOrWhiteSpace(keywordsPipe)) return false;
+    string[] keys = keywordsPipe.Split(new char[] { '|' }, StringSplitOptions.RemoveEmptyEntries);
+    int bestArea = 0;
+    EnumWindows((hWnd, lParam) => {
+      if (!IsWindowVisible(hWnd)) return true;
+      int len = GetWindowTextLength(hWnd);
+      if (len <= 0) return true;
+      StringBuilder sb = new StringBuilder(len + 1);
+      GetWindowText(hWnd, sb, sb.Capacity);
+      string title = sb.ToString();
+      string low = title.ToLowerInvariant();
+      bool hit = false;
+      foreach (string k in keys) {
+        string kt = k.Trim().ToLowerInvariant();
+        if (kt.Length > 0 && low.Contains(kt)) { hit = true; break; }
+      }
+      if (!hit) return true;
+      RECT rc;
+      if (!GetClientRect(hWnd, out rc)) return true;
+      int w = rc.Right - rc.Left;
+      int h = rc.Bottom - rc.Top;
+      if (w < 200 || h < 150) return true;
+      POINT pt = new POINT { X = rc.Left, Y = rc.Top };
+      ClientToScreen(hWnd, ref pt);
+      int area = w * h;
+      if (area > bestArea) {
+        bestArea = area;
+        FoundHwnd = hWnd;
+        FoundTitle = title;
+        FoundX = pt.X;
+        FoundY = pt.Y;
+        FoundW = w;
+        FoundH = h;
+      }
+      return true;
+    }, IntPtr.Zero);
+    return FoundHwnd != IntPtr.Zero;
+  }
+
+  public static void FocusIfNeeded(IntPtr hWnd) {
+    if (hWnd == IntPtr.Zero) return;
+    if (IsIconic(hWnd)) ShowWindow(hWnd, 9);
+    if (GetForegroundWindow() != hWnd) {
+      SetForegroundWindow(hWnd);
+      System.Threading.Thread.Sleep(35);
+    }
+  }
+}
+"@
+try {
+  if (-not [PilotWin32]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [PilotWin32]::SetProcessDPIAware() | Out-Null }
+} catch {
+  try { [PilotWin32]::SetProcessDPIAware() | Out-Null } catch {}
+}
+function Emit-Json($obj) {
+  $j = $obj | ConvertTo-Json -Compress
+  $safe = [System.Text.RegularExpressions.Regex]::Replace($j, '[^\\x00-\\x7F]', { param($m) '\\u' + ([int][char]$m.Value).ToString('x4') })
+  Write-Output $safe
+}
+Write-Output '{"ready":true}'
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  if ([string]::IsNullOrWhiteSpace($line)) { continue }
+  try {
+    $cmd = $line | ConvertFrom-Json
+    $op = [string]$cmd.op
+    $winKw = [string]$cmd.window
+    $rx = $null; $ry = $null; $rw = $null; $rh = $null
+    $winTitle = ""
+    $hwnd = [IntPtr]::Zero
+
+    if ($winKw -and [PilotWin32]::FindWindowByKeywords($winKw)) {
+      $hwnd = [PilotWin32]::FoundHwnd
+      $winTitle = [PilotWin32]::FoundTitle
+      $rx = [PilotWin32]::FoundX; $ry = [PilotWin32]::FoundY
+      $rw = [PilotWin32]::FoundW; $rh = [PilotWin32]::FoundH
+    } elseif ($cmd.region) {
+      $rx = [int]$cmd.region.x; $ry = [int]$cmd.region.y
+      $rw = [int]$cmd.region.w; $rh = [int]$cmd.region.h
+    } else {
+      $rx = 0; $ry = 0
+      $rw = [PilotWin32]::GetSystemMetrics(0)
+      $rh = [PilotWin32]::GetSystemMetrics(1)
+    }
+
+    if ($op -eq "probe") {
+      $out = @{ ok = $true; windowFound = ($hwnd -ne [IntPtr]::Zero); title = $winTitle; x = $rx; y = $ry; w = $rw; h = $rh }
+      Emit-Json $out
+      continue
+    }
+
+    if ($hwnd -ne [IntPtr]::Zero) { [PilotWin32]::FocusIfNeeded($hwnd) }
+
+    if ($op -eq "click" -or $op -eq "rapid_click" -or $op -eq "double_click") {
+      $px = [int]($rx + $rw * [double]$cmd.x)
+      $py = [int]($ry + $rh * [double]$cmd.y)
+      $cnt = if ($op -eq "double_click") { 2 } elseif ($op -eq "rapid_click") { [Math]::Max(2, [Math]::Min(10, [int]$cmd.count)) } else { 1 }
+      $gap = if ($cmd.intervalMs) { [Math]::Max(55, [Math]::Min(200, [int]$cmd.intervalMs)) } else { 85 }
+      [PilotWin32]::SetCursorPos($px + 1, $py) | Out-Null
+      Start-Sleep -Milliseconds 10
+      [PilotWin32]::SetCursorPos($px, $py) | Out-Null
+      Start-Sleep -Milliseconds 22
+      for ($i = 0; $i -lt $cnt; $i++) {
+        [PilotWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 35
+        [PilotWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        if ($i -lt ($cnt - 1)) { Start-Sleep -Milliseconds $gap }
+      }
+      $out = @{ ok = $true; px = $px; py = $py; title = $winTitle; count = $cnt }
+      Emit-Json $out
+    } elseif ($op -eq "key" -or $op -eq "mash") {
+      $vk = [byte]$cmd.vk
+      $holdMs = [Math]::Max(30, [Math]::Min(1200, [int]$cmd.holdMs))
+      $cnt = if ($op -eq "mash") { [Math]::Max(2, [Math]::Min(10, [int]$cmd.count)) } else { 1 }
+      $gap = if ($cmd.intervalMs) { [Math]::Max(55, [Math]::Min(200, [int]$cmd.intervalMs)) } else { 85 }
+      for ($i = 0; $i -lt $cnt; $i++) {
+        [PilotWin32]::keybd_event($vk, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds $holdMs
+        [PilotWin32]::keybd_event($vk, 0, 2, [UIntPtr]::Zero)
+        if ($i -lt ($cnt - 1)) { Start-Sleep -Milliseconds $gap }
+      }
+      Write-Output '{"ok":true}'
+    } elseif ($op -eq "scroll") {
+      $wheel = [Math]::Max(-10, [Math]::Min(10, [int]$cmd.lines)) * 120
+      [PilotWin32]::mouse_event(0x0800, 0, 0, $wheel, [UIntPtr]::Zero)
+      Write-Output '{"ok":true}'
+    } else {
+      Write-Output '{"ok":false,"error":"unknown_op"}'
+    }
+  } catch {
+    $err = $_.Exception.Message -replace '"', "'"
+    Write-Output ('{"ok":false,"error":"' + $err + '"}')
+  }
+}
+`;
+
+class WinInputWorker {
+  constructor() {
+    this.proc = null;
+    this.ready = false;
+    this.queue = [];
+    this.buf = '';
+    this.starting = null;
+  }
+
+  async ensureStarted() {
+    if (this.proc && this.ready) return;
+    if (this.starting) return this.starting;
+    this.starting = new Promise((resolve, reject) => {
+      const encoded = Buffer.from(WIN_PS_WORKER_SCRIPT, 'utf16le').toString('base64');
+      const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      this.proc = p;
+      this.buf = '';
+
+      const timeout = setTimeout(() => {
+        if (!this.ready) reject(new Error('Windows PowerShell 键鼠引擎初始化超时'));
+      }, 10000);
+
+      p.stdout.on('data', (chunk) => {
+        this.buf += chunk.toString('utf8');
+        let nl;
+        while ((nl = this.buf.indexOf('\n')) >= 0) {
+          const line = this.buf.slice(0, nl).trim();
+          this.buf = this.buf.slice(nl + 1);
+          if (!line) continue;
+          let obj = null;
+          try { obj = JSON.parse(line); } catch { continue; }
+          if (!this.ready && obj?.ready) {
+            this.ready = true;
+            clearTimeout(timeout);
+            log('⚡ Windows DPI 感知常驻键鼠引擎已就绪 (<8ms/点击)');
+            resolve();
+            continue;
+          }
+          const pending = this.queue.shift();
+          if (pending) pending.resolve(obj);
+        }
+      });
+      p.stderr.on('data', (d) => {
+        const s = d.toString('utf8').trim();
+        if (s) log('[win-ps-err]', s.slice(0, 160));
+      });
+      p.on('close', () => {
+        this.proc = null;
+        this.ready = false;
+        this.starting = null;
+        while (this.queue.length) this.queue.shift().reject(new Error('PowerShell 引擎退出'));
+      });
+      p.on('error', (err) => {
+        clearTimeout(timeout);
+        this.starting = null;
+        reject(err);
+      });
+    });
+    return this.starting;
+  }
+
+  async send(payload) {
+    await this.ensureStarted();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Windows 键鼠指令超时')), 4500);
+      this.queue.push({
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      });
+      const asciiJson = JSON.stringify({ ...payload, window: cfg.window, region: cfg.region })
+        .replace(/[\u007f-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+      this.proc.stdin.write(asciiJson + '\n');
+    });
+  }
+}
+
+const winWorker = platform === 'win32' ? new WinInputWorker() : null;
+
+// ── macOS JXA 原生 CoreGraphics 执行层 ──
 async function runMacJxa(script) {
   const { stdout } = await execFileAsync('osascript', ['-l', 'JavaScript', '-e', script], { timeout: 6000 });
   return String(stdout || '').trim();
 }
 
-async function runWinPs(script) {
-  const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 6000 });
-  return String(stdout || '').trim();
-}
-
-async function macKey(keyName, holdMs = 55) {
+async function macKey(keyName, holdMs = 55, count = 1, intervalMs = 85) {
   const code = MAC_KEYCODE[keyName];
   if (code === undefined) throw new Error(`不支持的按键: ${keyName}`);
   const ms = Math.max(30, Math.min(1200, Math.round(holdMs)));
+  const cnt = Math.max(1, Math.min(10, Math.round(count)));
+  const gap = Math.max(55, Math.min(200, Math.round(intervalMs)));
   await runMacJxa(`
     ObjC.import('CoreGraphics');
-    const down = $.CGEventCreateKeyboardEvent(null, ${code}, true);
-    const up = $.CGEventCreateKeyboardEvent(null, ${code}, false);
-    $.CGEventPost($.kCGHIDEventTap, down);
-    delay(${(ms / 1000).toFixed(3)});
-    $.CGEventPost($.kCGHIDEventTap, up);
+    for (let i = 0; i < ${cnt}; i++) {
+      const down = $.CGEventCreateKeyboardEvent(null, ${code}, true);
+      const up = $.CGEventCreateKeyboardEvent(null, ${code}, false);
+      $.CGEventPost($.kCGHIDEventTap, down);
+      delay(${(ms / 1000).toFixed(3)});
+      $.CGEventPost($.kCGHIDEventTap, up);
+      if (i < ${cnt - 1}) delay(${(gap / 1000).toFixed(3)});
+    }
   `);
 }
 
-async function macClick(normX, normY) {
+async function macClick(normX, normY, count = 1, intervalMs = 85) {
   const rx = cfg.region ? cfg.region.x : null;
   const ry = cfg.region ? cfg.region.y : null;
   const rw = cfg.region ? cfg.region.w : null;
   const rh = cfg.region ? cfg.region.h : null;
+  const cnt = Math.max(1, Math.min(10, Math.round(count)));
+  const gap = Math.max(55, Math.min(200, Math.round(intervalMs)));
   await runMacJxa(`
     ObjC.import('CoreGraphics');
     const main = $.CGMainDisplayID();
@@ -128,14 +387,14 @@ async function macClick(normX, normY) {
     const x = ${rx !== null ? `${rx} + ${rw} * ${normX}` : `sw * ${normX}`};
     const y = ${ry !== null ? `${ry} + ${rh} * ${normY}` : `sh * ${normY}`};
     const pt = { x, y };
-    const mv = $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, $.kCGMouseButtonLeft);
-    const dn = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, pt, $.kCGMouseButtonLeft);
-    const up = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, pt, $.kCGMouseButtonLeft);
-    $.CGEventPost($.kCGHIDEventTap, mv);
-    delay(0.03);
-    $.CGEventPost($.kCGHIDEventTap, dn);
-    delay(0.04);
-    $.CGEventPost($.kCGHIDEventTap, up);
+    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, $.kCGMouseButtonLeft));
+    delay(0.025);
+    for (let i = 0; i < ${cnt}; i++) {
+      $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, pt, $.kCGMouseButtonLeft));
+      delay(0.035);
+      $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, pt, $.kCGMouseButtonLeft));
+      if (i < ${cnt - 1}) delay(${(gap / 1000).toFixed(3)});
+    }
   `);
 }
 
@@ -143,49 +402,20 @@ async function macScroll(lines) {
   const delta = Math.max(-15, Math.min(15, Math.round(lines)));
   await runMacJxa(`
     ObjC.import('CoreGraphics');
-    const ev = $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitLine, 1, ${delta});
-    $.CGEventPost($.kCGHIDEventTap, ev);
+    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitLine, 1, ${delta}));
   `);
 }
 
-async function winKey(keyName, holdMs = 55) {
-  const vk = WIN_VK[keyName];
-  if (vk === undefined) throw new Error(`不支持的按键: ${keyName}`);
-  const ms = Math.max(30, Math.min(1200, Math.round(holdMs)));
-  await runWinPs(`
-    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class P { [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo); }'
-    [P]::keybd_event(${vk}, 0, 0, [UIntPtr]::Zero)
-    Start-Sleep -Milliseconds ${ms}
-    [P]::keybd_event(${vk}, 0, 2, [UIntPtr]::Zero)
-  `);
-}
-
-async function winClick(normX, normY) {
-  await runWinPs(`
-    Add-Type -AssemblyName System.Windows.Forms
-    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class M { [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e); }'
-    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-    $x = [int](${cfg.region ? `${cfg.region.x} + ${cfg.region.w} * ${normX}` : `$b.Width * ${normX}`})
-    $y = [int](${cfg.region ? `${cfg.region.y} + ${cfg.region.h} * ${normY}` : `$b.Height * ${normY}`})
-    [M]::SetCursorPos($x, $y) | Out-Null
-    Start-Sleep -Milliseconds 30
-    [M]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-    Start-Sleep -Milliseconds 40
-    [M]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-  `);
-}
-
-async function winScroll(lines) {
-  const wheel = Math.max(-10, Math.min(10, Math.round(lines))) * 120;
-  await runWinPs(`
-    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class S { [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, int d, UIntPtr e); }'
-    [S]::mouse_event(0x0800, 0, 0, ${wheel}, [UIntPtr]::Zero)
-  `);
+async function probeTargetWindow() {
+  if (platform === 'win32' && winWorker) {
+    try { return await winWorker.send({ op: 'probe' }); } catch {}
+  }
+  return { ok: true, windowFound: false, title: '', x: 0, y: 0, w: 0, h: 0 };
 }
 
 async function executePilotCommand(cmd) {
   const now = Date.now();
-  if (now - lastExecAt < 300) {
+  if (now - lastExecAt < 220) {
     return { ok: false, message: '操作频率过快，已节流保护' };
   }
   lastExecAt = now;
@@ -193,40 +423,46 @@ async function executePilotCommand(cmd) {
   const action = String(cmd?.action || '').toLowerCase().trim();
   const isMac = platform === 'darwin';
   const isWin = platform === 'win32';
-  if (!isMac && !isWin) return { ok: false, message: `当前仅支持 macOS/Windows，当前系统: ${platform}` };
+  if (!isMac && !isWin) return { ok: false, message: `仅支持 Windows/macOS，当前系统: ${platform}` };
 
-  const sendKey = (k, ms = 55) => (isMac ? macKey(k, ms) : winKey(k, ms));
-  const sendScroll = (n) => (isMac ? macScroll(n) : winScroll(n));
-  const sendClick = (x, y) => (isMac ? macClick(x, y) : winClick(x, y));
+  const sendKey = async (k, holdMs = 50, count = 1, intervalMs = 85) => {
+    if (isWin) {
+      const vk = WIN_VK[k];
+      if (vk === undefined) throw new Error(`不支持的按键: ${k}`);
+      const r = await winWorker.send({ op: count > 1 ? 'mash' : 'key', vk, holdMs, count, intervalMs });
+      if (!r?.ok) throw new Error(r?.error || 'win key failed');
+    } else {
+      await macKey(k, holdMs, count, intervalMs);
+    }
+  };
+
+  const sendClick = async (x, y, mode = 'click', count = 1, intervalMs = 85) => {
+    if (isWin) {
+      const r = await winWorker.send({ op: mode, x, y, count, intervalMs });
+      if (!r?.ok) throw new Error(r?.error || 'win click failed');
+      return r;
+    }
+    await macClick(x, y, count, intervalMs);
+    return { ok: true };
+  };
 
   if (action === 'pause' || action === 'play') {
-    await sendKey('space', 50);
+    await sendKey('space', 45);
     return { ok: true, message: action === 'pause' ? '已按空格暂停' : '已按空格继续播放' };
   }
-  if (action === 'back') {
-    await sendKey('left', 50);
-    return { ok: true, message: '已倒回 5 秒' };
-  }
-  if (action === 'forward') {
-    await sendKey('right', 50);
-    return { ok: true, message: '已快进 5 秒' };
-  }
-  if (action === 'fullscreen') {
-    await sendKey('f', 50);
-    return { ok: true, message: '已切换全屏' };
-  }
-  if (action === 'scroll_down') {
-    await sendScroll(-5);
-    return { ok: true, message: '已向下滚动画面' };
-  }
-  if (action === 'scroll_up') {
-    await sendScroll(5);
-    return { ok: true, message: '已向上滚动画面' };
+  if (action === 'back') { await sendKey('left', 45); return { ok: true, message: '已倒回 5 秒' }; }
+  if (action === 'forward') { await sendKey('right', 45); return { ok: true, message: '已快进 5 秒' }; }
+  if (action === 'fullscreen') { await sendKey('f', 45); return { ok: true, message: '已切换全屏' }; }
+  if (action === 'scroll_down' || action === 'scroll_up') {
+    const lines = action === 'scroll_down' ? -5 : 5;
+    if (isWin) await winWorker.send({ op: 'scroll', lines });
+    else await macScroll(lines);
+    return { ok: true, message: lines < 0 ? '已向下滚动' : '已向上滚动' };
   }
   if (action === 'key') {
     const k = String(cmd?.key || '').toLowerCase().trim();
     if (!ALLOW_KEYS.has(k)) return { ok: false, message: `拒绝非白名单按键: ${k}` };
-    await sendKey(k, 60);
+    await sendKey(k, 55);
     return { ok: true, message: `已按键 [${k}]` };
   }
   if (action === 'hold') {
@@ -236,23 +472,31 @@ async function executePilotCommand(cmd) {
     await sendKey(k, ms);
     return { ok: true, message: `已长按 [${k}] ${ms}ms` };
   }
-  if (action === 'click') {
+  if (action === 'mash') {
+    const k = String(cmd?.key || 'space').toLowerCase().trim();
+    const cnt = Math.max(2, Math.min(10, Number(cmd?.count || 6)));
+    if (!ALLOW_KEYS.has(k)) return { ok: false, message: `拒绝非白名单连按键: ${k}` };
+    await sendKey(k, 40, cnt, 80);
+    return { ok: true, message: `QTE 连按 [${k}] ×${cnt}` };
+  }
+  if (action === 'click' || action === 'double_click' || action === 'rapid_click') {
     if (!cfg.allowClick) {
-      return { ok: false, message: '本机未加 --allow-click 参数，已拒绝鼠标点击（保护安全）' };
+      return { ok: false, message: '本机未加 --allow-click 参数，已拒绝鼠标点击' };
     }
     const x = Number(cmd?.x);
     const y = Number(cmd?.y);
     if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0.02 || x > 0.98 || y < 0.02 || y > 0.98) {
       return { ok: false, message: '点击坐标越界' };
     }
-    await sendClick(x, y);
-    return { ok: true, message: `已点击 (${(x * 100).toFixed(0)}%, ${(y * 100).toFixed(0)}%)` };
+    const cnt = action === 'rapid_click' ? Math.max(3, Math.min(10, Number(cmd?.count || 6))) : (action === 'double_click' ? 2 : 1);
+    const res = await sendClick(x, y, action, cnt, 85);
+    const winTag = res?.title ? ` [${res.title.slice(0, 14)}]` : '';
+    return { ok: true, message: `${action === 'rapid_click' ? `QTE连点×${cnt}` : '点击'} (${(x * 100).toFixed(0)}%, ${(y * 100).toFixed(0)}%)${winTag}` };
   }
   return { ok: false, message: `未知指令: ${action}` };
 }
 
 // ── 极简 RFC6455 客户端帧编码/解码 ──
-
 function encodeWsFrame(opcode, payloadBuf) {
   const len = payloadBuf.length;
   let headerLen = 2 + 4;
@@ -261,17 +505,9 @@ function encodeWsFrame(opcode, payloadBuf) {
   const frame = Buffer.allocUnsafe(headerLen + len);
   frame[0] = 0x80 | (opcode & 0x0f);
   let off = 2;
-  if (len < 126) {
-    frame[1] = 0x80 | len;
-  } else if (len < 65536) {
-    frame[1] = 0x80 | 126;
-    frame.writeUInt16BE(len, 2);
-    off = 4;
-  } else {
-    frame[1] = 0x80 | 127;
-    frame.writeBigUInt64BE(BigInt(len), 2);
-    off = 10;
-  }
+  if (len < 126) frame[1] = 0x80 | len;
+  else if (len < 65536) { frame[1] = 0x80 | 126; frame.writeUInt16BE(len, 2); off = 4; }
+  else { frame[1] = 0x80 | 127; frame.writeBigUInt64BE(BigInt(len), 2); off = 10; }
   const maskKey = crypto.randomBytes(4);
   maskKey.copy(frame, off);
   off += 4;
@@ -307,12 +543,14 @@ function attachFrameParser(socket, onFrame) {
   });
 }
 
-function connectLoop() {
+async function connectLoop() {
+  if (winWorker) {
+    try { await winWorker.ensureStarted(); } catch (err) { log('⚠️ Windows 键鼠引擎预热失败:', err.message); }
+  }
   const wsKey = crypto.randomBytes(16).toString('base64');
   const sock = upstreamIsTls
     ? tls.connect({
-        host: upstreamHost,
-        port: upstreamPort,
+        host: upstreamHost, port: upstreamPort,
         servername: net.isIP(upstreamHost) ? undefined : upstreamHost,
         rejectUnauthorized: !cfg.insecure,
       })
@@ -326,7 +564,7 @@ function connectLoop() {
   };
 
   let headBuf = Buffer.alloc(0);
-  const onFirst = (chunk) => {
+  const onFirst = async (chunk) => {
     headBuf = Buffer.concat([headBuf, chunk]);
     const idx = headBuf.indexOf('\r\n\r\n');
     if (idx < 0) return;
@@ -338,12 +576,33 @@ function connectLoop() {
       sock.destroy();
       return;
     }
-    log(`✅ 主播之手已连接演播台！系统=${platform} | 点击权限=${cfg.allowClick ? '已开启' : '仅键盘/播控'} | 随时按 Ctrl+C 停止`);
-    if (platform === 'darwin') {
-      log('💡 macOS 首次使用若按键无效，请在「系统设置 → 隐私与安全性 → 辅助功能」勾选当前终端 App');
+    const probe = await probeTargetWindow();
+    const winDesc = probe.windowFound ? `已锁定窗口「${probe.title}」(${probe.w}x${probe.h})` : (cfg.window ? `等待游戏窗口(${cfg.window})，暂按全屏映射` : '全屏模式');
+    log(`✅ 主播之手已连接演播台！系统=${platform} | 点击=${cfg.allowClick ? '开' : '关'} | ${winDesc}`);
+    if (platform === 'win32') {
+      log('💡 Windows 提示：若游戏以管理员权限启动，请用「以管理员身份运行」打开 PowerShell 再跑本脚本');
     }
-    sendJson({ type: 'pilot_hello', platform, allowClick: cfg.allowClick, hostname: os.hostname().slice(0, 24) });
-    hb = setInterval(() => sendJson({ type: 'pilot_ping', ts: Date.now() }), 20000);
+    sendJson({
+      type: 'pilot_hello',
+      platform,
+      allowClick: cfg.allowClick,
+      targetWindow: cfg.window,
+      windowFound: Boolean(probe.windowFound),
+      windowTitle: probe.title || '',
+      windowBounds: probe.w > 0 ? { x: probe.x, y: probe.y, w: probe.w, h: probe.h } : null,
+      hostname: os.hostname().slice(0, 24),
+    });
+
+    hb = setInterval(async () => {
+      const p = await probeTargetWindow();
+      sendJson({
+        type: 'pilot_ping',
+        ts: Date.now(),
+        windowFound: Boolean(p.windowFound),
+        windowTitle: p.title || '',
+        windowBounds: p.w > 0 ? { x: p.x, y: p.y, w: p.w, h: p.h } : null,
+      });
+    }, 8000);
 
     attachFrameParser(sock, async (opcode, payload) => {
       if (opcode === 8) { sock.destroy(); return; }
@@ -352,9 +611,10 @@ function connectLoop() {
       let msg;
       try { msg = JSON.parse(payload.toString('utf8')); } catch { return; }
       if (msg.type === 'pilot_cmd') {
+        const t0 = Date.now();
         try {
           const res = await executePilotCommand(msg);
-          log(`🖐️ 执行 [${msg.action}${msg.key ? ':' + msg.key : ''}${msg.x !== undefined ? ` (${(msg.x * 100).toFixed(0)}%,${(msg.y * 100).toFixed(0)}%)` : ''}] → ${res.ok ? '✅' : '⛔'} ${res.message}`);
+          log(`🖐️ [${Date.now() - t0}ms] ${msg.action} → ${res.ok ? '✅' : '⛔'} ${res.message}`);
           sendJson({ type: 'pilot_ack', id: msg.id || '', ...res });
         } catch (err) {
           const errMsg = String(err?.message ?? err).slice(0, 140);

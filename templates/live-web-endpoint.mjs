@@ -20,6 +20,7 @@ import { ScreenVisionEngine } from './screen-vision-engine.mjs';
 import { ScreenAudioListener } from './screen-audio-listener.mjs';
 import { BiliLiveDanmakuClient, lookupOwnLiveRoom, resolveLiveRoom } from './bili-live-danmaku.mjs';
 import { auditPublicText, inspectStrangerInput } from './bili-firewall.mjs';
+import { FmvReflexBrain } from './fmv-reflex-brain.mjs';
 
 const STATE_DIR = process.env.QQ_BRIDGE_STATE_DIR || '/opt/qq-bridge/state';
 const OVERLAY_TOKEN_PATH = path.join(STATE_DIR, 'live-overlay-token');
@@ -73,6 +74,22 @@ function parseCtrlTag(rawValue) {
   if (keyM) return { action: 'key', key: keyM[1] };
   const holdM = low.match(/^hold\s*[:=]\s*([a-z0-9_]+)\s*[:=,]\s*(\d+)$/);
   if (holdM) return { action: 'hold', key: holdM[1], ms: Math.max(100, Math.min(1200, Number(holdM[2]) || 450)) };
+  const mashM = low.match(/^mash\s*[:=]\s*([a-z0-9_]+)(?:\s*[:=,]\s*(\d+))?$/);
+  if (mashM) return { action: 'mash', key: mashM[1], count: Math.max(2, Math.min(10, Number(mashM[2]) || 6)) };
+  const rapidM = low.match(/^rapid_click\s*[:=]\s*([0-9.]+)\s*[,:]\s*([0-9.]+)(?:\s*[,:]\s*(\d+))?$/);
+  if (rapidM) {
+    const x = Number(rapidM[1]), y = Number(rapidM[2]);
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      return { action: 'rapid_click', x: Math.max(0.02, Math.min(0.98, x)), y: Math.max(0.02, Math.min(0.98, y)), count: Math.max(3, Math.min(10, Number(rapidM[3]) || 6)) };
+    }
+  }
+  const dblM = low.match(/^double_click\s*[:=]\s*([0-9.]+)\s*[,:]\s*([0-9.]+)$/);
+  if (dblM) {
+    const x = Number(dblM[1]), y = Number(dblM[2]);
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      return { action: 'double_click', x: Math.max(0.02, Math.min(0.98, x)), y: Math.max(0.02, Math.min(0.98, y)) };
+    }
+  }
   const clickM = low.match(/^click\s*[:=]\s*([0-9.]+)\s*[,:]\s*([0-9.]+)$/);
   if (clickM) {
     const x = Number(clickM[1]);
@@ -105,14 +122,17 @@ export function attachLiveWebEndpoint(httpServer, {
   let danmakuClient = null;
   let pilotClient = null; // { ws, info, connectedAt }
   let pilotEnabled = true;
+  let fmvReflexEnabled = true;
   let directorTimer = null;
+  let reflexTimer = null;
   const mirrorClients = new Set();
 
-  // 当前舞台内置游戏与本地视频实时态势（即使开播前切好也能无缝接手！）
+  // 当前舞台内置游戏、互动影游与本地视频实时态势
   let stageSourceState = {
-    sourceMode: 'builtin_game', // builtin_game | local_video | screen | chat
-    gameState: null,            // { game, boardText, score, best, status, legalHints, lastEvent, viewerChallenge, updatedAt }
-    videoState: null,           // { title, playing, currentTime, duration, playbackRate, updatedAt }
+    sourceMode: 'builtin_game', // builtin_game | fmv | local_video | screen | chat
+    gameState: null,
+    videoState: null,
+    fmvTitle: '《隐形守护者》',
   };
 
   const mirrorSnapshot = {
@@ -135,6 +155,7 @@ export function attachLiveWebEndpoint(httpServer, {
     screenChange: null,
     directorCues: [],
     urgentGameEvent: null,
+    fmvReactions: [],
   };
 
   const broadcastMirror = (obj) => {
@@ -189,6 +210,9 @@ export function attachLiveWebEndpoint(httpServer, {
     }
     if (stageSourceState.sourceMode === 'local_video') {
       return { controlMode: 'local_video', controlSpec: '' };
+    }
+    if (stageSourceState.sourceMode === 'fmv' && pilotClient?.ws?.readyState === WebSocket.OPEN && pilotEnabled) {
+      return { controlMode: 'fmv_pilot', controlSpec: '' };
     }
     if (pilotClient?.ws?.readyState === WebSocket.OPEN && pilotEnabled) {
       return { controlMode: 'desktop_pilot', controlSpec: '' };
@@ -327,10 +351,12 @@ export function attachLiveWebEndpoint(httpServer, {
     queues.screenChange = null;
     queues.directorCues = [];
     queues.urgentGameEvent = null;
+    queues.fmvReactions = [];
   }
 
   async function teardownLive(reason = 'manual_stop') {
     if (directorTimer) { clearInterval(directorTimer); directorTimer = null; }
+    if (reflexTimer) { clearInterval(reflexTimer); reflexTimer = null; }
     clearQueues();
     const cur = activeLive;
     activeLive = null;
@@ -338,11 +364,77 @@ export function attachLiveWebEndpoint(httpServer, {
     mirrorSnapshot.state = 'idle';
     broadcastMirror({ type: 'live_state', live: false, state: 'idle' });
     if (!cur) return;
+    try { await cur.fmvBrain?.destroy(); } catch {}
     try { cur.audioListener?.destroy(); } catch {}
     try { cur.vision?.clear('live_stopped'); } catch {}
     if (cur.engine) {
       try { await cur.engine.stop(reason); } catch {}
     }
+  }
+
+  /**
+   * 互动影游（《隐形守护者》等）独立并行快反循环：
+   * 即使小鲸鲸嘴上正在说话，后台每 550ms 仍独立扫描 10×10 刻度网格帧，
+   * 发现限时选项 / QTE / 死神降临重选界面时 ~1.2s 内立刻抢先通过主播之手点击保命！
+   */
+  async function runFmvReflexTick() {
+    const cur = activeLive;
+    if (!cur || !cur.engine?.active || !cur.fmvBrain || cur.fmvBrain.busy) return;
+    if (stageSourceState.sourceMode !== 'fmv' || !fmvReflexEnabled) return;
+    const latest = cur.vision?.getLatestFrame();
+    if (!latest || !Buffer.isBuffer(latest.buf)) return;
+    const now = Date.now();
+    if (now - latest.ts > 4500) return;
+    if (latest.id === cur.lastReflexFrameId) return;
+    if (latest.changeScore < 0.022 && now - (cur.lastReflexScanAt || 0) < 1700) return;
+
+    cur.lastReflexFrameId = latest.id;
+    cur.lastReflexScanAt = now;
+    const audioCtx = cur.vision.getRecentAudioContext();
+    const recentDm = mirrorSnapshot.recentDanmaku.filter((d) => d.kind === 'danmaku' && now - d.ts < 25000).slice(-5);
+
+    const decision = await cur.fmvBrain.inspectFrame(latest.buf, {
+      recentAudio: audioCtx.text || '',
+      recentDanmaku: recentDm,
+      storyGoal: cur.config?.topicHint || '',
+    });
+    if (!decision) return;
+    if (decision.kind === 'none') {
+      if (decision.plotBeat) {
+        emitToStudio({ type: 'fmv_memory', memory: cur.fmvBrain.getMemorySnapshot() });
+      }
+      return;
+    }
+
+    let executed = false;
+    let skipReason = '';
+    if (pilotClient?.ws?.readyState === WebSocket.OPEN && pilotEnabled) {
+      const id = `fmv_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
+      sendJsonWs(pilotClient.ws, {
+        type: 'pilot_cmd',
+        id,
+        action: decision.action,
+        x: decision.x,
+        y: decision.y,
+        key: decision.key,
+        count: decision.count,
+      });
+      executed = true;
+    } else {
+      skipReason = pilotEnabled ? '主播之手未连接(演练模式)' : '已紧急暂停操控';
+    }
+
+    emitToStudio({
+      type: 'fmv_decision',
+      decision,
+      executed,
+      skipReason,
+      memory: cur.fmvBrain.getMemorySnapshot(),
+      ts: Date.now(),
+    });
+
+    queues.fmvReactions.push({ decision, executed, ts: Date.now() });
+    if (queues.fmvReactions.length > 3) queues.fmvReactions.shift();
   }
 
   async function ensureFreshVisual(vision, { wantFresh = false } = {}) {
@@ -420,6 +512,35 @@ export function attachLiveWebEndpoint(httpServer, {
           ...(vidNote ? [vidNote] : []),
           `[导播悄悄话（观众看不见，直接以你自己主播主体身份自然表现出来）：${cue.text}]`,
           '请紧扣当前画面/游戏状态说 2~3 句高密有梗口语（50~100 字），如需要操作请附对应 [PLAY:...] 或 [CTRL:...]，句尾附 [EMO:...] [ACT:...]。',
+        ].join('\n');
+        await cur.engine.speakLivestreamTurn(prompt, { imageParts });
+      } finally {
+        cur.lastTurnEndedAt = Date.now();
+        cur.directorBusy = false;
+      }
+      return;
+    }
+
+    // ── 优先级 0.5：互动影游快反抢点后的即时情绪爆发与推理接话 ──
+    if (queues.fmvReactions.length && sinceLastDone >= 350) {
+      const item = queues.fmvReactions.shift();
+      const d = item.decision;
+      cur.directorBusy = true;
+      try {
+        const { imageParts, notes } = await ensureFreshVisual(cur.vision, { wantFresh: false });
+        const ledger = cur.fmvBrain ? cur.fmvBrain.getStorySummaryForVoice() : '';
+        const actionDesc = d.kind === 'dead_end'
+          ? `你刚刚触发了坏结局（${d.deadEndNote || '死神降临'}），并第一时间自己点击了「${d.label}」准备回溯重选！`
+          : d.kind === 'qte'
+            ? `刚才突然弹出极限 QTE（${d.label}），你手速拉满立刻执行了 ${d.action} 救场！`
+            : d.kind === 'advance'
+              ? `你刚刚点击了「${d.label}」推进下一段剧情。`
+              : `刚刚弹出分支选项${d.options?.length ? `（${d.options.join(' / ')}）` : ''}，你果断亲手点选了「${d.label}」（理由：${d.reason || '直觉判断'}）！`;
+        const prompt = [
+          ...(ledger ? [ledger] : []),
+          ...notes,
+          `[互动影游刚刚发生的真实操作] ${actionDesc}${item.executed ? '' : '（注：当前未连本机鼠标，仅在画面高亮标记了你的选择）'}`,
+          '立刻以第一人称主播主体情绪拉满地接上解说：解释你为什么选这个、吐槽刚才的惊险或死局、预测下一步反转或跟弹幕对赌！说 2~3 句高密有梗口语（55~105 字），句尾附 [EMO:...] [ACT:...]。',
         ].join('\n');
         await cur.engine.speakLivestreamTurn(prompt, { imageParts });
       } finally {
@@ -531,17 +652,23 @@ export function attachLiveWebEndpoint(httpServer, {
         if (imageParts.length) {
           const audioCtx = cur.vision.getRecentAudioContext();
           const vidNote = formatVideoStateNote();
+          const fmvLedger = stageSourceState.sourceMode === 'fmv' && cur.fmvBrain ? cur.fmvBrain.getStorySummaryForVoice() : '';
           const scene = cur.config?.scene || 'game';
           const ctrlExtra = isLocalVideo
             ? '如果看到超离谱/高能的一帧想停下来细扒，可以直接附 [CTRL:pause] 暂停，或者 [CTRL:back] 倒回 5 秒重看；如果视频停着你想继续看就附 [CTRL:play]！'
-            : (hasPilot
-              ? '你已连着「主播之手」，如果想操作游戏/视频（暂停/倒回/按键/点击），直接附 [CTRL:...] 自己上手操作！'
-              : '');
-          const sceneGuide = scene === 'watch'
-            ? `你是正在带全直播间刷视频的主播本人！画面刚推进到新镜头/高能瞬间，请立刻用第一人称抓住画面细节、字幕和刚才听到的台词猛输出你的犀利锐评、玩梗吐槽或神预测！${ctrlExtra}`
-            : `你是正在直播打游戏/闯关的主播本人！画面刚有明显新变化/战况推进，请立刻用第一人称高能解说你此刻面临的局面、下一步打算、翻车惊呼或神操作整活，绝不要像局外人捧哏！${ctrlExtra}`;
+            : (stageSourceState.sourceMode === 'fmv'
+              ? '（限时选项/QTE 会由你的快反大脑自动抢点，你专注代入主角身份推理剧情、分析谁在撒谎、吐槽角色心机和带弹幕节奏！）'
+              : (hasPilot
+                ? '你已连着「主播之手」，如果想操作游戏/视频（暂停/倒回/按键/点击），直接附 [CTRL:...] 自己上手操作！'
+                : ''));
+          const sceneGuide = scene === 'fmv'
+            ? `你是正在亲手打互动影游（${stageSourceState.fmvTitle}）的主播本人！剧情画面刚切到新镜头/关键台词，立刻代入主角身份拆解人物微表情、怀疑对象、剧情伏笔，带弹幕推理下一步怎么活下去！${ctrlExtra}`
+            : (scene === 'watch'
+              ? `你是正在带全直播间刷视频的主播本人！画面刚推进到新镜头/高能瞬间，请立刻用第一人称抓住画面细节、字幕和刚才听到的台词猛输出你的犀利锐评、玩梗吐槽或神预测！${ctrlExtra}`
+              : `你是正在直播打游戏/闯关的主播本人！画面刚有明显新变化/战况推进，请立刻用第一人称高能解说你此刻面临的局面、下一步打算、翻车惊呼或神操作整活，绝不要像局外人捧哏！${ctrlExtra}`);
           const prompt = [
             `[实时盯屏高能反应 · 画面变化 Δ=${sc.changeScore.toFixed(2)}]`,
+            ...(fmvLedger ? [fmvLedger] : []),
             ...(vidNote ? [vidNote] : []),
             ...(audioCtx.note ? [audioCtx.note] : []),
             `${sceneGuide} 说 2~4 句紧密高信息密度口语（55~110 字），句尾附 [EMO:...] [ACT:...]。`,
@@ -580,14 +707,18 @@ export function attachLiveWebEndpoint(httpServer, {
           const pilotHint = hasPilot
             ? '你已连着「主播之手」，如果画面停在选关/按钮/对话或需要推进，可以直接发 [CTRL:key:...] / [CTRL:click:x,y] / [CTRL:scroll_down] / [CTRL:play] 自己动手推进！'
             : '';
+          const fmvLedger = stageSourceState.sourceMode === 'fmv' && cur.fmvBrain ? cur.fmvBrain.getStorySummaryForVoice() : '';
           const scene = cur.config?.scene || 'game';
           const angle = isSameStatic && !hasNewAudio
             ? '画面暂时没大动，不要重复描述同一件事！请由你主播本人顺着刚才的话题延展深聊、发表犀利观点、立个赌约 flag 或抛个好玩的选择题让弹幕投票！'
-            : (scene === 'watch'
-              ? '紧盯此刻的视频画面和最近听到的台词旁白，由你主播本人持续输出高密度吐槽、细节拆解、剧情推理或玩梗互动！'
-              : '紧盯此刻的游戏画面与战况细节，由你主播本人高能推进思路、报点、吐槽难度、立 flag 或跟弹幕拌嘴！');
+            : (scene === 'fmv'
+              ? `紧盯此刻互动影游（${stageSourceState.fmvTitle}）的演员表情、字幕与配音台词，以主角第一人称持续推理剧情、盘谁是内鬼、怀疑谁在演戏或和弹幕押注下一步走向！`
+              : (scene === 'watch'
+                ? '紧盯此刻的视频画面和最近听到的台词旁白，由你主播本人持续输出高密度吐槽、细节拆解、剧情推理或玩梗互动！'
+                : '紧盯此刻的游戏画面与战况细节，由你主播本人高能推进思路、报点、吐槽难度、立 flag 或跟弹幕拌嘴！'));
           const prompt = [
             `[主播实时控场 · 距上句 ${sinceLastDone < 1000 ? 1 : Math.round(sinceLastDone / 1000)}s]`,
+            ...(fmvLedger ? [fmvLedger] : []),
             ...(vidNote ? [vidNote] : []),
             ...notes,
             ...(pausedHint ? [pausedHint] : []),
@@ -683,11 +814,26 @@ export function attachLiveWebEndpoint(httpServer, {
         pilotClient.info = {
           platform: String(msg.platform || 'unknown'),
           allowClick: Boolean(msg.allowClick),
+          targetWindow: String(msg.targetWindow || ''),
+          windowFound: Boolean(msg.windowFound),
+          windowTitle: String(msg.windowTitle || ''),
+          windowBounds: msg.windowBounds || null,
           hostname: String(msg.hostname || '').slice(0, 24),
         };
-        log(`[live-pilot] 🖐️ 主播之手握手就绪: os=${pilotClient.info.platform} allowClick=${pilotClient.info.allowClick}`);
+        log(`[live-pilot] 🖐️ 主播之手握手就绪: os=${pilotClient.info.platform} allowClick=${pilotClient.info.allowClick} win=${pilotClient.info.windowTitle || '-'}`);
         emitToStudio({ type: 'pilot_status', connected: true, enabled: pilotEnabled, info: pilotClient.info });
         syncControlModeToEngine();
+      } else if (msg.type === 'pilot_ping') {
+        if (pilotClient.info) {
+          const prevTitle = pilotClient.info.windowTitle;
+          const prevFound = pilotClient.info.windowFound;
+          pilotClient.info.windowFound = Boolean(msg.windowFound);
+          pilotClient.info.windowTitle = String(msg.windowTitle || '');
+          pilotClient.info.windowBounds = msg.windowBounds || null;
+          if (prevFound !== pilotClient.info.windowFound || prevTitle !== pilotClient.info.windowTitle) {
+            emitToStudio({ type: 'pilot_status', connected: true, enabled: pilotEnabled, info: pilotClient.info });
+          }
+        }
       } else if (msg.type === 'pilot_ack') {
         emitToStudio({ type: 'pilot_ack', ...msg });
       }
@@ -750,10 +896,26 @@ export function attachLiveWebEndpoint(httpServer, {
 
       if (type === 'source_mode') {
         const mode = String(msg.mode || 'builtin_game');
-        if (['builtin_game', 'local_video', 'screen', 'chat'].includes(mode)) {
+        if (['builtin_game', 'fmv', 'local_video', 'screen', 'chat'].includes(mode)) {
           stageSourceState.sourceMode = mode;
+          if (msg.fmvTitle) {
+            stageSourceState.fmvTitle = String(msg.fmvTitle).trim().slice(0, 40) || stageSourceState.fmvTitle;
+            activeLive?.fmvBrain?.setGameTitle(stageSourceState.fmvTitle);
+          }
           syncControlModeToEngine();
         }
+        return;
+      }
+
+      if (type === 'fmv_toggle_reflex') {
+        fmvReflexEnabled = Boolean(msg.enabled);
+        emitToStudio({ type: 'fmv_reflex_state', enabled: fmvReflexEnabled });
+        return;
+      }
+
+      if (type === 'fmv_clear_memory') {
+        activeLive?.fmvBrain?.clearMemory();
+        emitToStudio({ type: 'fmv_memory', memory: activeLive?.fmvBrain?.getMemorySnapshot() || { gameTitle: stageSourceState.fmvTitle, recentChoices: [], deadEnds: [], plotBeats: [] } });
         return;
       }
 
@@ -853,13 +1015,14 @@ export function attachLiveWebEndpoint(httpServer, {
         if (activeLive) await teardownLive('replaced_by_new_live');
 
         const cfg = getConfig();
-        if (msg.sourceMode && ['builtin_game', 'local_video', 'screen', 'chat'].includes(String(msg.sourceMode))) {
+        if (msg.sourceMode && ['builtin_game', 'fmv', 'local_video', 'screen', 'chat'].includes(String(msg.sourceMode))) {
           stageSourceState.sourceMode = String(msg.sourceMode);
         }
+        if (msg.fmvTitle) stageSourceState.fmvTitle = String(msg.fmvTitle).trim().slice(0, 40) || stageSourceState.fmvTitle;
         const { controlMode, controlSpec } = resolveControlModeAndSpec();
         const liveCfg = {
           title: String(msg.title || '小鲸鲸的 AI 虚拟主播直播间').trim() || '小鲸鲸的 AI 虚拟主播直播间',
-          scene: ['game', 'watch', 'chat'].includes(String(msg.scene)) ? String(msg.scene) : 'game',
+          scene: ['game', 'fmv', 'watch', 'chat'].includes(String(msg.scene)) ? String(msg.scene) : 'game',
           pace: ['lively', 'normal', 'chill'].includes(String(msg.pace)) ? String(msg.pace) : 'normal',
           topicHint: String(msg.topicHint || '').trim(),
           controlMode,
@@ -946,14 +1109,24 @@ export function attachLiveWebEndpoint(httpServer, {
           queues.screenChange = { ...cand, ts: Date.now() };
         };
 
+        const fmvBrain = new FmvReflexBrain({
+          dshBaseUrl: cfg.dshBaseUrl,
+          dshAuthToken: cfg.dshAuthToken,
+          gameTitle: stageSourceState.fmvTitle,
+          log,
+        });
+
         activeLive = {
           engine,
           vision,
           audioListener,
+          fmvBrain,
           startedAt: Date.now(),
           lastTurnEndedAt: Date.now(),
           lastWelcomeAt: 0,
           lastCommentedFrameId: 0,
+          lastReflexFrameId: 0,
+          lastReflexScanAt: 0,
           lastAudioTextCommented: '',
           staticRiffCount: 0,
           directorBusy: false,
@@ -963,18 +1136,23 @@ export function attachLiveWebEndpoint(httpServer, {
         };
 
         clearQueues();
-        sendJsonWs(ws, { type: 'started', config: liveCfg });
+        sendJsonWs(ws, { type: 'started', config: liveCfg, fmvReflexEnabled });
         log(`[live-studio] 🔴 VTuber 直播间开播: title="${liveCfg.title}" scene=${liveCfg.scene} pace=${liveCfg.pace} ctrl=${controlMode}`);
 
         try {
           await engine.start();
           if (activeLive) {
             activeLive.lastTurnEndedAt = Date.now();
-            // 450ms 高频导播节拍，第一时间捕捉礼物/弹幕/游戏操作/画面突变！
             directorTimer = setInterval(() => {
               runDirectorTick().catch((err) => log(`[live-director] 异常: ${err?.message ?? err}`));
             }, 450);
             directorTimer.unref?.();
+
+            // 550ms 独立并行互动影游快反扫描（说话期间照样抢点倒计时选项与 QTE！）
+            reflexTimer = setInterval(() => {
+              runFmvReflexTick().catch((err) => log(`[fmv-reflex] 异常: ${err?.message ?? err}`));
+            }, 550);
+            reflexTimer.unref?.();
           }
         } catch (err) {
           log(`[live-studio] 开播启动失败: ${err?.message ?? err}`);
@@ -993,7 +1171,7 @@ export function attachLiveWebEndpoint(httpServer, {
 
       if (type === 'update_config') {
         if (msg.title !== undefined) mirrorSnapshot.title = String(msg.title || '').trim() || mirrorSnapshot.title;
-        if (msg.scene !== undefined && ['game', 'watch', 'chat'].includes(String(msg.scene))) mirrorSnapshot.scene = String(msg.scene);
+        if (msg.scene !== undefined && ['game', 'fmv', 'watch', 'chat'].includes(String(msg.scene))) mirrorSnapshot.scene = String(msg.scene);
         if (activeLive) {
           const next = activeLive.engine.updateLivestreamConfig(msg);
           activeLive.config = { ...next };

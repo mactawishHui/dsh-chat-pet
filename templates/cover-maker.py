@@ -21,6 +21,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 SERIF_CANDIDATES = [
+    "/System/Library/AssetsV2/com_apple_MobileAsset_Font8/13b8ce423f920875b28b551f9406bf1014e0a656.asset/AssetData/Xingkai.ttc",
     "/System/Library/Fonts/Supplemental/Songti.ttc",
     "/usr/share/fonts/google-noto-cjk/NotoSerifCJKsc-Bold.otf",
     "/usr/share/fonts/google-noto-cjk/NotoSerifCJK-Bold.ttc",
@@ -214,6 +215,7 @@ def render_bilibili_cover(
     original=False,
     font_style="serif",
     align="left",
+    layout="minimal",
     W=1920,
     H=1080,
 ):
@@ -221,32 +223,73 @@ def render_bilibili_cover(
     base = prepare_canvas(image_path, W, H)
     accent1, accent2 = extract_accent(base)
 
-    # 1. 轻柔定向压暗（仅轻压文字落点左上区，完整保留右侧人物与景物通透光泽）
+    # 1. 轻柔定向压暗（仅轻压文字落点左侧区，完整保留右侧人物与景物通透光泽）
     arr = np.asarray(base, dtype=np.float32)
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
     nx = xx / float(W)
     ny = yy / float(H)
 
     if align == "right":
-        side_mask = np.clip((nx - 0.44) / 0.50, 0.0, 1.0) ** 1.6 * np.clip((0.78 - ny) / 0.58, 0.0, 1.0)
+        side_mask = np.clip((nx - 0.44) / 0.50, 0.0, 1.0) ** 1.6 * np.clip((0.86 - ny) / 0.64, 0.0, 1.0)
     else:
-        side_mask = np.clip((0.54 - nx) / 0.50, 0.0, 1.0) ** 1.6 * np.clip((0.80 - ny) / 0.60, 0.0, 1.0)
+        side_mask = np.clip((0.54 - nx) / 0.50, 0.0, 1.0) ** 1.6 * np.clip((0.86 - ny) / 0.64, 0.0, 1.0)
 
-    scrim = np.clip(side_mask * 0.40, 0.0, 0.46)[..., None]
+    scrim = np.clip(side_mask * (0.36 if layout == "minimal" else 0.40), 0.0, 0.46)[..., None]
     tint = np.array([8.0, 12.0, 24.0], dtype=np.float32)
     arr = arr * (1.0 - scrim) + tint * scrim
 
     canvas = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGB").convert("RGBA")
 
-    # 2. 字体加载（诗意黑/宋大标题 + 利落现代副标与高对比钩子签；若无中文字形衬线体则自动切粗黑体防豆腐块）
+    # 2. 字体加载
     serif_path = find_font("", SERIF_CANDIDATES, allow_pingfang=False, allow_fc_fallback=False)
     sans_bold = find_font("", SANS_BOLD_CANDIDATES, allow_pingfang=True, allow_fc_fallback=True)
     sans_reg = find_font("", SANS_REG_CANDIDATES, allow_pingfang=True, allow_fc_fallback=True) or sans_bold
     title_font_path = serif_path if (font_style == "serif" and serif_path) else sans_bold
 
-    # 按标题字数自适应字号（2~5字超大海报感，避免与画面中右人物重影）
     clean_title = str(title or "未命名").replace("《", "").replace("》", "").strip()
     t_len = len(clean_title)
+    if layout == "minimal":
+        # 旗舰极简海报模式：零红框、零标语胶囊、零取景框角标、零 CONTEXT HUD！仅留高级品牌落款 + 书法/衬线大歌名！
+        title_sz = 205 if t_len <= 3 else (158 if t_len <= 5 else (126 if t_len <= 7 else 98))
+        f_title = load_font(title_font_path, title_sz * S, prefer_bold=True)
+        f_brand = load_font(serif_path or sans_bold, 38 * S, prefer_bold=True)
+        pad_x = int(96 * S)
+        brand_y = int(112 * S)
+        brand_txt = str(singer or "DEEPSEEK 大肥鱼").upper()
+        draw = ImageDraw.Draw(canvas, "RGBA")
+        bb_b = f_brand.getbbox(brand_txt)
+        bw = bb_b[2] - bb_b[0]
+        draw.text((pad_x + int(2 * S), brand_y + int(3 * S)), brand_txt, font=f_brand, fill=(8, 10, 18, 185))
+        draw.text((pad_x, brand_y), brand_txt, font=f_brand, fill=(246, 232, 192, 238))
+        line_y = brand_y + (bb_b[3] - bb_b[1]) + int(18 * S)
+        draw.line([(pad_x, line_y), (pad_x + bw, line_y)], fill=(238, 212, 148, 210), width=max(2, int(3 * S)))
+
+        # 中左黄金视觉重心双色大歌名（前缀雪白 + 末字流金，深墨描边 + 轻暖光）
+        title_y = int(430 * S) if t_len <= 4 else int(455 * S)
+        tb = f_title.getbbox(clean_title)
+        split_at = (t_len - 1) if t_len >= 2 else 0
+        prefix_part = clean_title[:split_at]
+        highlight_part = clean_title[split_at:]
+        prefix_w = int(round(f_title.getlength(prefix_part))) if prefix_part else 0
+
+        shad_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(shad_layer, "RGBA").text(
+            (pad_x + int(5 * S), title_y - tb[1] + int(10 * S)), clean_title, font=f_title, fill=(6, 8, 18, 235)
+        )
+        shad_layer = shad_layer.filter(ImageFilter.GaussianBlur(radius=max(5, int(12 * S))))
+        canvas = Image.alpha_composite(canvas, shad_layer)
+        draw = ImageDraw.Draw(canvas, "RGBA")
+        sw = max(4, int(6 * S))
+        if prefix_part:
+            draw.text((pad_x, title_y - tb[1]), prefix_part, font=f_title, fill=(252, 250, 246, 255), stroke_width=sw, stroke_fill=(18, 14, 24, 240))
+        draw.text((pad_x + prefix_w, title_y - tb[1]), highlight_part, font=f_title, fill=(255, 214, 96, 255), stroke_width=sw, stroke_fill=(24, 14, 16, 240))
+
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        canvas.convert("RGB").save(out_path, quality=94, subsampling=0)
+        print(f"[cover-maker] 完成 16:9 极简旗舰封面 -> {out_path} ({W}x{H})", file=sys.stderr)
+        return
+
+    # 按标题字数自适应字号（legacy 模式保留向后兼容）
     title_sz = 158 if t_len <= 3 else (126 if t_len <= 5 else (106 if t_len <= 7 else 88))
     f_title = load_font(title_font_path, title_sz * S, prefer_bold=True)
     f_pill = load_font(sans_bold, 30 * S, prefer_bold=True)
@@ -389,6 +432,7 @@ def main():
     ap.add_argument("--hook", default="", help="可选强点击钩子亮金标签（如：粉丝点歌连夜学会！ / AI自己录完画完！）")
     ap.add_argument("--original", action="store_true", help="标记为原创单曲")
     ap.add_argument("--font-style", choices=["serif", "sans"], default="serif", help="大标题字体风格（默认 serif 衬线海报风）")
+    ap.add_argument("--layout", choices=["minimal", "legacy"], default="minimal", help="封面排版：minimal=极简电影海报(默认，零红框零标语胶囊)，legacy=旧版多标签样式")
     ap.add_argument("--align", choices=["left", "right"], default="left", help="标题排版侧（默认 left）")
     ap.add_argument("--width", type=int, default=1920)
     ap.add_argument("--height", type=int, default=1080)
@@ -405,6 +449,7 @@ def main():
         original=args.original,
         font_style=args.font_style,
         align=args.align,
+        layout=args.layout,
         W=args.width,
         H=args.height,
     )

@@ -49,6 +49,8 @@ const QQ_BRIDGE_URL = (process.env.QQ_BRIDGE_URL || 'http://127.0.0.1:3100').rep
 const DRAW_BASE_URL = (process.env.DRAW_BASE_URL || process.env.TTS_BASE_URL || 'http://127.0.0.1:3210').replace(/\/+$/, '');
 const PYTHON_BIN = process.env.MV_PYTHON_BIN || (fs.existsSync('/opt/qq-cover/venv/bin/python') ? '/opt/qq-cover/venv/bin/python' : 'python3');
 const SING_ENGINE_SCRIPT = process.env.SING_ENGINE_SCRIPT || path.join(__dirname, 'humanized-sing-engine.mjs');
+const RECOMMENDATIONS_FILE = process.env.SONG_RECOMMENDATIONS_FILE || path.join(__dirname, 'song-recommendations.json');
+const CURATED_CATALOG_FILE = process.env.CURATED_CATALOG_FILE || path.join(__dirname, 'curated-songs-catalog.json');
 
 const BIG_FAT_FISH_DNA =
   '二次元青春少女，海蓝至天蓝渐变飘逸长发配轻盈空气刘海与贴脸侧发，清澈灵动的蔚蓝大眼；头戴顶部居中系有天蓝色蝴蝶结的白色蕾丝荷叶边女仆发带，左右两侧对称戴着一对可爱的蓝色小鲸鱼/鲸鳍耳饰；身穿深蓝与纯白配色、带白色荷叶领边与胸口居中蓝色小鲸鱼徽章的水手女仆连衣裙（短泡泡袖白蕾丝袖口+白围裙）；身后拖着一条带浅色腹部条纹的软萌天蓝色大鲸鱼尾巴';
@@ -133,11 +135,13 @@ function loadConfig() {
 
 const DEFAULT_SETTINGS = {
   autoPublish: false,
-  commentMode: 'review', // 'off' | 'review' | 'auto'（默认 review：只收集点歌，不自动发评论防阿瓦隆风控）
+  commentMode: 'review', // 'off' | 'review' | 'auto'（默认 review：只点赞+收集点歌，不自动发评论防阿瓦隆风控）
   dmMode: 'review',      // 'off' | 'review' | 'auto'
   autoQueueRequests: true,
-  autoPinFirstComment: true,
-  replyToRequesterComments: false, // 默认关闭跨视频旧评论回访，改为在新视频简介 desc_v2 里真 @ 点歌人
+  autoPinFirstComment: false,       // 暂停自动发置顶首评（养号期零自动发评）
+  autoLikeComments: true,           // 自动给自有视频下正常观众评论点 UP 主红心赞
+  replyToRequesterComments: false,  // 关闭跨视频旧评论回访
+  autoDynamicMentionRequesters: true, // 点歌新视频放出后自动发 1 条带官方 type=2 蓝字真 @ 的动态通知点歌人
   pollIntervalMin: 30,
   maxCommentsPerDay: 12,
   maxDmsPerDay: 10,
@@ -165,7 +169,9 @@ function saveSettings(patch) {
   if (['off', 'review', 'auto'].includes(patch.dmMode)) next.dmMode = patch.dmMode;
   if (typeof patch.autoQueueRequests === 'boolean') next.autoQueueRequests = patch.autoQueueRequests;
   if (typeof patch.autoPinFirstComment === 'boolean') next.autoPinFirstComment = patch.autoPinFirstComment;
+  if (typeof patch.autoLikeComments === 'boolean') next.autoLikeComments = patch.autoLikeComments;
   if (typeof patch.replyToRequesterComments === 'boolean') next.replyToRequesterComments = patch.replyToRequesterComments;
+  if (typeof patch.autoDynamicMentionRequesters === 'boolean') next.autoDynamicMentionRequesters = patch.autoDynamicMentionRequesters;
   if (Number.isFinite(Number(patch.pollIntervalMin))) next.pollIntervalMin = Math.max(10, Math.min(180, Number(patch.pollIntervalMin)));
   if (Number.isFinite(Number(patch.maxCommentsPerDay))) next.maxCommentsPerDay = Math.max(0, Math.min(40, Number(patch.maxCommentsPerDay)));
   if (Number.isFinite(Number(patch.maxDmsPerDay))) next.maxDmsPerDay = Math.max(0, Math.min(30, Number(patch.maxDmsPerDay)));
@@ -834,6 +840,88 @@ function importDraftFromMetaFile(metaFilePath) {
   return draft;
 }
 
+function loadRecommendationPools() {
+  const raw = readJsonSafe(RECOMMENDATIONS_FILE, null);
+  const comfort = Array.isArray(raw?.pools?.comfort) ? [...raw.pools.comfort] : [];
+  const meme = Array.isArray(raw?.pools?.meme) ? [...raw.pools.meme] : [];
+
+  // 动态补充 curated-songs-catalog.json 中的单人女声精选曲目到舒适区候选池（过滤男声/摇滚，去重）
+  const seen = new Set([...comfort, ...meme].map((x) => normalizeSongKey(x?.song || '')));
+  const curated = readJsonSafe(CURATED_CATALOG_FILE, null);
+  const catList = Array.isArray(curated) ? curated : (Array.isArray(curated?.songs) ? curated.songs : []);
+  for (const item of catList) {
+    if (item?.vocalType && item.vocalType !== 'female_orig') continue;
+    const s = String(item?.song || item?.title || '').trim();
+    const k = normalizeSongKey(s);
+    if (!s || !k || seen.has(k)) continue;
+    seen.add(k);
+    comfort.push({
+      song: s,
+      artist: String(item?.artist || '').trim(),
+      bvid: String(item?.bvid || '').trim(),
+      tier: 'comfort',
+      tag: String(item?.category || item?.style || item?.tag || '精选治愈女声').trim(),
+      difficulty: '★★☆☆☆',
+      duetMode: 'solo',
+      reason: String(item?.reason || item?.notes || '高口碑单人女声精选曲目，贴合小鲸鲸清亮声线，稳定性高。').trim(),
+      mvConcept: String(item?.mvConcept || item?.moodHint || '').trim(),
+    });
+  }
+  return { comfort, meme };
+}
+
+function lookupCuratedSong(songName = '') {
+  const key = normalizeSongKey(songName);
+  if (!key) return null;
+  const { comfort, meme } = loadRecommendationPools();
+  const all = [...meme, ...comfort];
+  return all.find((x) => normalizeSongKey(x.song) === key)
+    || all.find((x) => normalizeSongKey(x.song).includes(key) || key.includes(normalizeSongKey(x.song)))
+    || null;
+}
+
+function getSongRecommendations({ category = 'all', limit = 4, includeDone = false } = {}) {
+  const { comfort, meme } = loadRecommendationPools();
+  const doneKeys = new Set();
+  if (!includeDone) {
+    for (const p of loadPublished()) {
+      const k1 = normalizeSongKey(p?.song || '');
+      if (k1) doneKeys.add(k1);
+      const m = String(p?.title || '').match(/《([^》]+)》/g) || [];
+      for (const t of m) {
+        const kt = normalizeSongKey(t);
+        if (kt) doneKeys.add(kt);
+      }
+    }
+    for (const d of loadDrafts()) {
+      if (['audio_review', 'pending_review', 'uploading', 'scheduled', 'published'].includes(d?.status)) {
+        const kd = normalizeSongKey(d?.meta?.song || '');
+        if (kd) doneKeys.add(kd);
+      }
+    }
+  }
+
+  const filterFresh = (arr) => arr.filter((x) => !doneKeys.has(normalizeSongKey(x.song)));
+  const lim = Math.max(1, Math.min(10, Number(limit) || 4));
+  const rawCat = String(category || 'all').trim().toLowerCase();
+  const isComfort = /^(comfort|soft|easy|fresh|solo|舒适|舒适区|小清新|治愈|单人|女声)$/.test(rawCat);
+  const isMeme = /^(meme|challenge|hot|fun|hard|梗|梗曲|热梗|挑战|有梗|鬼畜|混唱)$/.test(rawCat);
+
+  const comfortFresh = filterFresh(comfort);
+  const memeFresh = filterFresh(meme);
+  const pickedComfort = isMeme ? [] : comfortFresh.slice(0, isComfort ? Math.max(lim, 6) : lim);
+  const pickedMeme = isComfort ? [] : memeFresh.slice(0, isMeme ? Math.max(lim, 6) : lim);
+
+  return {
+    ok: true,
+    category: isComfort ? 'comfort' : (isMeme ? 'meme' : 'all'),
+    excludedDoneCount: doneKeys.size,
+    comfort: pickedComfort,
+    meme: pickedMeme,
+    totals: { comfortAvailable: comfortFresh.length, memeAvailable: memeFresh.length },
+  };
+}
+
 /** 后台启动完整全曲 MV 制片任务（length=full，默认 studio_mv + storybook 多幕绘本 MV；autoSchedule=true 时质检通过自动上传 B 站定时发布） */
 function startProduceJob({
   song = '',
@@ -847,6 +935,11 @@ function startProduceJob({
   lyrics = '',
   mode = 'studio_mv',
   level = 'studio',
+  duetMode = 'auto',
+  deoperaStrength = 0.65,
+  videoMode = 'auto',
+  videoStyleMode = '',
+  skipCache = false,
   requestedBy = '',
   titleHook = '',
   coverHook = '',
@@ -868,6 +961,8 @@ function startProduceJob({
     title: cleanName,
     artist: String(artist || '').trim(),
     theme: resolvedTheme,
+    videoMode: videoMode || 'auto',
+    duetMode: duetMode || 'auto',
     requestedBy: String(requestedBy || '').trim(),
     queueItemId: String(queueItemId || ''),
     autoSchedule: Boolean(autoSchedule),
@@ -886,11 +981,16 @@ function startProduceJob({
     '--theme', job.theme,
     '--mode', mode || 'studio_mv',
     '--level', level || 'studio',
+    '--duet-mode', duetMode || 'auto',
+    '--deopera', String(Number.isFinite(Number(deoperaStrength)) ? Number(deoperaStrength) : 0.65),
+    '--video-mode', videoMode || 'auto',
     '--length', 'full',
     '--threads', String(cfg.renderThreads || 2),
     '--out', outMp4,
     '--workDir', MEDIA_OUT_DIR,
   ];
+  if (videoStyleMode) args.push('--video-style', videoStyleMode);
+  if (skipCache) args.push('--skip-cache');
   if (original) {
     args.push('--original', '--title', cleanName, '--lyrics', String(lyrics || ''));
   } else {
@@ -1023,6 +1123,9 @@ function startProduceJob({
           requestedBy: draft.requestedBy || '',
           audioQa: qa,
           qaFailed,
+          videoModeUsed: draft.meta?.videoModeUsed || 'exquisite_image',
+          videoFallbackReason: draft.meta?.videoFallbackReason || '',
+          animatedSceneCount: Number(draft.meta?.animatedSceneCount) || 0,
           autoScheduledInfo,
           reserveCount: countReadyStorybookReserve(),
           targetReserveCount: Number(qSnap.targetReserveCount) || 3,
@@ -1182,27 +1285,58 @@ async function ensureFirstCommentForPublished(bvid) {
   }
 }
 
-/** 点歌新视频过审后，自动回到当初粉丝点歌的那条自有旧视频评论下回复交作业通知（严守 ownAids 白名单与防火墙） */
+/** 点歌新视频过审放出后，优先通过官方 B 站动态 type=2 真 @ 艾特点歌人（蓝字可点 + 系统「@我的」提醒，零评论阿瓦隆风控）；旧评论回访默认关闭 */
 async function notifyDeliveredSongRequesters(bvid) {
   if (!bvid) return { ok: false, skipped: true };
   const settings = loadSettings(cfg);
+  const pub = loadPublished();
+  const entry = pub.find((v) => v.bvid === bvid);
+  const origins = Array.isArray(entry?.requestOrigins) ? entry.requestOrigins : [];
+  if (!entry || !origins.length || entry.deliveryNotifiedAt || entry.dynamicMentionedAt || !(Number(entry.aid) > 0)) {
+    return { ok: true, skipped: true };
+  }
+
+  const songName = String(entry.song || entry.title || '这首歌').replace(/[《》]/g, '').trim();
+
+  // 1) 首选方案：发一条带官方 type=2 (biz_id=UID) 的 B 站动态真 @ 艾特点歌观众（蓝字可跳转 + 触发「@我的」提醒）
+  if (settings.autoDynamicMentionRequesters !== false) {
+    const mentions = origins
+      .map((o) => ({ name: String(o?.name || '').trim(), uid: String(o?.uid || '').trim() }))
+      .filter((o) => o.name && /^\d+$/.test(o.uid))
+      .slice(0, 3);
+    const q = loadQuota();
+    if (mentions.length && q.dynamics < settings.maxDynamicsPerDay) {
+      const atStr = mentions.map((m) => `@${m.name} `).join('');
+      const dynText = `来交作业啦～特别感谢 ${atStr}之前点歌的《${songName}》！完整版绘本 MV 刚刚发出来啦（${bvid}），戴上耳机听听看这版怎么样呀～`;
+      const audit = auditPublicText(dynText, { kind: 'dynamic', privateBlocklist: settings.privateBlocklist });
+      if (audit.ok) {
+        try {
+          const r = await bili.publishDynamic({ text: audit.text, mentions });
+          bumpQuota('dynamic');
+          const nowIso = new Date().toISOString();
+          entry.dynamicMentionedAt = nowIso;
+          entry.deliveryNotifiedAt = nowIso;
+          entry.deliveryDynamicId = r.dynId || '';
+          savePublished(pub);
+          log(`[delivery-notify] ✨ 已发官方动态(id=${r.dynId}) 真 @ 艾特点歌观众: ${mentions.map((m) => m.name).join('、')} -> 《${songName}》`);
+          return { ok: true, sent: mentions.length, channel: 'dynamic', dynId: r.dynId };
+        } catch (e) {
+          log(`[delivery-notify] 动态真 @ 艾特跳过(${e.message})`);
+        }
+      }
+    }
+  }
+
+  // 2) 旧评论回访默认关闭（仅当显式开启 replyToRequesterComments + commentMode=auto 时启用）
   if (!settings.replyToRequesterComments || settings.commentMode !== 'auto') {
-    return { ok: true, skipped: true, reason: 'disabled_use_desc_mention' };
+    return { ok: true, skipped: true, reason: 'reply_disabled_use_dynamic_mention' };
   }
   const prof = await getAccountCached();
   const myMid = String(prof?.mid || bili.readCookies().mid || '');
   if (!myMid) return { ok: false, skipped: true };
   const ownAids = getOwnVideoAidSet(myMid);
 
-  const pub = loadPublished();
-  const entry = pub.find((v) => v.bvid === bvid);
-  const origins = Array.isArray(entry?.requestOrigins) ? entry.requestOrigins : [];
-  if (!entry || !origins.length || entry.deliveryNotifiedAt || !(Number(entry.aid) > 0)) {
-    return { ok: true, skipped: true };
-  }
-
-  const songName = String(entry.song || entry.title || '这首歌').replace(/[《》]/g, '').trim();
-  const msg = `你点的《${songName}》大肥鱼唱完画完发在新视频啦，快去主页听听看这版怎么样～`;
+  const msg = `来交作业啦～你点的《${songName}》唱完发出来咯，有空可以听听看这版怎么样呀！`;
   const audit = auditPublicText(msg, { kind: 'comment', privateBlocklist: settings.privateBlocklist });
   if (!audit.ok) return { ok: false, error: `防火墙拦截: ${audit.reasons.join('、')}` };
 
@@ -1722,6 +1856,17 @@ async function pollCommunityOnce() {
 
         if (checkIn.safe && perUserVideoCount < 2) {
           try {
+            // 自动给自有视频下安全合规的观众评论点一个「UP主觉得很赞」红心（不发评论，零阿瓦隆风险）
+            if (settings.autoLikeComments !== false) {
+              try {
+                await bili.likeComment({ oid: v.aid, rpid: r.rpid, allowedOids: ownAids });
+                item.liked = true;
+                item.likedAt = new Date().toISOString();
+                log(`[poll] ❤️ 已点赞自有视频 ${v.bvid} 下 ${r.uname} 的评论 rpid=${r.rpid}`);
+              } catch (le) {
+                log(`[poll] 点赞评论跳过(${r.rpid}): ${le.message}`);
+              }
+            }
             // 评论区自动识别观众点歌/投票选歌 -> 自动排入优先歌单，并把真实入队结果告知回复生成器
             let extraContext = '';
             if (settings.autoQueueRequests !== false && shouldCheckSongRequest(checkIn.sanitizedText, v.firstComment || '')) {
@@ -1817,12 +1962,13 @@ async function pollCommunityOnce() {
     }
   }
 
-  // 2) 巡检未读私信（仅被动回复对方主动发来的私信，绝不主动私信陌生人）
+  // 2) 巡检待回复私信（含未读及 24h 内未回复的真人文字私信，绝不主动私信陌生人）
   if (settings.dmMode !== 'off') {
     let sessions = [];
-    try { sessions = await bili.listDmSessions({ size: 12 }); } catch {}
+    try { sessions = await bili.listDmSessions({ size: 15, recentHours: 24, includeRecentRead: true }); } catch {}
     for (const s of sessions) {
       if (!s.text || s.senderUid === myMid) continue;
+      if (Number(s.systemMsgType || 0) !== 0 || Number(s.msgType || 1) !== 1) continue;
       // 使用精确 msgSeqno / timestamp 防 64 位 msg_key 浮点截断丢精
       const dedupeKey = `dm:${s.talkerId}:${s.msgSeqno || s.timestamp || s.msgKey}`;
       const legacyKey = s.msgKey ? `dm:${s.talkerId}:${s.msgKey}` : '';
@@ -2126,6 +2272,58 @@ const server = http.createServer(async (req, res) => {
         ? studioTools.startAudioProduceJob(body)
         : startProduceJob(body);
       return sendJson(res, { ok: true, job });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/bili/recommend') {
+      const category = urlObj.searchParams.get('category') || 'all';
+      const limit = Number(urlObj.searchParams.get('limit') || 4);
+      const includeDone = urlObj.searchParams.get('includeDone') === '1';
+      return sendJson(res, getSongRecommendations({ category, limit, includeDone }));
+    }
+
+    if (req.method === 'POST' && pathname === '/api/bili/make') {
+      const body = await readJsonBody(req);
+      const cleanSong = String(body.song || body.title || '').replace(/[《》]/g, '').trim();
+      if (!cleanSong) return sendJson(res, { ok: false, error: '请提供要制作的歌名' }, 400);
+      const preset = lookupCuratedSong(cleanSong);
+      const merged = {
+        song: cleanSong,
+        artist: String(body.artist || preset?.artist || '').trim(),
+        bvid: String(body.bvid || preset?.bvid || '').trim(),
+        duetMode: body.duetMode || preset?.duetMode || 'auto',
+        deoperaStrength: body.deoperaStrength !== undefined ? Number(body.deoperaStrength) : 0.65,
+        videoMode: ['auto', 'video', 'image'].includes(String(body.videoMode || '').toLowerCase())
+          ? String(body.videoMode).toLowerCase()
+          : 'auto',
+        videoStyleMode: String(body.videoStyleMode || '').trim(),
+        moodHint: String(body.moodHint || preset?.mvConcept || '').trim(),
+        theme: body.theme || 'storybook',
+        mode: body.mode || 'studio_mv',
+        level: body.level || 'studio',
+        requestedBy: String(body.requestedBy || '').trim(),
+        titleHook: String(body.titleHook || '').trim(),
+        coverHook: String(body.coverHook || '').trim(),
+        skipCache: Boolean(body.skipCache),
+        drawCover: true,
+        autoSchedule: false,
+      };
+      const audioOnly = body.audioOnly !== false;
+      const job = audioOnly
+        ? studioTools.startAudioProduceJob(merged)
+        : startProduceJob(merged);
+      return sendJson(res, {
+        ok: true,
+        audioOnly,
+        matchedPreset: preset ? { song: preset.song, tier: preset.tier, artist: preset.artist, bvid: preset.bvid } : null,
+        params: {
+          song: merged.song,
+          artist: merged.artist,
+          bvid: merged.bvid,
+          duetMode: merged.duetMode,
+          videoMode: merged.videoMode,
+        },
+        job,
+      });
     }
 
     if (req.method === 'GET' && pathname === '/api/bili/queue') {

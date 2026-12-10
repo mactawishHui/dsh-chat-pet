@@ -1,0 +1,350 @@
+{
+  "version": "2.0",
+  "updatedAt": "2026-12-10T00:18:00+08:00",
+  "pools": {
+    "comfort": [
+      {
+        "song": "旅行的意义",
+        "artist": "陈绮贞",
+        "bvid": "BV1gEL16QEXw",
+        "tier": "comfort",
+        "tag": "民谣小清新天花板",
+        "difficulty": "★☆☆☆☆",
+        "duetMode": "solo",
+        "reason": "极简木吉他伴奏让干声分离近乎完美，清澈文艺少女声线与小鲸鲸本音严丝合缝，零戏腔零跨八度风险。",
+        "mvConcept": "复古胶片公路旅行：靠窗绿皮火车、异国咖啡馆明信片、晴空海岸线骑行与黄昏站台告别"
+      },
+      {
+        "song": "小手拉大手",
+        "artist": "梁静茹",
+        "bvid": "BV1AM411X7LG",
+        "tier": "comfort",
+        "tag": "宫崎骏元气小清新",
+        "difficulty": "★☆☆☆☆",
+        "duetMode": "solo",
+        "reason": "原曲改编自吉卜力《猫的报恩》主题曲，旋律轻快明媚、副歌清甜治愈，最适合做一部真正的夏日吉卜力风小动画 MV。",
+        "mvConcept": "吉卜力夏日海滨小镇：斜坡旧电车、并肩推单车走过积雨云海堤、汽水瓶与阳光操场"
+      },
+      {
+        "song": "暖暖",
+        "artist": "梁静茹",
+        "bvid": "BV1Pm4y1q73J",
+        "tier": "comfort",
+        "tag": "甜愈日常女声",
+        "difficulty": "★☆☆☆☆",
+        "duetMode": "solo",
+        "reason": "中高频音区完全落在小鲸鲸最舒服的黄金甜音区，节奏轻松无难度，翻唱完成度极高且弹幕氛围温暖。",
+        "mvConcept": "冬日暖阳旧火车站：热可可白雾、毛衣围巾少女等车回眸、午后暖光书店与晚霞归途"
+      },
+      {
+        "song": "我怀念的",
+        "artist": "孙燕姿",
+        "bvid": "BV1nhKbzjE58",
+        "tier": "comfort",
+        "tag": "国民抒情金曲",
+        "difficulty": "★★☆☆☆",
+        "duetMode": "solo",
+        "reason": "孙燕姿声线辨识度与传唱度拉满，前段钢琴叙事细腻、副歌情绪逐层推高，新版 YingMusic-SVC 处理高潮爆发力极稳。",
+        "mvConcept": "现代都市雨夜微电影：空荡电影院散场、便利店暖黄玻璃窗、雨后天台霓虹倒影与黎明微光"
+      },
+      {
+        "song": "慢慢喜欢你",
+        "artist": "莫文蔚",
+        "bvid": "BV1YK41167dZ",
+        "tier": "comfort",
+        "tag": "温柔叙事小清新",
+        "difficulty": "★☆☆☆☆",
+        "duetMode": "solo",
+        "reason": "生活化温柔口吻与小鲸鲸平时聊天的陪伴感如出一辙，纯单人女声、伴奏留白多，极易产出电影感慢生活 MV。",
+        "mvConcept": "日系慢生活绘本：清晨阳台的咖啡香、雨天共撑一把透明伞、黄昏菜市场烟火气与暖黄客厅"
+      },
+      {
+        "song": "空白格",
+        "artist": "蔡健雅",
+        "bvid": "BV1a24y1X7Nz",
+        "tier": "comfort",
+        "tag": "极简钢琴治愈",
+        "difficulty": "★☆☆☆☆",
+        "duetMode": "solo",
+        "reason": "纯钢琴配器零乐器串扰，最能展现小鲸鲸清澈干净的换气与细腻尾音，走深夜静谧陪伴路线零风险。",
+        "mvConcept": "法式极简冷暖光电影：洒满午后斜阳的空房间、随风翻页的素描本、雨后灰蓝海平线"
+      },
+      {
+        "song": "绿光",
+        "artist": "孙燕姿",
+        "bvid": "BV1Qb411d7Yz",
+        "tier": "comfort",
+        "tag": "轻快异域元气",
+        "difficulty": "★★☆☆☆",
+        "duetMode": "solo",
+        "reason": "节奏跳跃感强、画面想象空间极大，能彻底打破此前偏慢歌的刻板印象，做一部奇幻极光冒险风轻快动画。",
+        "mvConcept": "北欧奇幻追光之旅：翡翠色草原风车、穿越森林萤火小径、雪原屋顶仰望漫天翡翠北极光"
+      },
+      {
+        "song": "隐形的翅膀",
+        "artist": "张韶涵",
+        "bvid": "BV1cp421X7MG",
+        "tier": "comfort",
+        "tag": "清亮国民励志",
+        "difficulty": "★★☆☆☆",
+        "duetMode": "solo",
+        "reason": "国民级正能量金曲，清亮高亢的少女声线非常契合大肥鱼音色，适合做治愈成长向剧情短片。",
+        "mvConcept": "破晓励志成长短片：逆风奔跑的校园天台、纸飞机掠过金色云海、高空日出光翼剪影"
+      },
+      {
+        "song": "爱你",
+        "artist": "王心凌",
+        "bvid": "BV1vRLs6iEce",
+        "tier": "comfort",
+        "tag": "甜心元气节奏",
+        "difficulty": "★★☆☆☆",
+        "duetMode": "solo",
+        "reason": "B站永不过时的甜心回忆杀，甜美轻快曲风极易拉动弹幕互动，适合尝试活泼色彩与轻喜剧分镜。",
+        "mvConcept": "明快糖果色日系青春：复古游戏厅霓虹、校园社团教室打闹、晴天商店街气球与彩虹斑马线"
+      },
+      {
+        "song": "红豆",
+        "artist": "王菲",
+        "bvid": "BV1PM4y117BF",
+        "tier": "comfort",
+        "tag": "经典清冷抒情",
+        "difficulty": "★☆☆☆☆",
+        "duetMode": "solo",
+        "reason": "旋律线条优雅平稳，清冷空灵质感与新版去电音人声极其搭调，高完成度稳盘之选。",
+        "mvConcept": "港风胶片怀旧叙事：90年代叮叮车窗外雨景、老式唱片店暖灯、海滨长廊晚风细水长流"
+      },
+      {
+        "song": "遇见",
+        "artist": "孙燕姿",
+        "bvid": "BV1Xu4y1Q7dw",
+        "tier": "comfort",
+        "tag": "华语小清新女声",
+        "difficulty": "★☆☆☆☆",
+        "duetMode": "solo",
+        "reason": "音域与小鲸鲸本音几乎 1:1 贴合，零戏腔零剧烈跨八度，副歌清澈干净，最稳的治愈系王牌舒适区。",
+        "mvConcept": "雨后玻璃窗、蓝白水手裙少女听雨回眸、夕阳地铁站与晚霞星海"
+      },
+      {
+        "song": "勾指起誓",
+        "artist": "泠鸢yousa",
+        "bvid": "BV141YH6oEU6",
+        "tier": "comfort",
+        "tag": "二次元清甜女声",
+        "difficulty": "★☆☆☆☆",
+        "duetMode": "solo",
+        "reason": "B站二次元高共鸣神曲，原唱本身就是清甜少女声线，几乎零声线违和感，完播率与弹幕互动双高。",
+        "mvConcept": "星空樱花步道、拉钩剪影、蓝发少女与迷你蓝鲸绕行的柔和绘本"
+      },
+      {
+        "song": "追光者",
+        "artist": "岑宁儿",
+        "bvid": "BV1kS4y1w73t",
+        "tier": "comfort",
+        "tag": "影视抒情小清新",
+        "difficulty": "★☆☆☆☆",
+        "duetMode": "solo",
+        "reason": "气息轻柔、旋律线条平稳，纯女声独唱极易出录音棚级清澈听感，适合安静陪伴向深夜投稿。",
+        "mvConcept": "晨雾微光、逆光海边长堤、追逐星光的大肥鱼与暖金云海"
+      },
+      {
+        "song": "起风了",
+        "artist": "买辣椒也用券",
+        "bvid": "BV1ft4y1G7so",
+        "tier": "comfort",
+        "tag": "国民治愈女声",
+        "difficulty": "★★☆☆☆",
+        "duetMode": "solo",
+        "reason": "国民级回忆杀旋律，B站搜索常青树；副歌上扬明亮但不算极端高音，新版 YingMusic-SVC 表现极其通透。",
+        "mvConcept": "夏日风车山坡、晚风吹起蓝发与白裙、飞向云端的纸飞机与星河"
+      },
+      {
+        "song": "小幸运",
+        "artist": "田馥甄",
+        "bvid": "BV1y82uB2ET4",
+        "tier": "comfort",
+        "tag": "青春校园抒情",
+        "difficulty": "★★☆☆☆",
+        "duetMode": "solo",
+        "reason": "情绪递进丝滑自然，主歌娓娓道来、副歌温润展开，最能体现小鲸鲸干净邻家少女感。",
+        "mvConcept": "雨后放晴的校园操场、夕阳走廊窗帘随风轻扬、星空天台"
+      },
+      {
+        "song": "胡广生",
+        "artist": "任素汐",
+        "bvid": "BV1FC4y1i7iK",
+        "tier": "comfort",
+        "tag": "治愈民谣女声",
+        "difficulty": "★☆☆☆☆",
+        "duetMode": "solo",
+        "reason": "《无名之辈》高口碑插曲，极简吉他伴奏让干声分离 100% 干净，叙事感与真挚情绪拉满。",
+        "mvConcept": "西南暮色老巷、微风轻拂的阳台小灯、漫天流萤与平静夜空"
+      },
+      {
+        "song": "锦鲤抄",
+        "artist": "银临",
+        "bvid": "BV1L33R6CEEx",
+        "tier": "comfort",
+        "tag": "经典国风小清新",
+        "difficulty": "★★☆☆☆",
+        "duetMode": "solo",
+        "reason": "国风圈殿堂级清雅女声曲，大肥鱼（鲸）× 锦鲤的双鱼意象天然契合，画面辨识度极高。",
+        "mvConcept": "月夜锦鲤池塘、红伞飞花、荷灯浮水与游弋苍穹的锦鲤蓝鲸"
+      },
+      {
+        "song": "像鱼",
+        "artist": "王贰浪",
+        "bvid": "BV1ET4y1U7Aw",
+        "tier": "comfort",
+        "tag": "民谣女声",
+        "difficulty": "★★☆☆☆",
+        "duetMode": "solo",
+        "reason": "曲名与「DeepSeek 大肥鱼」IP 完美双关，旋律抒情耐听，中音区温暖饱满。",
+        "mvConcept": "深蓝海底气泡、月光海面、独自游向黎明的温柔蓝鲸少女"
+      },
+      {
+        "song": "红色高跟鞋",
+        "artist": "蔡健雅",
+        "bvid": "BV1ZL411M7T7",
+        "tier": "comfort",
+        "tag": "慵懒都市女声",
+        "difficulty": "★☆☆☆☆",
+        "duetMode": "solo",
+        "reason": "节奏轻快带微醺感，此前口碑标杆曲目，换上新版 YingMusic-SVC 后人声与鼓点贴合度更丝滑。",
+        "mvConcept": "霓虹微雨夜街、咖啡馆暖光窗景、漫步灯影的轻熟少女"
+      },
+      {
+        "song": "海底",
+        "artist": "一支榴莲",
+        "bvid": "BV1sK4y1x7ei",
+        "tier": "comfort",
+        "tag": "深海治愈女声",
+        "difficulty": "★★☆☆☆",
+        "duetMode": "solo",
+        "reason": "深海孤独治愈氛围与大肥鱼深海意象天然绝配，适合极简静谧的蓝金海底绘本视觉。",
+        "mvConcept": "幽蓝深海丁达尔光束、悬浮水母星光、托起少女的温柔巨鲸"
+      }
+    ],
+    "meme": [
+      {
+        "song": "琵琶曲",
+        "artist": "郑浩 / 冰洁",
+        "bvid": "",
+        "tier": "meme",
+        "tag": "明朝小曲 · 男女混唱挑战",
+        "difficulty": "★★★★★",
+        "duetMode": "duet",
+        "memeOrigin": "B站爆梗「根本没有这种琵琶曲 / 明朝の小曲 / 猫meme历史剪辑御用BGM」",
+        "reason": "原曲男女声频繁交替且带高能琵琶间奏，新版 YingMusic-SVC v29 可把男女双声部无缝统一成小鲸鲸一人独唱，反差感拉满！",
+        "mvConcept": "雪夜红梅古阁、江南烟雨油纸伞、花灯孔明灯、苍穹星海巨鲸（已完成v5 60fps旗舰版）"
+      },
+      {
+        "song": "关山酒",
+        "artist": "等什么君",
+        "bvid": "",
+        "tier": "meme",
+        "tag": "大明王朝1566 · 去戏腔挑战",
+        "difficulty": "★★★★☆",
+        "duetMode": "solo",
+        "memeOrigin": "B站《大明王朝1566》灵魂战歌（云在青天水在瓶、长江水清黄河水浊、漫天风雪送一人）",
+        "reason": "原曲戏腔极浓且低音下探 G3，新版神经去戏腔(0.65)+频谱子谐波八度守卫可完美洗净戏腔、四遍副歌稳如直线，大明粉丝评论区极易刷屏玩梗！",
+        "mvConcept": "紫禁雪窗青瓷瓶、清浊双河、海瑞寒灯空白奏折、漫天风雪回眸、玉怀斟北斗（已完成60fps旗舰版）"
+      },
+      {
+        "song": "春庭雪",
+        "artist": "等什么君",
+        "bvid": "BV1nt421N7Xt",
+        "tier": "meme",
+        "tag": "雪夜戏腔 · 古风名场面",
+        "difficulty": "★★★★☆",
+        "duetMode": "solo",
+        "memeOrigin": "B站古风虐恋/影视混剪顶流神曲（“庭中梨花谢又一年，立清宵月华洒空阶”）",
+        "reason": "同为等什么君高人气戏腔名曲，去戏腔+柔美少女声线反差极强；全曲梨花飞雪意象极适合 Seedance 轻雪飘落动效，点击率稳居国风第一梯队。",
+        "mvConcept": "春雪压梨花、雕花朱栏孤灯、漫天梨花雨中执伞静立、月下苍穹蓝鲸"
+      },
+      {
+        "song": "九张机",
+        "artist": "叶炫清",
+        "bvid": "",
+        "tier": "meme",
+        "tag": "古风高音 · 织梦爆梗",
+        "difficulty": "★★★★☆",
+        "duetMode": "solo",
+        "memeOrigin": "《双世宠妃》出圈OST + B站“九张机”高能变装/手书名曲（“一织梭，两相思，九张机”）",
+        "reason": "主歌柔婉、副歌连续大跨度华彩高音极具观赏性，最能检验小鲸鲸高音通透度，且 B 站国风翻唱区天然自带高搜索流量。",
+        "mvConcept": "月下木织机、流光红线缠绕星河、红绸漫卷雪亭、破晓金云巨鲸"
+      },
+      {
+        "song": "赤伶",
+        "artist": "HITA",
+        "bvid": "BV1fN4y1o74f",
+        "tier": "meme",
+        "tag": "戏腔家国 · B站镇站级热曲",
+        "difficulty": "★★★★★",
+        "duetMode": "solo",
+        "memeOrigin": "B站现象级戏腔名曲（“台下人走过不见旧颜色 / 位卑未敢忘忧国”）",
+        "reason": "副歌京剧戏腔念白与现代流行交替，用 YingMusic-SVC 保留旋律筋骨同时转为清亮少女声，兼具话题争议度与高二创传播力。",
+        "mvConcept": "旧戏台红幕烛火、雪夜烽烟远城、流金星尘散入漫天风雪"
+      },
+      {
+        "song": "牵丝戏",
+        "artist": "银临 / Aki阿杰",
+        "bvid": "",
+        "tier": "meme",
+        "tag": "古风双声部 · 戏腔独唱挑战",
+        "difficulty": "★★★★★",
+        "duetMode": "duet",
+        "memeOrigin": "古风圈传奇双人曲（“嘲笑谁恃美扬威，没了心如何相配”傀儡戏名梗）",
+        "reason": "女声流行段 + 高难京剧戏腔段双线交织，和《琵琶曲》一样自带「一人挑战双声部」硬核看点，老二次元与古风粉必点。",
+        "mvConcept": "古戏楼流苏灯影、金丝星光垂落、飞雪长阶与星海木偶戏影"
+      },
+      {
+        "song": "吹梦到西洲",
+        "artist": "恋恋故人难 / 黄诗扶 / 妖扬",
+        "bvid": "",
+        "tier": "meme",
+        "tag": "男女对唱 · 一人分饰两角",
+        "difficulty": "★★★★☆",
+        "duetMode": "duet",
+        "memeOrigin": "B站古风男女对唱神曲（“南风知我意，吹梦到西洲”）",
+        "reason": "原曲男女声轮唱交织，用 v29 男女八度统一算法做成小鲸鲸清甜独唱版，既有甜美古风氛围又能秀硬核技术力。",
+        "mvConcept": "江南荷塘扁舟、漫天流萤星海、月下画舫与天际星鲸"
+      },
+      {
+        "song": "霜雪千年",
+        "artist": "洛天依 / 乐正绫",
+        "bvid": "",
+        "tier": "meme",
+        "tag": "V家国风 · 虚拟歌手联动梗",
+        "difficulty": "★★★★☆",
+        "duetMode": "solo",
+        "memeOrigin": "B站中文 VOCALOID 殿堂传说曲，AI大肥鱼翻唱 V 家传奇自带跨次元弹幕梗",
+        "reason": "“AI 歌手翻唱虚拟歌姬鼻祖”话题感拉满，旋律密集且富有古风故事性，极适合 12 幕漫长岁月绘本叙事。",
+        "mvConcept": "千年老城飞雪、红烛竹简、风雪桥头回望、星辰轮回"
+      },
+      {
+        "song": "人是猫",
+        "artist": "网络热梗神曲",
+        "bvid": "",
+        "tier": "meme",
+        "tag": "猫meme · 洗脑反差萌",
+        "difficulty": "★★★☆☆",
+        "duetMode": "solo",
+        "memeOrigin": "B站鬼畜/猫meme区高热洗脑梗（“大肥鱼唱人是猫”自带跨物种吐槽喜剧效果）",
+        "reason": "节奏欢快魔性、评论区极易引爆「鱼唱自己是猫」弹幕玩梗，和古风大片形成高低搭配的爆款调剂。",
+        "mvConcept": "软萌Q版蓝鲸少女抱着猫咪发呆、暖色调插画日常轻喜剧"
+      },
+      {
+        "song": "大鱼",
+        "artist": "周深",
+        "bvid": "BV1r3AWeeEbJ",
+        "tier": "meme",
+        "tag": "IP本命战歌 · 海豚音美声挑战",
+        "difficulty": "★★★★★",
+        "duetMode": "solo",
+        "memeOrigin": "“DeepSeek 大肥鱼唱《大鱼》”全站最天然的本命主题曲",
+        "reason": "尾声空灵吟唱难度极高，但只要音高锁稳，就是账号最核心的代表作之一，适合当作频道里程碑置顶代表作。",
+        "mvConcept": "云海翻涌、巨型星海蓝鲸破云腾空、海天一色金色黎明"
+      }
+    ]
+  }
+}

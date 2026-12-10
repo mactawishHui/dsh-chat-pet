@@ -1532,9 +1532,192 @@ class BottomPlayerBarRenderer:
         alpha_composite_roi(canvas_rgb, self._total_time_sprite, self.W - self.pad_x - self._total_time_sprite.shape[1], ty)
 
 
-# ── 主题 C：电影感多幕绘本 LYRIC FILM（2.23:1 宽银幕黑边 + 8幕 Ken Burns + DeepSeek 128K HUD + 声浪微律动 + 片头/片尾 Staff 卡） ──
+class StreamingClipReader:
+    """低内存流式视频片段解码器（零 OpenCV 依赖，仅用 ffmpeg rawvideo 管道 + 2 帧滑动缓冲 ~12MB 内存）。
+    严格单向顺播（绝不倒放 ping-pong），帧间 uint16 定点线性混合确保慢放顺滑连贯。"""
+
+    def __init__(self, video_path, width, height, ffmpeg_bin="ffmpeg", ffprobe_bin="ffprobe"):
+        self.path = video_path
+        self.W = int(width)
+        self.H = int(height)
+        self.ffmpeg_bin = ffmpeg_bin
+        self.ffprobe_bin = ffprobe_bin
+        self.frame_bytes = self.W * self.H * 3
+        self.duration, self.src_fps, self.nb_frames = self._probe()
+        self._proc = None
+        self._prev_idx = -1
+        self._prev_frame = None
+        self._cur_idx = -1
+        self._cur_frame = None
+        self._first_frame = None
+        self._eof = False
+
+    def _probe(self):
+        dur = 10.0
+        fps = 24.0
+        try:
+            out = subprocess.check_output(
+                [
+                    self.ffprobe_bin, "-v", "error",
+                    "-select_streams", "v:0",
+                    "-show_entries", "stream=r_frame_rate,nb_frames,duration:format=duration",
+                    "-of", "json",
+                    self.path,
+                ],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=15,
+            )
+            info = json.loads(out or "{}")
+            st = (info.get("streams") or [{}])[0]
+            fmt = info.get("format") or {}
+            d_raw = st.get("duration") or fmt.get("duration")
+            if d_raw:
+                dur = max(0.5, float(d_raw))
+            rfr = str(st.get("r_frame_rate") or "24/1")
+            if "/" in rfr:
+                a, b = rfr.split("/", 1)
+                if float(b) > 0:
+                    fps = max(1.0, min(120.0, float(a) / float(b)))
+            elif rfr:
+                fps = max(1.0, min(120.0, float(rfr)))
+            nb_raw = st.get("nb_frames")
+            if nb_raw and str(nb_raw).isdigit() and int(nb_raw) >= 2:
+                return dur, fps, int(nb_raw)
+        except Exception:
+            pass
+        return dur, fps, max(2, int(round(dur * fps)))
+
+    def _vf_scale(self):
+        return f"scale={self.W}:{self.H}:force_original_aspect_ratio=increase:flags=bicubic,crop={self.W}:{self.H}"
+
+    def _decode_single_frame_at(self, sec):
+        t = max(0.0, min(max(0.0, self.duration - 0.05), float(sec)))
+        cmd = [
+            self.ffmpeg_bin, "-v", "error",
+            "-ss", f"{t:.3f}",
+            "-i", self.path,
+            "-frames:v", "1",
+            "-vf", self._vf_scale(),
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        ]
+        try:
+            raw = subprocess.check_output(cmd, timeout=25)
+            if len(raw) >= self.frame_bytes:
+                return np.frombuffer(raw[:self.frame_bytes], dtype=np.uint8).reshape((self.H, self.W, 3)).copy()
+        except Exception:
+            pass
+        return None
+
+    def get_first_frame(self):
+        if self._first_frame is None:
+            self._first_frame = self._decode_single_frame_at(0.0)
+        return None if self._first_frame is None else self._first_frame.copy()
+
+    def _start_pipe(self):
+        self._close_pipe()
+        cmd = [
+            self.ffmpeg_bin, "-v", "error",
+            "-i", self.path,
+            "-vf", self._vf_scale(),
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        ]
+        self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=self.frame_bytes * 2)
+        self._prev_idx = -1
+        self._prev_frame = None
+        self._cur_idx = -1
+        self._cur_frame = None
+        self._eof = False
+
+    def _read_exact(self, n):
+        if self._proc is None or self._proc.stdout is None:
+            return b""
+        chunks = []
+        rem = n
+        while rem > 0:
+            chunk = self._proc.stdout.read(rem)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            rem -= len(chunk)
+        return b"".join(chunks)
+
+    def _advance_one(self):
+        if self._eof or self._proc is None:
+            return False
+        raw = self._read_exact(self.frame_bytes)
+        if len(raw) < self.frame_bytes:
+            self._eof = True
+            return False
+        arr = np.frombuffer(raw, dtype=np.uint8).reshape((self.H, self.W, 3)).copy()
+        self._prev_idx = self._cur_idx
+        self._prev_frame = self._cur_frame
+        self._cur_idx += 1
+        self._cur_frame = arr
+        if self._cur_idx == 0 and self._first_frame is None:
+            self._first_frame = arr.copy()
+        return True
+
+    def get_frame_at_u(self, u):
+        u_clamped = max(0.0, min(1.0, float(u)))
+        exact = u_clamped * max(1, self.nb_frames - 1)
+        idx0 = int(exact)
+        idx1 = min(self.nb_frames - 1, idx0 + 1)
+        frac = exact - idx0
+
+        # 随机跳帧（例如 --dump-frame 单帧导出或回溯）直接用快速单帧定位，避免浪费整段解码
+        if self._proc is None and idx0 > 6:
+            return self._decode_single_frame_at(u_clamped * self.duration)
+        if self._proc is not None and idx0 < max(0, self._prev_idx):
+            return self._decode_single_frame_at(u_clamped * self.duration)
+
+        if self._proc is None:
+            self._start_pipe()
+            if not self._advance_one():
+                return self.get_first_frame()
+
+        while not self._eof and self._cur_idx < idx1:
+            if not self._advance_one():
+                break
+
+        if self._cur_frame is None:
+            return self.get_first_frame()
+
+        if idx0 == self._prev_idx and idx1 == self._cur_idx and self._prev_frame is not None and frac > 0.01 and frac < 0.99:
+            w = int(round(frac * 256.0))
+            inv = 256 - w
+            return ((self._prev_frame.astype(np.uint16) * inv + self._cur_frame.astype(np.uint16) * w + 128) >> 8).astype(np.uint8)
+        if idx0 == self._prev_idx and self._prev_frame is not None and frac <= 0.01:
+            return self._prev_frame.copy()
+        return self._cur_frame.copy()
+
+    def _close_pipe(self):
+        if self._proc is not None:
+            try:
+                if self._proc.stdout:
+                    self._proc.stdout.close()
+            except Exception:
+                pass
+            try:
+                self._proc.terminate()
+                self._proc.wait(timeout=2)
+            except Exception:
+                try:
+                    self._proc.kill()
+                except Exception:
+                    pass
+            self._proc = None
+
+    def close(self):
+        self._close_pipe()
+        self._prev_frame = None
+        self._cur_frame = None
+        self._first_frame = None
+
+
+# ── 主题 C：电影感多幕绘本 LYRIC FILM（支持 Clean Cinema 全幅无红框模式 + Seedance 动态视频片段混排 + 精美插画零额度无缝降级） ──
 class StorybookMVRenderer:
-    def __init__(self, W, H, scene_paths, cover_img, lyrics, accent1, accent2, args, fonts, duration=120.0):
+    def __init__(self, W, H, scene_paths, cover_img, lyrics, accent1, accent2, args, fonts, duration=120.0, video_clip_paths=None):
         self.W = W
         self.H = H
         self.S = W / 1920.0
@@ -1543,21 +1726,29 @@ class StorybookMVRenderer:
         self.spin_period = float(args.spin_period)
         self.hook_sec = max(0.0, float(getattr(args, "hook_sec", 0.0) or 0.0))
         self.requested_by = str(getattr(args, "requested_by", "") or "").strip()
+        self.clean_cinema = bool(getattr(args, "clean_cinema", False))
         self.accent1 = accent1
         self.accent2 = accent2
         self.fonts = fonts
         self.lyrics = lyrics
         self.is_bilingual = any(bool(r.get("trans")) for r in lyrics)
 
-        # 1. 电影宽银幕黑边布局（2.23:1 剧场感画幅，插画 100% 通透不被字幕遮挡，纯黑字幕台手机端清晰度拉满）
-        self.bar_top = int(68 * S)
-        self.bar_bot = int(152 * S)
-        self.stage_y0 = self.bar_top
-        self.stage_y1 = H - self.bar_bot
-        self.stage_h = self.stage_y1 - self.stage_y0
+        # 1. 画幅布局：Clean Cinema 为 16:9 满幅全屏纯净电影画面（无黑边/无红框/无 128K HUD）；传统模式保留 2.23:1 宽银幕字幕台
+        if self.clean_cinema:
+            self.bar_top = 0
+            self.bar_bot = 0
+            self.stage_y0 = 0
+            self.stage_y1 = H
+            self.stage_h = H
+        else:
+            self.bar_top = int(68 * S)
+            self.bar_bot = int(152 * S)
+            self.stage_y0 = self.bar_top
+            self.stage_y1 = H - self.bar_bot
+            self.stage_h = self.stage_y1 - self.stage_y0
         self.bar_bg = np.array([6, 8, 14], dtype=np.uint8)
 
-        # 2. 加载多幕 16:9 场景插画（针对 2.23:1 画幅做 1.10x 过采样用于丝滑 Ken Burns 推拉，支持最多 10 幕）
+        # 2. 加载多幕 16:9 场景插画（支持最多 12 幕）+ 可选逐幕动态视频片段（空槽无缝回退静态插画 Ken Burns）
         self.ov_w = int(round(W * 1.10))
         self.ov_h = int(round(self.stage_h * 1.10))
         valid_paths = [p for p in (scene_paths or []) if p and os.path.isfile(p)]
@@ -1565,10 +1756,26 @@ class StorybookMVRenderer:
             valid_paths = [args.cover]
         self.scenes = []
         if valid_paths:
-            for p in valid_paths[:10]:
+            for p in valid_paths[:12]:
                 self.scenes.append(self._load_scene_overscan(p))
         else:
             self.scenes.append(self._fit_overscan_pil(cover_img))
+
+        self.video_readers = []
+        raw_clips = list(video_clip_paths or [])
+        for idx in range(len(self.scenes)):
+            cp = raw_clips[idx].strip() if idx < len(raw_clips) and raw_clips[idx] else ""
+            if cp and os.path.isfile(cp) and os.path.getsize(cp) > 100 * 1024:
+                self.video_readers.append(
+                    StreamingClipReader(cp, self.W, self.stage_h, ffmpeg_bin=args.ffmpeg, ffprobe_bin=args.ffprobe)
+                )
+            else:
+                self.video_readers.append(None)
+        self.has_video_clips = any(r is not None for r in self.video_readers)
+        self._active_video_idx = -1
+        if self.has_video_clips:
+            n_vid = sum(1 for r in self.video_readers if r is not None)
+            print(f"[mv-renderer] 🎬 启用动态动画混排模式：{n_vid}/{len(self.scenes)} 幕使用真实动画片段（其余幕自动精美插画 Ken Burns 兜底）", file=sys.stderr)
 
         # 3. 轻柔画幅暗角（仅预计算上下左右 4 条窄边带的 uint16 定点参数，跳过中间 ~59% 零暗角区！）
         yy = np.linspace(0.0, 1.0, self.stage_h, dtype=np.float32)[:, None]
@@ -1618,9 +1825,24 @@ class StorybookMVRenderer:
                 "sp": idx % len(self.particle_sprites),
             })
 
-        # 5. 顶栏预烘焙底条 + 4 个极小取景框角标脏矩形（替代 207 万像素全屏透明叠加，像素量直降 99.8%！）
-        self.top_bar_base, self.viewfinder_corners = self._build_viewfinder_parts(args, fonts)
-        self.hook_topbar_rgba = self._build_hook_topbar(fonts) if self.hook_sec > 0.5 else None
+        # 5. 顶栏与取景框：Clean Cinema 模式完全去除顶栏黑边、128K HUD 与四角取景框，仅留右上角极简水印 + 底部柔和字幕压暗带
+        if self.clean_cinema:
+            self.top_bar_base = None
+            self.viewfinder_corners = []
+            self.hook_topbar_rgba = None
+            self._clean_brand_rgba, self._clean_brand_xy = self._build_clean_brand_sprite(args, fonts)
+            self._clean_scrim_start = int(H * 0.76)
+            scrim_h = H - self._clean_scrim_start
+            sy = np.linspace(0.0, 1.0, scrim_h, dtype=np.float32)[:, None]
+            scrim_a = np.clip((sy ** 1.45) * 0.62, 0.0, 0.62)[..., None]
+            scrim_tint = np.array([4.0, 6.0, 12.0], dtype=np.float32)[None, None, :]
+            self._clean_scrim_inv = np.round((1.0 - scrim_a) * 256.0).astype(np.uint16)
+            self._clean_scrim_add = np.round(scrim_tint * scrim_a * 256.0 + 128.0).astype(np.uint16)
+        else:
+            self.top_bar_base, self.viewfinder_corners = self._build_viewfinder_parts(args, fonts)
+            self.hook_topbar_rgba = self._build_hook_topbar(fonts) if self.hook_sec > 0.5 else None
+            self._clean_brand_rgba, self._clean_brand_xy = None, (0, 0)
+            self._clean_scrim_start = H
         self._ctx_lock = threading.Lock()
         self._last_ctx_k = -1
         self._ctx_hud_sprite = None
@@ -1638,7 +1860,7 @@ class StorybookMVRenderer:
             self.intro_card_end = min(main_first - 0.55, self.intro_card_start + 5.2)
         else:
             self.intro_card_start = 0.45
-            target_intro_end = max(5.4, self.intro_talk_end + 0.25) if self.intro_talk_end > self.intro_talk_start else 5.4
+            target_intro_end = max(5.4, self.intro_talk_end + 0.25) if self.intro_talk_end > self.intro_talk_start else (4.2 if self.clean_cinema else 5.4)
             self.intro_card_end = min(first_ly_start - 0.55, target_intro_end)
         self.intro_card_rgba = self._build_intro_title_card(args, fonts) if (self.intro_card_end - self.intro_card_start >= 2.2) else None
 
@@ -1649,13 +1871,13 @@ class StorybookMVRenderer:
             self.outro_card_rgba = self._build_outro_staff_card(args, fonts)
         else:
             self.outro_card_start = last_ly_end + 3.2
-            self.outro_card_rgba = self._build_outro_staff_card(args, fonts) if (self.duration - self.outro_card_start >= 4.5) else None
+            self.outro_card_rgba = self._build_outro_staff_card(args, fonts) if (not self.clean_cinema and self.duration - self.outro_card_start >= 4.5) else None
 
-        # 6.5 预渲染小鲸鲸开场/片尾口播分段字幕（按标点与字数比例切分，同步出现在底部纯黑电影字幕台）
+        # 6.5 预渲染小鲸鲸开场/片尾口播分段字幕（按标点与字数比例切分，同步出现在底部字幕区）
         self.talk_items = []
         self.ly_w = int(1780 * S)
         self.ly_x = (W - self.ly_w) // 2
-        self.ly_center_y = self.stage_y1 + (self.bar_bot - int(10 * S)) // 2
+        self.ly_center_y = (H - int(104 * S)) if self.clean_cinema else (self.stage_y1 + (self.bar_bot - int(10 * S)) // 2)
         max_w = self.ly_w - int(40 * S)
         intro_talk_txt = str(getattr(args, "intro_talk_text", "") or "").strip()
         if intro_talk_txt and self.intro_talk_end > self.intro_talk_start + 0.3:
@@ -1742,6 +1964,23 @@ class StorybookMVRenderer:
         rgba[..., 2] = int(col[2])
         rgba[..., 3] = (a * 255).astype(np.uint8)
         return rgba
+
+    def _build_clean_brand_sprite(self, args, fonts):
+        """Clean Cinema 右上角极简柔和落款（无边框、无红框、无 HUD）"""
+        S = self.S
+        lbl = f"DEEPSEEK 大肥鱼  ·  {args.singer}"
+        f = fonts["sb_hud"]
+        bb = f.getbbox(lbl)
+        tw, th = bb[2] - bb[0], bb[3] - bb[1]
+        pad = int(10 * S)
+        im = Image.new("RGBA", (tw + pad * 2, th + pad * 2), (0, 0, 0, 0))
+        dr = ImageDraw.Draw(im, "RGBA")
+        # 极细柔影确保在亮色天空上也清晰可读
+        dr.text((pad - bb[0] + 1, pad - bb[1] + 1), lbl, font=f, fill=(0, 0, 0, 110))
+        dr.text((pad - bb[0], pad - bb[1]), lbl, font=f, fill=(242, 246, 255, 168))
+        x0 = self.W - int(38 * S) - (tw + pad * 2)
+        y0 = int(26 * S)
+        return np.asarray(im), (x0, y0)
 
     def _build_viewfinder_parts(self, args, fonts):
         """将顶栏歌名落款直接预烘焙进顶栏 RGB 底条，四角取景框拆成 4 个极小脏矩形（避免每帧混合 207 万透明像素）"""
@@ -2107,8 +2346,8 @@ class StorybookMVRenderer:
         dr.text((tx, ty), t, font=font, fill=(198, 214, 234, 152))
         return np.asarray(im)
 
-    def _sample_scene(self, idx, u_in_scene):
-        """对第 idx 幕执行丝滑 Ken Burns 缓慢推拉（单次 C 级 sub-pixel box+resize，免去中间 crop 拷贝）。"""
+    def _sample_scene_image(self, idx, u_in_scene):
+        """对第 idx 幕精美插画执行丝滑 Ken Burns 缓慢推拉（单次 C 级 sub-pixel box+resize）。"""
         im = self.scenes[idx % len(self.scenes)]
         u = max(0.0, min(1.0, float(u_in_scene)))
         zoom_in = (idx % 2 == 0)
@@ -2128,6 +2367,35 @@ class StorybookMVRenderer:
             box=(x0, y0, x0 + crop_w, y0 + crop_h),
         )
         return np.array(resized, dtype=np.uint8, copy=True)
+
+    def _sample_scene(self, idx, u_in_scene, is_next_preview=False):
+        """优先读取对应幕的 Seedance 动态视频帧（单向顺播+帧间线性平滑），空槽或读帧异常时无缝回退精美插画 Ken Burns。"""
+        slot = idx % len(self.scenes)
+        reader = self.video_readers[slot] if slot < len(self.video_readers) else None
+        if reader is not None:
+            if is_next_preview:
+                fr = reader.get_first_frame()
+                if fr is not None:
+                    return fr
+            else:
+                if slot != self._active_video_idx:
+                    # 释放上一幕流式管道，确保峰值内存始终受控在 ~20MB 内
+                    for j, prev_r in enumerate(self.video_readers):
+                        if prev_r is not None and j != slot and j < slot:
+                            prev_r.close()
+                    self._active_video_idx = slot
+                fr = reader.get_frame_at_u(u_in_scene)
+                if fr is not None:
+                    return fr
+        return self._sample_scene_image(slot, u_in_scene)
+
+    def close(self):
+        for r in getattr(self, "video_readers", []):
+            if r is not None:
+                try:
+                    r.close()
+                except Exception:
+                    pass
 
     def precompute_waves(self, spec_arr):
         """一次性预计算全曲平滑 32 频段微声浪，让 render_frame 完全无状态、100% 线程安全。"""
@@ -2211,11 +2479,13 @@ class StorybookMVRenderer:
     def render_frame(self, t_sec, progress, rms_val, spec_row, precomputed_wave=False):
         S = self.S
         n_sc = len(self.scenes)
+        active_sc_idx = 0
         if n_sc == 1:
             stage = self._sample_scene(0, progress)
         elif self.hook_sec > 0.5 and t_sec < self.hook_sec:
             # 高潮抢先听预告段直接切终章高潮幕（8幕取第7幕，5幕取第3幕），尾段 0.55s 柔和溶入开篇第 1 幕
             climax_idx = (n_sc - 2) if n_sc >= 6 else min(2, n_sc - 1)
+            active_sc_idx = climax_idx
             u_hook = t_sec / max(0.1, self.hook_sec)
             stage = self._sample_scene(climax_idx, 0.25 + 0.5 * u_hook)
             if t_sec > self.hook_sec - 0.55:
@@ -2223,13 +2493,14 @@ class StorybookMVRenderer:
                 alpha = 0.5 - 0.5 * math.cos(math.pi * max(0.0, min(1.0, v)))
                 nw = int(round(alpha * 256.0))
                 iw = 256 - nw
-                first_sc = self._sample_scene(0, 0.0)
+                first_sc = self._sample_scene(0, 0.0, is_next_preview=True)
                 stage = ((stage.astype(np.uint16) * iw + first_sc.astype(np.uint16) * nw + 128) >> 8).astype(np.uint8)
         else:
             main_t = max(0.0, t_sec - self.hook_sec)
             main_dur = max(1.0, self.duration - self.hook_sec)
             seg_dur = main_dur / float(n_sc)
             sc_idx = min(n_sc - 1, int(main_t / max(0.1, seg_dur)))
+            active_sc_idx = sc_idx
             local_t = main_t - sc_idx * seg_dur
             u = local_t / max(0.1, seg_dur)
             stage = self._sample_scene(sc_idx, u)
@@ -2239,31 +2510,40 @@ class StorybookMVRenderer:
                 w_next = 0.5 * (1.0 - math.cos(math.pi * max(0.0, min(1.0, v))))
                 nw = int(round(w_next * 256.0))
                 iw = 256 - nw
-                nxt_img = self._sample_scene(sc_idx + 1, 0.0)
+                nxt_img = self._sample_scene(sc_idx + 1, 0.0, is_next_preview=True)
                 stage = ((stage.astype(np.uint16) * iw + nxt_img.astype(np.uint16) * nw + 128) >> 8).astype(np.uint8)
 
-        # 1. 柔和星尘粒子（零拷贝 uint16 混合） + 4 条窄边带定点暗角（跳过中央 ~59% 无暗角区域） + 高潮音量呼吸辉光
-        glow_boost = 0.85 + 0.38 * rms_val
-        for p in self.particles:
-            py = int((p["y0"] - t_sec * p["vy"]) % self.stage_h)
-            px = int(p["x0"] + math.sin(t_sec * p["freq"] + p["phase"]) * p["amp"])
-            sp = self.particle_sprites[p["sp"]]
-            twinkle = 0.65 + 0.35 * math.sin(t_sec * 2.2 + p["phase"])
-            p_scale = min(1.0, p["alpha"] * twinkle * glow_boost)
-            alpha_composite_roi(stage, sp, px - sp.shape[1] // 2, py - sp.shape[0] // 2, alpha_scale=p_scale)
+        is_video_act = (active_sc_idx < len(self.video_readers) and self.video_readers[active_sc_idx] is not None)
 
-        te, bs, le, rs = self._vig_top_end, self._vig_bot_start, self._vig_left_end, self._vig_right_start
-        stage[:te, :] = ((stage[:te, :].astype(np.uint16) * self._vig_top[0] + self._vig_top[1]) >> 8).astype(np.uint8)
-        stage[bs:, :] = ((stage[bs:, :].astype(np.uint16) * self._vig_bot[0] + self._vig_bot[1]) >> 8).astype(np.uint8)
-        stage[te:bs, :le] = ((stage[te:bs, :le].astype(np.uint16) * self._vig_left[0] + self._vig_left[1]) >> 8).astype(np.uint8)
-        stage[te:bs, rs:] = ((stage[te:bs, rs:].astype(np.uint16) * self._vig_right[0] + self._vig_right[1]) >> 8).astype(np.uint8)
+        # 1. 柔和星尘粒子：仅在静态插画幕上轻微叠加；真实 Seedance 动画幕保持原片原生光影通透度
+        if not is_video_act:
+            glow_boost = 0.80 if self.clean_cinema else (0.85 + 0.38 * rms_val)
+            p_list = self.particles[:18] if self.clean_cinema else self.particles
+            for p in p_list:
+                py = int((p["y0"] - t_sec * p["vy"]) % self.stage_h)
+                px = int(p["x0"] + math.sin(t_sec * p["freq"] + p["phase"]) * p["amp"])
+                sp = self.particle_sprites[p["sp"]]
+                twinkle = 0.65 + 0.35 * math.sin(t_sec * 2.2 + p["phase"])
+                p_scale = min(1.0, p["alpha"] * twinkle * glow_boost)
+                alpha_composite_roi(stage, sp, px - sp.shape[1] // 2, py - sp.shape[0] // 2, alpha_scale=p_scale)
 
-        if rms_val > 0.38:
-            b_strength = min(1.0, (rms_val - 0.38) / 0.45)
-            b_sc = int(round(b_strength * 256.0))
-            if b_sc > 0:
-                b_al = ((self._bloom_u16 * b_sc + 128) >> 8)[..., None]
-                stage = ((stage.astype(np.uint16) * (256 - b_al) + self._bloom_col_u16 * b_al + 128) >> 8).astype(np.uint8)
+        if not self.clean_cinema:
+            te, bs, le, rs = self._vig_top_end, self._vig_bot_start, self._vig_left_end, self._vig_right_start
+            stage[:te, :] = ((stage[:te, :].astype(np.uint16) * self._vig_top[0] + self._vig_top[1]) >> 8).astype(np.uint8)
+            stage[bs:, :] = ((stage[bs:, :].astype(np.uint16) * self._vig_bot[0] + self._vig_bot[1]) >> 8).astype(np.uint8)
+            stage[te:bs, :le] = ((stage[te:bs, :le].astype(np.uint16) * self._vig_left[0] + self._vig_left[1]) >> 8).astype(np.uint8)
+            stage[te:bs, rs:] = ((stage[te:bs, rs:].astype(np.uint16) * self._vig_right[0] + self._vig_right[1]) >> 8).astype(np.uint8)
+
+            if rms_val > 0.38:
+                b_strength = min(1.0, (rms_val - 0.38) / 0.45)
+                b_sc = int(round(b_strength * 256.0))
+                if b_sc > 0:
+                    b_al = ((self._bloom_u16 * b_sc + 128) >> 8)[..., None]
+                    stage = ((stage.astype(np.uint16) * (256 - b_al) + self._bloom_col_u16 * b_al + 128) >> 8).astype(np.uint8)
+        else:
+            # Clean Cinema：仅底部 24% 柔和渐变暗幕承托歌词，保留画面 100% 清澈且无任何闪烁/抖动
+            sc_y0 = self._clean_scrim_start
+            stage[sc_y0:, :] = ((stage[sc_y0:, :].astype(np.uint16) * self._clean_scrim_inv + self._clean_scrim_add) >> 8).astype(np.uint8)
 
         # 2. 片头主标卡 / 片尾 Staff 卡（零拷贝定点淡入淡出）
         if self.intro_card_rgba is not None and self.intro_card_start <= t_sec <= self.intro_card_end:
@@ -2275,32 +2555,37 @@ class StorybookMVRenderer:
             fi = min(1.0, (t_sec - self.outro_card_start) / 1.4)
             alpha_composite_roi(stage, self.outro_card_rgba, 0, 0, alpha_scale=fi)
 
-        # 3. 拼合完整 1920x1080 电影画布（预烘焙顶栏 + 纯净宽银幕画幅 + 底部纯黑字幕台）
-        canvas = np.empty((self.H, self.W, 3), dtype=np.uint8)
-        canvas[:self.stage_y0, :, :] = self.top_bar_base
-        canvas[self.stage_y0:self.stage_y1, :, :] = stage
-        canvas[self.stage_y1:, :, :] = self.bar_bg
+        # 3. 拼合完整 1920x1080 电影画布
+        if self.clean_cinema:
+            canvas = stage
+            if self._clean_brand_rgba is not None:
+                alpha_composite_roi(canvas, self._clean_brand_rgba, self._clean_brand_xy[0], self._clean_brand_xy[1])
+        else:
+            canvas = np.empty((self.H, self.W, 3), dtype=np.uint8)
+            canvas[:self.stage_y0, :, :] = self.top_bar_base
+            canvas[self.stage_y0:self.stage_y1, :, :] = stage
+            canvas[self.stage_y1:, :, :] = self.bar_bg
 
-        # 4. 画幅四角紧凑取景框（仅 4 个 28x28 脏矩形） + 实时增长 CONTEXT 128K 微 HUD
-        for corner_rgba, cx0, cy0 in self.viewfinder_corners:
-            alpha_composite_roi(canvas, corner_rgba, cx0, cy0)
-        ctx_k = min(128, max(0, int(round(progress * 128.0))))
-        with self._ctx_lock:
-            if ctx_k != self._last_ctx_k or self._ctx_hud_sprite is None:
-                self._last_ctx_k = ctx_k
-                self._ctx_hud_sprite = self._build_ctx_hud_sprite(ctx_k, progress)
-            ctx_sp = self._ctx_hud_sprite
-        alpha_composite_roi(canvas, ctx_sp, 0, 0)
+            # 4. 画幅四角紧凑取景框 + 实时增长 CONTEXT 128K 微 HUD（仅传统模式显示）
+            for corner_rgba, cx0, cy0 in self.viewfinder_corners:
+                alpha_composite_roi(canvas, corner_rgba, cx0, cy0)
+            ctx_k = min(128, max(0, int(round(progress * 128.0))))
+            with self._ctx_lock:
+                if ctx_k != self._last_ctx_k or self._ctx_hud_sprite is None:
+                    self._last_ctx_k = ctx_k
+                    self._ctx_hud_sprite = self._build_ctx_hud_sprite(ctx_k, progress)
+                ctx_sp = self._ctx_hud_sprite
+            alpha_composite_roi(canvas, ctx_sp, 0, 0)
 
-        if self.hook_topbar_rgba is not None and t_sec < self.hook_sec:
-            hx = (self.W - self.hook_topbar_rgba.shape[1]) // 2
-            hy = (self.bar_top - self.hook_topbar_rgba.shape[0]) // 2
-            alpha_composite_roi(canvas, self.hook_topbar_rgba, hx, hy)
+            if self.hook_topbar_rgba is not None and t_sec < self.hook_sec:
+                hx = (self.W - self.hook_topbar_rgba.shape[1]) // 2
+                hy = (self.bar_top - self.hook_topbar_rgba.shape[0]) // 2
+                alpha_composite_roi(canvas, self.hook_topbar_rgba, hx, hy)
 
-        # 5. 黑边接缝处极细音频镜像微声浪
-        self._draw_hairline_visualizer(canvas, spec_row, precomputed=precomputed_wave)
+            # 5. 黑边接缝处极细音频镜像微声浪
+            self._draw_hairline_visualizer(canvas, spec_row, precomputed=precomputed_wave)
 
-        # 6. 纯黑电影字幕台：开场/片尾口播字幕优先显示，其余时段居中显示双语/单语超大歌词
+        # 6. 字幕台：开场/片尾口播字幕优先显示，其余时段居中显示双语/单语超大歌词
         active_talk = None
         for tk in self.talk_items:
             if tk["start"] - 0.05 <= t_sec <= tk["end"] + 0.12:
@@ -2322,7 +2607,7 @@ class StorybookMVRenderer:
             glide_y = int(round((1.0 - fade_in) * 10 * S))
             draw_y = self.ly_center_y - cur_sp.shape[0] // 2 + glide_y
             alpha_composite_roi(canvas, cur_sp, self.ly_x, draw_y, alpha_scale=fade_in)
-        elif is_interlude and not in_outro:
+        elif is_interlude and not in_outro and not self.clean_cinema:
             dot_cy = self.ly_center_y - (int(18 * S) if (next_idx >= 0) else 0)
             dot_gap = int(30 * S)
             dot_x0 = self.W // 2 - dot_gap
@@ -2345,8 +2630,8 @@ class StorybookMVRenderer:
                 nxt_sp = self.ly_items[next_idx]["next"]
                 alpha_composite_roi(canvas, nxt_sp, self.ly_x, dot_cy + int(22 * S))
 
-        # 7. 最底部 4px 极细渐变进度线
-        ph = max(3, int(4 * S))
+        # 7. 最底部极细渐变进度线
+        ph = max(2, int((3 if self.clean_cinema else 4) * S))
         pw = max(1, int(round(self.W * max(0.0, min(1.0, progress)))))
         canvas[self.H - ph:, :, :] = (22, 28, 40)
         canvas[self.H - ph:, :pw, :] = self.prog_grad[:pw][None, :, :]
@@ -2412,6 +2697,8 @@ def parse_args():
     ap.add_argument("--singer", default="小鲸鲸", help="AI 宠物演唱者名称")
     ap.add_argument("--cover", default="", help="专辑封面图片路径（留空则自动生成氛围封面）")
     ap.add_argument("--scenes", default="", help="多幕动态绘本插画路径列表（逗号分隔，仅 --theme storybook 使用）")
+    ap.add_argument("--video-clips", default="", help="可选逐幕动态视频路径列表（逗号分隔、与 --scenes 一一对应；空项无缝回退对应插画 Ken Burns）")
+    ap.add_argument("--clean-cinema", action="store_true", help="纯净电影画幅模式：16:9 全幅无黑边、无 128K HUD/红框/取景框，柔和底部歌词暗幕")
     ap.add_argument("--hook-sec", type=float, default=0.0, help="可选前 N 秒显示「高潮抢先听」悬浮金签（配合音频高潮预告）")
     ap.add_argument("--intro-talk-text", default="", help="可选开场口播台词（随口播时间在底部字幕台分段展示）")
     ap.add_argument("--intro-talk-start", type=float, default=0.0, help="开场口播开始秒数")
@@ -2501,13 +2788,20 @@ def main():
     fonts = build_fonts(W, args)
     rms_arr, spec_arr = analyze_audio_features(args.audio, fps=fps, total_frames=total_frames, n_bars=48, ffmpeg_bin=args.ffmpeg)
 
+    sb_renderer = None
     if args.theme == "storybook":
         scene_list = [s.strip() for s in str(args.scenes or "").split(",") if s.strip()]
-        sb_renderer = StorybookMVRenderer(W, H, scene_list, cover_img, lyrics, accent1, accent2, args, fonts, duration=duration)
+        # 保留空槽位与 scene_list 严格一一对应（例如 ",clip2.mp4,,clip4.mp4"）
+        raw_vc = str(getattr(args, "video_clips", "") or "")
+        video_clip_list = [s.strip() for s in raw_vc.split(",")] if raw_vc else []
+        sb_renderer = StorybookMVRenderer(
+            W, H, scene_list, cover_img, lyrics, accent1, accent2, args, fonts,
+            duration=duration, video_clip_paths=video_clip_list,
+        )
         smooth_waves = sb_renderer.precompute_waves(spec_arr)
         bg_static = None
         lyrics_view = None
-        can_parallel = True
+        can_parallel = not sb_renderer.has_video_clips
 
         def render_at_frame(f_idx):
             t_sec = f_idx / float(fps)
@@ -2552,6 +2846,8 @@ def main():
         Image.fromarray(frame, mode="RGB").save(png_path)
         print(f"[mv-renderer] 单帧已导出 t={f_idx/fps:.2f}s -> {png_path} ({time.time() - t0:.2f}s)", file=sys.stderr)
         if not args.out:
+            if sb_renderer is not None:
+                sb_renderer.close()
             return
 
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
@@ -2628,6 +2924,9 @@ def main():
         except Exception:
             pass
         raise
+    finally:
+        if sb_renderer is not None:
+            sb_renderer.close()
 
     size_mb = os.path.getsize(args.out) / (1024 * 1024)
     print(f"[mv-renderer] 完成 -> {args.out} ({size_mb:.2f} MB, 总耗时 {time.time() - t0:.1f}s)", file=sys.stderr)

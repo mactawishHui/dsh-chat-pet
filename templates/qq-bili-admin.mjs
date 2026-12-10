@@ -54,6 +54,13 @@ function qaBadge(qa) {
   return `✅PASS(${qa.octave_glitch_pct ?? 0}%/${qa.excess_jump_pct ?? 0}%)`;
 }
 
+function visualModeBadge(mode, animCount = 0, reason = '') {
+  if (mode === 'seedance_video') return `🎬 Seedance 动画(${animCount || '全'}幕)`;
+  if (mode === 'hybrid_video_image') return `🎬 动静混排(${animCount}幕动画+精美插画兜底)`;
+  if (reason && reason !== 'user_requested_image_mode') return `🖼️ 精美插画模式(视频无额度自动降级)`;
+  return '🖼️ 精美插画模式';
+}
+
 export function createQqBiliAdmin(deps) {
   const {
     cfg,
@@ -240,14 +247,16 @@ export function createQqBiliAdmin(deps) {
     lines.push(
       '',
       '【常用快捷命令】',
+      '/bili rec [舒适区|梗曲|全部] — 推荐歌单（含推荐理由/难度/梗出处）',
+      '/bili make <歌名> [原唱/BV号] [image|video] [duet|solo] [full] — 手动指定立刻做歌',
       '/bili audio <歌名> — 发完整 MP3 审音频',
       '/bili clip <歌名> 1:40 25 — 切局部语音条秒听',
       '/bili lrc <歌名> — 查看带行号歌词',
-      '/bili render <歌名> — 音频通过，开始渲 1080p 视频',
-      '/bili preview <歌名> — 发封面+8幕拼图+预览视频',
+      '/bili render <歌名> [image|video] — 音频通过，开始渲 1080p MV（视频无额度自动用精美插画）',
+      '/bili preview <歌名> — 发封面+分镜拼图+预览视频',
       '/bili pub <歌名> [now|schedule] — 投稿（需二次确认）',
-      '/bili run — 制作下一首（先出音频推 QQ）',
-      '💡 复杂改词/重画第N幕/修音（如“0:16-0:33还原原曲”）直接私聊用自然语言吩咐小鲸鲸即可！'
+      '/bili run — 按队列制作下一首（先出音频推 QQ）',
+      '💡 也可以直接私聊自然语言吩咐小鲸鲸（如“推荐几首有梗的歌”“帮我做一首《兰亭序》”“0:16-0:33还原原曲”）！'
     );
     return lines.join('\n');
   }
@@ -424,18 +433,98 @@ export function createQqBiliAdmin(deps) {
     if (act === 'render' || act === 'render_video') {
       const draft = await resolveDraftRef(params.draft || params.song || params.id);
       if (!draft) throw new Error(`找不到对应草稿: ${params.draft || params.song || ''}`);
+      const videoMode = ['auto', 'video', 'image'].includes(String(params.videoMode || '').toLowerCase())
+        ? String(params.videoMode).toLowerCase()
+        : '';
       const r = await studioApi(`/api/bili/drafts/${encodeURIComponent(draft.id)}/render-video`, {
         method: 'POST',
         body: {
           drawNewScenes: params.drawNewScenes === true,
           introTalk: params.introTalk || '',
           outroTalk: params.outroTalk || '',
+          videoMode,
+          videoStyleMode: params.videoStyleMode || '',
           note: params.note || '',
         },
       });
-      const text = `🎬 音频已确认！已启动《${draft.meta?.song || draft.id}》1080p 绘本视频渲染（任务 ${r.job?.id}），约 12~16 分钟完成，渲完我直接把封面+8 幕拼图+预览视频发给你！`;
+      const modeTip = videoMode === 'image'
+        ? '（精美插画模式，省视频额度）'
+        : '（优先免费 Seedance 动画，无额度自动无缝降级精美插画）';
+      const text = `🎬 音频已确认！已启动《${draft.meta?.song || draft.id}》1080p MV 渲染${modeTip}（任务 ${r.job?.id}），渲完我直接把封面+分镜拼图+预览视频发给你！`;
       if (directSendToQQ) await sendOwnerText(text);
       return { ok: true, ...r, text };
+    }
+
+    if (act === 'recommend' || act === 'rec') {
+      const cat = String(params.category || params.type || 'all').trim();
+      const lim = Number(params.limit) || (cat === 'all' || cat === '全部' ? 4 : 6);
+      const qStr = `?category=${encodeURIComponent(cat)}&limit=${encodeURIComponent(lim)}`;
+      const r = await studioApi(`/api/bili/recommend${qStr}`);
+      const lines = ['🎵 【大肥鱼选曲推荐歌单】（已自动过滤已发与制作中曲目）'];
+      if (Array.isArray(r.comfort) && r.comfort.length) {
+        lines.push('', '🌸 舒适区 · 小清新单人女声（稳过审、零风险、清亮治愈）');
+        r.comfort.forEach((it, idx) => {
+          lines.push(`${idx + 1}. 《${it.song}》${it.artist ? ` — ${it.artist}` : ''} ${it.difficulty || ''} [${it.tag || '小清新'}]`);
+          lines.push(`   • 理由：${it.reason}`);
+          if (it.mvConcept) lines.push(`   • 意象：${it.mvConcept}`);
+        });
+      }
+      if (Array.isArray(r.meme) && r.meme.length) {
+        lines.push('', '🔥 有梗挑战区 · B站热梗 / 戏腔 / 混唱 / 影视二创（高流量潜质）');
+        r.meme.forEach((it, idx) => {
+          lines.push(`${idx + 1}. 《${it.song}》${it.artist ? ` — ${it.artist}` : ''} ${it.difficulty || ''} [${it.tag || '热梗'}]`);
+          if (it.memeOrigin) lines.push(`   • 梗出处：${it.memeOrigin}`);
+          lines.push(`   • 理由：${it.reason}`);
+          if (it.mvConcept) lines.push(`   • 意象：${it.mvConcept}`);
+        });
+      }
+      if (!r.comfort?.length && !r.meme?.length) {
+        lines.push('', '当前分类下暂没有未做过的推荐歌曲，你可以直接发 /bili make <任意歌名> 指定制作！');
+      } else {
+        lines.push(
+          '',
+          '👉 看中哪首直接立刻做：/bili make <歌名>（如 /bili make 兰亭序 或 /bili make 遇见 image）',
+          '💡 可按分类筛选：/bili rec 舒适区  或  /bili rec 梗曲'
+        );
+      }
+      const text = lines.join('\n');
+      if (directSendToQQ) {
+        for (let i = 0; i < text.length; i += 1800) {
+          await sendOwnerText(text.slice(i, i + 1800));
+        }
+      }
+      return { ok: true, ...r, text };
+    }
+
+    if (act === 'make_song' || act === 'make') {
+      const song = String(params.song || params.title || '').replace(/[《》]/g, '').trim();
+      if (!song) throw new Error('请指定要制作的歌名，例如：/bili make 兰亭序');
+      const audioOnly = params.audioOnly !== false;
+      const r = await studioApi('/api/bili/make', {
+        method: 'POST',
+        body: {
+          song,
+          artist: params.artist || '',
+          bvid: params.bvid || '',
+          videoMode: params.videoMode || 'auto',
+          duetMode: params.duetMode || 'auto',
+          moodHint: params.moodHint || '',
+          audioOnly,
+          skipCache: Boolean(params.skipCache),
+        },
+      });
+      const p = r.params || {};
+      const stageTip = audioOnly
+        ? '🎧 先制作高保真 YingMusic-SVC 音频（约 2~3 分钟后直接把完整 MP3 发你 QQ 试听；满意再 /bili render 渲视频）'
+        : '🎬 全流程直出（音频 + 专属剧情分镜 + 1080p MV，无视频额度自动用精美插画）';
+      const lines = [
+        `🚀 已启动手动指定制片：《${p.song || song}》${p.artist ? `（原唱：${p.artist}）` : ''}`,
+        `• 任务：${r.job?.id || '-'} | 声部模式：${p.duetMode || 'auto'} | 视觉策略：${p.videoMode || 'auto'}${p.bvid ? ` | 源：${p.bvid}` : ''}`,
+        r.matchedPreset ? `• 已自动匹配推荐曲库配置（${r.matchedPreset.tier === 'meme' ? '热梗挑战区' : '舒适区'}）` : '',
+        `• 进度：${stageTip}`,
+      ].filter(Boolean).join('\n');
+      if (directSendToQQ) await sendOwnerText(lines);
+      return { ok: true, ...r, text: lines };
     }
 
     if (act === 'redraw_scene') {
@@ -669,13 +758,19 @@ export function createQqBiliAdmin(deps) {
     throw new Error(`不支持的操作: ${action}`);
   }
 
-  /** `/bili ...` 快捷指令解析与执行（0.2s 秒回，不经过 DeepSeek LLM） */
+  /** `/bili ...` 及快捷中文命令（/推歌 /推荐歌单 /做歌）解析与执行（0.2s 秒回，不经过 DeepSeek LLM） */
   async function handleSlashCommand(key, rawText) {
     if (!isOwnerPrivateKey(key)) {
       await sendToQQ(key, 'B 站管理命令仅限管理员在私聊窗口使用，群聊与其他会话已物理锁定。');
       return;
     }
-    const rest = String(rawText || '').replace(/^\/bili\s*/i, '').trim();
+    let trimmed = String(rawText || '').trim();
+    if (/^\/(推歌|推荐歌单|推荐|rec)\b/i.test(trimmed)) {
+      trimmed = '/bili rec ' + trimmed.replace(/^\/(推歌|推荐歌单|推荐|rec)\s*/i, '');
+    } else if (/^\/(做歌|点歌制作|制作)\b/i.test(trimmed)) {
+      trimmed = '/bili make ' + trimmed.replace(/^\/(做歌|点歌制作|制作)\s*/i, '');
+    }
+    const rest = trimmed.replace(/^\/bili\s*/i, '').trim();
     const tokens = rest ? rest.split(/\s+/) : [];
     const sub = (tokens[0] || 'overview').toLowerCase();
     const args = tokens.slice(1);
@@ -684,6 +779,35 @@ export function createQqBiliAdmin(deps) {
     try {
       if (sub === 'overview' || sub === 'help' || sub === 'status') {
         await handleAgentAction(key, 'overview', {}, { directSendToQQ: true });
+      } else if (sub === 'rec' || sub === 'recommend' || sub === '推歌' || sub === '推荐' || sub === '推荐歌单') {
+        const cat = args[0] || 'all';
+        const limit = Number(args[1]) || undefined;
+        await handleAgentAction(key, 'recommend', { category: cat, limit }, { directSendToQQ: true });
+      } else if (sub === 'make' || sub === 'sing' || sub === '做歌' || sub === '制作') {
+        const song = args[0] || '';
+        let artistParts = [];
+        let bvid = '';
+        let videoMode = 'auto';
+        let duetMode = 'auto';
+        let audioOnly = true;
+        for (const tk of args.slice(1)) {
+          const low = tk.toLowerCase();
+          if (/^bv[0-9a-z]{8,14}$/i.test(tk)) bvid = tk;
+          else if (['image', 'img', '图', '插画', '静态'].includes(low)) videoMode = 'image';
+          else if (['video', 'vid', '动态', '视频'].includes(low)) videoMode = 'video';
+          else if (['duet', '混唱', '男女'].includes(low)) duetMode = 'duet';
+          else if (['solo', '独唱', '单人'].includes(low)) duetMode = 'solo';
+          else if (['full', 'mv', '全流程', '直出'].includes(low)) audioOnly = false;
+          else artistParts.push(tk);
+        }
+        await handleAgentAction(key, 'make_song', {
+          song,
+          artist: artistParts.join(' '),
+          bvid,
+          videoMode,
+          duetMode,
+          audioOnly,
+        }, { directSendToQQ: true });
       } else if (sub === 'drafts' || sub === 'list') {
         await handleAgentAction(key, 'drafts', {}, { directSendToQQ: true });
       } else if (sub === 'audio' || sub === 'mp3') {
@@ -697,7 +821,11 @@ export function createQqBiliAdmin(deps) {
       } else if (sub === 'lrc' || sub === 'lyrics') {
         await handleAgentAction(key, 'lrc', { draft: args[0] || '' }, { directSendToQQ: true });
       } else if (sub === 'render' || sub === 'ok') {
-        await handleAgentAction(key, 'render', { draft: args[0] || '' }, { directSendToQQ: true });
+        const vmRaw = String(args[1] || '').toLowerCase();
+        const videoMode = ['image', 'img', '图', '插画'].includes(vmRaw)
+          ? 'image'
+          : (['video', 'vid', '动态', '视频'].includes(vmRaw) ? 'video' : 'auto');
+        await handleAgentAction(key, 'render', { draft: args[0] || '', videoMode }, { directSendToQQ: true });
       } else if (sub === 'queue' || sub === 'q') {
         await handleAgentAction(key, 'queue', {}, { directSendToQQ: true });
       } else if (sub === 'add') {
@@ -750,7 +878,7 @@ export function createQqBiliAdmin(deps) {
         event.reserveCount !== undefined ? `常备库存：${event.reserveCount}/${event.targetReserveCount || 3} 首` : '',
         '',
         `👉 下面直接发完整 MP3 给你听：`,
-        `• 听完没问题开始渲视频：/bili render ${event.song}（或直接说「音频通过，开始渲染视频」）`,
+        `• 听完没问题开始渲视频：/bili render ${event.song}（优先免费动画，无额度自动用精美插画；强制仅用插画发 /bili render ${event.song} image）`,
         `• 需要局部修音/改词：直接告诉我哪几秒有问题，或发 /bili lrc ${event.song}`,
       ].filter(Boolean).join('\n');
       await sendOwnerText(lines);
@@ -781,10 +909,12 @@ export function createQqBiliAdmin(deps) {
 
     if (kind === 'draft_ready') {
       const qaStr = qaBadge(event.audioQa);
+      const visStr = visualModeBadge(event.videoModeUsed, event.animatedSceneCount, event.videoFallbackReason);
       const lines = [
-        event.qaFailed ? `⚠️ 【视频成片 · 音质告警】《${event.song}》` : `🎬 【1080p 绘本 MV 渲染完成！】《${event.song}》`,
+        event.qaFailed ? `⚠️ 【视频成片 · 音质告警】《${event.song}》` : `🎬 【1080p MV 渲染完成！】《${event.song}》`,
         `标题：${event.title || event.song}`,
         `时长：${fmtDur(event.durationSec)} | 音质：${qaStr} | 草稿：${event.draftId}`,
+        `视觉模式：${visStr}`,
         event.requestedBy ? `粉丝点歌：${event.requestedBy}` : '',
         event.autoScheduledInfo ? `🕒 已自动排入定时发布：${event.autoScheduledInfo}` : '',
         event.note ? `备注：${event.note}` : '',

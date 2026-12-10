@@ -1,7 +1,7 @@
 # Bilibili MV Maker — 多幕动态绘本 MV / 网易云黑胶 1080p 完整版自动制片引擎
 
-> **模块定位**：DeepSeek 宠物「独立 B 站创作者」工程的 **MV 制片核心引擎**——将现有 [singing-module.md](./singing-module.md) 的**整首完整版** Seed-VC 扩散防破音翻唱 / `ACE-Step` 原创能力、Paraformer 词级锚点锁死零时间戳歌词校对与 [life-diary-module.md](./life-diary-module.md) 的 `/draw` 统一人设 8 幕分镜绘画能力串联起来，一键产出 **1080p 24fps（6× 实时 ~27–30fps 渲染）多幕动态绘本 MV（`storybook` 默认，兼容 `vinyl` / `cassette`）**、**高点击率 16:9 强钩子海报封面** 及 B 站投稿元数据（`.bili.json`，含高辨识度「DeepSeek 大肥鱼」标题/标签与自动置顶首评文案）。  
-> **核心模板**：[`templates/mv-renderer.py`](./templates/mv-renderer.py)（纯 Python + Pillow + NumPy 流式直写 FFmpeg 渲染器，支持 8 幕 Ken Burns 缓动推拉 + 1.8s 余弦溶图 + 星尘粒子 + 居中大字号双语电影字幕的 `storybook` 模式与 `--maxrate 3200k` VBV 体积封顶）、[`templates/cover-maker.py`](./templates/cover-maker.py)（16:9 B 站强钩子海报封面合成器，带「DeepSeek 大肥鱼」品牌徽章与暖金钩子缎带）、[`templates/mv-maker.mjs`](./templates/mv-maker.mjs)（端到端编排器、2 路限频并发全年龄安全 8 幕绘本生成、同声纹情绪自适应开场/片尾口播与句界防截断护栏、B 站元数据生成器）、[`templates/humanized-sing-engine.mjs`](./templates/humanized-sing-engine.mjs)（真·全曲 `length='full'` + `Seed-VC` 扩散主引擎 44.1kHz 高保真立体声 + 词级锚点锁死双语 `.lrc`）。
+> **模块定位**：DeepSeek 宠物「独立 B 站创作者」工程的 **MV 制片核心引擎**——将 [singing-module.md](./singing-module.md) 的**整首完整版** YingMusic-SVC v29（自动回退 Seed-VC / RVC）防破音翻唱、`ACE-Step` 原创能力、Paraformer 词级锚点锁死零时间戳歌词校对，与 **「反套路 · 一歌一世界」剧情分镜导演 + Agnes `agnes-video-2.5-flash`（Seedance 2.5 Flash）免费动画 + 零额度自动无缝降级精美插画** 串联起来，一键产出 **1080p Clean Cinema 纯净电影画幅动态/绘本 MV（默认无红框/无 128K 黑条，兼容 `vinyl` / `cassette`）**、**极简电影风 16:9 海报封面** 及 B 站投稿元数据（`.bili.json`）。  
+> **核心模板**：[`templates/agnes-video-client.mjs`](./templates/agnes-video-client.mjs)（Agnes AI 免费 Seedance 2.5 Flash 动画客户端 + 零额度断路器自动降级精美插画）、[`templates/mv-renderer.py`](./templates/mv-renderer.py)（纯 Python + Pillow + NumPy + 低内存流式 `StreamingClipReader` 渲染器，支持 `--clean-cinema` 全幅纯净电影画幅、逐幕 `--video-clips` 单向顺播平滑混排与空槽自动回退 Ken Burns 精美插画）、[`templates/cover-maker.py`](./templates/cover-maker.py)（默认 `--layout minimal` 极简电影海报封面，零红框/零杂乱徽章）、[`templates/mv-maker.mjs`](./templates/mv-maker.mjs)（端到端编排器、反套路一歌一世界美术圣经与剧情分镜导演、零额度降级逻辑、同声纹口播与 B 站元数据生成）。
 
 ---
 
@@ -63,6 +63,19 @@ flowchart LR
   - **16:9 原生主视觉直出**：保留插画主体与构图（如人物/风景），在留白侧铺设轻量渐变柔暗层（36% 透光），叠加「小鲸鲸 · 完整版翻唱 / 原创单曲」胶囊徽章、大字号粗宋体歌名、封面自适应暖金→青蓝渐变装饰线与原唱信息；
   - **1:1 专辑图自适应延展**：当仅提供方形专辑封面时，自动生成模糊色氛围 16:9 宽幅画布并将主画幅错落排布于右侧，左侧配大字标题；
   - [`templates/mv-maker.mjs`](./templates/mv-maker.mjs) 已默认接入 `cover-maker.py` 生成 `<out>.cover.jpg`（仅在无封面图且海报合成失败时才降级截取视频帧）。
+
+### 2.6 旗舰动效 MV 管线：反套路一歌一世界导演 + 免费 Seedance 2.5 Flash 动画 + 零额度自动降级精美插画
+> 为打破「每首歌套用同一套雪夜红梅/天上巨鲸静态模板」的审美疲劳，同时在免费视频额度耗尽时保证制片零中断、零额外付费，MV 引擎现已全面升级为 **动态剧情动画优先 + 零额度精美插画无缝兜底** 双态架构：
+1. **反套路「一歌一世界」美术圣经与剧情分镜导演（[`templates/mv-maker.mjs`](./templates/mv-maker.mjs)）**：
+   - 生图前先由 LLM 导演为当前歌曲定制独一无二的 `artStyle`（画风）、`palette`（配色）、`outfit`（服化道）与连贯 `storyArc`（剧情起承转合），明令禁止无脑套用「雪夜红梅 / 木窗烛台 / 天上巨鲸 / 每幕抱乐器」旧套路；
+   - 每幕同步输出静态关键帧 `image`（严格闭唇不张嘴唱歌、允许穿插纯空镜增强电影呼吸感）与给视频模型的英文镜头调度指令 `motion`（推拉摇移、转身回眸、步伐与环境动态）。
+2. **Agnes AI 免费 Seedance 2.5 Flash 动画 + 零额度断路器（[`templates/agnes-video-client.mjs`](./templates/agnes-video-client.mjs)）**：
+   - 默认 `videoMode='auto'` 调用 `agnes-video-2.5-flash`（免费档 `max_conc=2` + `65s` 礼貌限流队列，**视频成本 \$0.00**）；
+   - **零额度优雅降级断路器**：若未配置 `AGNES_API_KEY`（`/opt/qq-cover/agnes_apikey.txt`）、鉴权失效（401/402/403）或无活跃任务连续 429，立即熔断返回 `{ fallbackToImage: true }`，绝不报错、绝不回落付费视频 GPU，剩余分镜自动无缝切换「精美插画 Ken Burns 绘本模式」（已生成好的幕仍可动静混排 `hybrid_video_image`），并在 `.bili.json` 与 QQ 推送中清晰标明当前视觉模式！
+3. **Clean Cinema 纯净电影画幅 + 极简海报封面 + 低内存单向顺播混合渲染（[`templates/mv-renderer.py`](./templates/mv-renderer.py) + [`templates/cover-maker.py`](./templates/cover-maker.py)）**：
+   - `--clean-cinema`（默认开启）：16:9 满幅全屏纯净电影画面，彻底移除旧版红框/标签胶囊/顶部 `CONTEXT 128K` 黑条与高潮闪烁抖动，仅留柔和底部歌词压暗带与右上角极简水印；
+   - `StreamingClipReader` 零 OpenCV 依赖（纯 `ffmpeg` rawvideo 流式管道 + 2 帧滑动缓冲，峰值仅 ~12–20 MB 内存），严格**单向顺播 + 帧间 `uint16` 线性平滑**（彻底杜绝倒放 ping-pong）；
+   - `cover-maker.py --layout minimal`（默认）：极简电影大字海报封面，保留画幅通透美感，告别杂乱贴纸与红框。
 
 ---
 

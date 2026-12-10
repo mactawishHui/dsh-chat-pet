@@ -364,6 +364,9 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
     theme = 'storybook',
     mode = 'studio_mv',
     level = 'studio',
+    duetMode = 'auto',
+    deoperaStrength = 0.65,
+    videoMode = 'auto',
     requestedBy = '',
     titleHook = '',
     coverHook = '',
@@ -414,6 +417,8 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
           mode: ${JSON.stringify(mode || 'studio_mv')},
           length: 'full',
           level: ${JSON.stringify(level || 'studio')},
+          duetMode: ${JSON.stringify(duetMode || 'auto')},
+          deoperaStrength: ${Number.isFinite(Number(deoperaStrength)) ? Number(deoperaStrength) : 0.65},
           outDir: ${JSON.stringify(MEDIA_OUT_DIR)},
           skipCache: ${Boolean(skipCache)},
           framing: false,
@@ -560,6 +565,8 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
               original: false,
               mode: mode || 'studio_mv',
               theme: theme || 'storybook',
+              duetMode: duetMode || 'auto',
+              videoMode: videoMode || 'auto',
               durationSec: info.durationSec || 0,
               sourceBvid: info.bvid || bvid || '',
               moodHint: String(moodHint || '').trim(),
@@ -597,7 +604,10 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
         }
 
         if (chainRender) {
-          startVideoRenderForDraft(draft.id, { note: note || '精修后自动重渲' });
+          startVideoRenderForDraft(draft.id, {
+            videoMode: videoMode || draft.meta?.videoMode || 'auto',
+            note: note || '精修后自动重渲',
+          });
         } else {
           const qSnap = loadQueue();
           notifyOwnerQQ({
@@ -631,6 +641,8 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
     drawNewScenes = false,
     introTalk = '',
     outroTalk = '',
+    videoMode = '',
+    videoStyleMode = '',
     note = '',
   } = {}) {
     const found = findDraft(draftId);
@@ -647,6 +659,9 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
     const existingScenes = drawNewScenes ? [] : getDraftScenes(found);
     const song = String(found.meta?.song || found.title || found.id).replace(/[《》]/g, '').trim();
     const theme = found.meta?.theme || 'storybook';
+    const resolvedVideoMode = ['auto', 'video', 'image'].includes(String(videoMode || '').toLowerCase())
+      ? String(videoMode).toLowerCase()
+      : (found.meta?.videoMode || 'auto');
     const safeFile = song.replace(/[^\w\u4e00-\u9fa5\-]+/g, '_').slice(0, 40) || 'song';
     const outMp4 = (found.assets?.video && found.assets.video.endsWith('.mp4'))
       ? found.assets.video
@@ -659,6 +674,7 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
       title: song,
       artist: found.meta?.artist || '',
       theme,
+      videoMode: resolvedVideoMode,
       requestedBy: found.requestedBy || '',
       draftId: found.id,
       status: 'running',
@@ -677,8 +693,10 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
       '--title', song,
       '--theme', theme,
       '--mode', found.meta?.mode || 'studio_mv',
+      '--video-mode', resolvedVideoMode,
       '--threads', String(Math.max(2, Number(cfg.renderThreads) || 3)),
     ];
+    if (videoStyleMode) args.push('--video-style', videoStyleMode);
     if (found.meta?.artist) args.push('--artist', found.meta.artist);
     if (found.meta?.sourceBvid) args.push('--bvid', found.meta.sourceBvid);
     if (lrcPath) args.push('--lrc', lrcPath);
@@ -694,7 +712,7 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
     if (introTalk) args.push('--intro-talk', introTalk);
     if (outroTalk) args.push('--outro-talk', outroTalk);
 
-    log(`[render-video] 启动 1080p 渲染 ${jobId}: 草稿 ${found.id} 《${song}》(scenes=${existingScenes.length || 'auto-draw'})`);
+    log(`[render-video] 启动 1080p 渲染 ${jobId}: 草稿 ${found.id} 《${song}》(videoMode=${resolvedVideoMode}, scenes=${existingScenes.length || 'auto-draw'})`);
     const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     const pushLog = (line) => {
       const s = String(line || '').trim();
@@ -780,6 +798,9 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
           requestedBy: found.requestedBy || '',
           audioQa: cur?.meta?.audioQa || null,
           qaFailed: Boolean(cur?.meta?.audioQa && cur.meta.audioQa.passed === false),
+          videoModeUsed: meta.meta?.videoModeUsed || 'exquisite_image',
+          videoFallbackReason: meta.meta?.videoFallbackReason || '',
+          animatedSceneCount: Number(meta.meta?.animatedSceneCount) || 0,
           note: note || '视频已按过审音频渲染完毕，请终审确认发布',
           reserveCount: countReadyStorybookReserve(),
           targetReserveCount: Number(qSnap.targetReserveCount) || 3,

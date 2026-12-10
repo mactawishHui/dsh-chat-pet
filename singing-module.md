@@ -1,7 +1,7 @@
 # Humanized Singing Engine — 「活人感」点歌翻唱与原创哼唱引擎
 
-> **文档定位**：打破传统 RVC 翻唱“残留原唱影子、±0 音分修音太稳、换气被抹净、唱完开口像换了人”的 AI 感，提供一套以 **`Seed-VC` 扩散歌声转换为主引擎（200-epoch RVC v2 自动兜底）**、同时支持 **点歌翻唱任意已有歌曲 (`qq_cover`)** 与 **原创写词谱曲哼唱 (`qq_sing`)** 的生产级活人感唱歌引擎，覆盖 **清唱 (`acappella`) / 房间外放跟唱 (`bedroom_bgm`) / KTV 包厢 (`ktv`) / B 站高保真立体声 MV (`studio_mv`)** 四种场景（含词级锚点锁死防漂移歌词校对、唱说声学统一与 3 秒滑窗局部 F0 破音质检）。  
-> **核心模板**：[`templates/vocal-humanizer.py`](./templates/vocal-humanizer.py)（Praat TD-PSOLA 微瑕疵 / 长曲静音谷底切片与无痕拼接 / 3 秒滑窗局部 F0 质检 / 唱说统一板式混响声学引擎）、[`templates/humanized-sing-engine.mjs`](./templates/humanized-sing-engine.mjs)（端到端检索 / 词级 Paraformer 打点 + 锚点锁死官方参考词校对 / 分轨 / 定调 / Seed-VC 主引擎与 RVC 兜底 / 自动清理引擎）。
+> **文档定位**：打破传统 RVC 翻唱“残留原唱影子、戏腔/男女混唱翻车、±0 音分修音太稳、唱完开口像换了人”的 AI 感，提供一套以 **Modal Serverless L40S `YingMusic-SVC v29` + 两级 `BS-RoFormer / Mel-Band-RoFormer Karaoke` 分轨为主引擎（自动无缝降级 `Seed-VC` → 200-epoch `RVC v2`）**、同时支持 **点歌翻唱任意已有歌曲 (`qq_cover`)** 与 **原创写词谱曲哼唱 (`qq_sing`)** 的生产级活人感唱歌引擎，覆盖 **清唱 (`acappella`) / 房间外放跟唱 (`bedroom_bgm`) / KTV 包厢 (`ktv`) / B 站高保真立体声 MV (`studio_mv`)** 四种场景（含词级锚点锁死防漂移歌词校对、唱说声学统一与 3 秒滑窗局部 F0 破音质检）。  
+> **核心模板**：[`templates/modal-yingmusic-svc.py`](./templates/modal-yingmusic-svc.py)（Modal L40S 无服务器 YingMusic-SVC v29 与两级 RoFormer 分轨服务，空闲缩容至 0、单首仅约 \$0.046）、[`templates/vocal-humanizer.py`](./templates/vocal-humanizer.py)（Praat TD-PSOLA 微瑕疵 / 长曲静音谷底切片与无痕拼接 / 3 秒滑窗局部 F0 质检 / 唱说统一板式混响声学引擎）、[`templates/humanized-sing-engine.mjs`](./templates/humanized-sing-engine.mjs)（端到端检索 / 词级 Paraformer 打点 + 锚点锁死官方参考词校对 / 分轨 / 定调 / YingMusic-SVC → Seed-VC → RVC 三级回退 / 自动清理引擎）。
 
 ---
 
@@ -133,6 +133,20 @@ flowchart TD
   - `INFLIGHT_COVERS` 对相同 `(歌名, 模式)` 的并发点歌做 Promise 合并，彻底杜绝重复拉源、重复分轨与 Replicate 冷启动排队互掐。
 - **会话态唱歌任务感知**：`qq-bridge` 实时追踪每条会话的 `singTask` 状态（`running` / `done` / `failed`）并注入唤醒提示，杜绝失败后 AI 误以为仍在后台录歌而光嘴上敷衍“正在弄”却不调工具。
 - **零磁盘膨胀**：任务结束 `finally` 即清工作目录，[`templates/disk-hygiene.mjs`](./templates/disk-hygiene.mjs) 夜间兜底清理残留。
+
+### 3.9 Modal L40S 无服务器 `YingMusic-SVC v29` + 两级 RoFormer 旗舰演唱引擎（单首 ~\$0.046，空闲零费用）
+> 针对传统模型在**戏腔/古风腔过浓、男女混唱八度乱跳、女中低音误抬八度、多声部漏音**上的瓶颈，现已上线生产级 Modal L40S 无服务器旗舰管线（[`templates/modal-yingmusic-svc.py`](./templates/modal-yingmusic-svc.py)）：
+1. **两级 RoFormer 母带分轨（`modal_roformer` → 异常自动回退 `Demucs`）**：
+   - Stage 1：`BS-RoFormer` 剥离纯净人声与立体声伴奏（高频泛音与乐器分离度远超传统 Demucs）；
+   - Stage 2：`Mel-Band-RoFormer Karaoke` 在完整人声域精准拆出单声部主唱与立体声和声层。
+2. **`YingMusic-SVC v29` 零样本扩散歌声转换 + 四道音准/戏腔护栏（`yingmusic_svc` → 自动无缝降级 `seed_vc` → `rvc_v2`）**：
+   - **STFT 亚谐波防倍频守卫（`_spectral_octave_fix`）**：根治 RMVPE 偶发高八度/低八度倍频误判；
+   - **局部八度毛刺消除（`_despike_octave_glitches`）**：平滑相邻音符异常跳变，实测《琵琶曲》《关山酒》全曲 `0` 处八度跳变；
+   - **真男声 / 女中低音精确分水岭（`52.5` MIDI / `~170 Hz`）**：支持 `duetMode`（`auto` / `solo` / `duet`）——《琵琶曲》等男女混唱自动将男声段无缝抬升 +12 半音实现“一人无缝独唱”，而《关山酒》等纯女声低音区（G3 `195 Hz`）绝不误触发抬调；
+   - **戏腔柔化曲线（`_deopera_f0_curve`，默认 `0.65`）**：在完整保真旋律的前提下适度收敛过重的戏腔抖颤与滑音，更贴合小鲸鲸清亮自然的本音。
+3. **无服务器按秒计费成本与密钥配置**：
+   - Modal 容器闲时自动缩容至 `0`（**空闲 \$0.00/月**），L40S 满载单首完整 4 分钟歌曲实测耗时 ~85 秒、总算力成本约 **\$0.046/首**（约 ¥0.33/首）；
+   - 服务鉴权与端点仅存于服务器本地 `chmod 600` 文件（`/opt/qq-cover/modal_svc_url.txt`、`/opt/qq-cover/modal_sep_url.txt`、`/opt/qq-cover/modal_svc_token.txt`）与 Modal Secrets，**绝不写入 Git 仓库**。
 
 ---
 

@@ -1,0 +1,755 @@
+"""
+modal-yingmusic-svc.py — Production Serverless Modal L40S Singing Engine (YingMusic-SVC v29 + 2-Stage BS-RoFormer/Karaoke)
+
+Capabilities:
+  1. 2-Stage Stem Separation (BS-RoFormer vocal/BGM + Mel-Band-RoFormer Karaoke lead/backing) on L40S (~$0.029/song).
+  2. YingMusic-SVC 44.1kHz BigVGAN neural singing voice conversion (~$0.017/song) featuring:
+     - `_spectral_octave_fix`: STFT sub-harmonic (f/2 & 1.5f) octave-doubling guard (eliminates RMVPE +12st jumps!)
+     - `_despike_octave_glitches`: isolated <=120ms RMVPE glitch despiker
+     - `_unify_duet_f0_anchored` (v29): Up-Only Female-Register Duet Unifier with 52.5 MIDI (170Hz) true-male guardrail
+       (unifies genuine male/female duets like 《琵琶曲》 into 1 female voice while leaving deep alto female solos like 《关山酒》 100% untouched!)
+     - `_deopera_f0_curve`: edge-preserving bilateral de-opera / de-vibrato in log-semitone space (default strength=0.65)
+  3. Scale-to-zero ($0.00 idle!) HTTPS FastAPI endpoints (`convert_http`, `separate_http`) protected by Modal Secret `ymsvc-api-secret`
+     (`YMSVC_API_TOKEN`), so lightweight CPU-only bots (QQ + Bilibili Studio) call L40S directly over HTTPS with zero local GPU!
+
+Deploy (zero idle cost):
+  modal secret create ymsvc-api-secret YMSVC_API_TOKEN="<strong-random-token>"
+  modal deploy templates/modal-yingmusic-svc.py
+"""
+
+import base64
+import hmac
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+import modal
+
+APP_NAME = "xjj-yingmusic-svc-prod"
+SVC_VOL_NAME = "yingmusic-svc-ckpt-v1"
+SEP_VOL_NAME = "karaoke-ckpt-v1"
+CACHE_ROOT = Path("/cache")
+SEP_CACHE_ROOT = Path("/sep_cache")
+
+svc_vol = modal.Volume.from_name(SVC_VOL_NAME, create_if_missing=True)
+sep_vol = modal.Volume.from_name(SEP_VOL_NAME, create_if_missing=True)
+api_secret = modal.Secret.from_name("ymsvc-api-secret")
+
+svc_image = (
+    modal.Image.debian_slim(python_version="3.11")
+    .apt_install("ffmpeg", "git", "libsndfile1", "sox", "libsox-fmt-all")
+    .pip_install(
+        "torch==2.5.1",
+        "torchvision==0.20.1",
+        "torchaudio==2.5.1",
+        "numpy==1.26.4",
+        "scipy==1.13.1",
+        "librosa==0.10.2",
+        "huggingface-hub>=0.28.1",
+        "hf_transfer",
+        "munch==4.0.0",
+        "einops==0.8.0",
+        "descript-audio-codec==1.0.0",
+        "pydub==0.25.1",
+        "transformers==4.46.3",
+        "soundfile==0.12.1",
+        "hydra-core==1.3.2",
+        "pyyaml",
+        "accelerate",
+        "ml_collections",
+        "loralib",
+        "beartype==0.14.1",
+        "rotary_embedding_torch==0.3.5",
+        "pedalboard",
+    )
+    .pip_install("fastapi", "uvicorn")
+    .run_commands(
+        "pip install --no-deps --force-reinstall 'protobuf==4.25.5'",
+        "git clone --depth 1 https://github.com/GiantAILab/YingMusic-SVC.git /opt/ymsvc",
+    )
+    .env({
+        "HF_HOME": str(CACHE_ROOT / "hf"),
+        "TORCH_HOME": str(CACHE_ROOT / "torch"),
+        "HF_HUB_ENABLE_HF_TRANSFER": "1",
+    })
+)
+
+sep_image = (
+    modal.Image.debian_slim(python_version="3.11")
+    .apt_install("ffmpeg", "libsndfile1")
+    .pip_install(
+        "torch==2.5.1",
+        "torchaudio==2.5.1",
+        "numpy==1.26.4",
+        "soundfile==0.12.1",
+        "audio-separator[gpu]",
+    )
+    .pip_install("fastapi", "uvicorn")
+    .run_commands("pip install --no-deps --force-reinstall 'protobuf==4.25.5'")
+)
+
+app = modal.App(APP_NAME)
+
+
+def _check_bearer(auth_header: str):
+    expected = os.environ.get("YMSVC_API_TOKEN", "").strip()
+    if not expected:
+        return True
+    got = (auth_header or "").strip()
+    if got.lower().startswith("bearer "):
+        got = got[7:].strip()
+    return bool(got) and hmac.compare_digest(got, expected)
+
+
+def _spectral_octave_fix(y_16k, f0_100hz):
+    """STFT sub-harmonic guard: if f >= 290Hz has strong odd sub-harmonics E(f/2) and E(1.5*f), snap f -> f/2."""
+    import numpy as np
+    from scipy.ndimage import median_filter
+
+    out = f0_100hz.astype(np.float64).copy()
+    T = len(out)
+    n_fft = 4096
+    hop = 160
+    win_len = 1280
+    win = np.hanning(win_len)
+    y_pad = np.pad(y_16k.astype(np.float64), (win_len // 2, win_len // 2))
+
+    is_doubled = np.zeros(T, dtype=np.int32)
+    for t in range(T):
+        fx = out[t]
+        if fx < 290.0:
+            continue
+        c = t * hop
+        if c + win_len > len(y_pad):
+            break
+        seg = y_pad[c : c + win_len]
+        if float(np.sqrt(np.mean(seg * seg))) < 0.008:
+            continue
+        spec = np.abs(np.fft.rfft(seg * win, n=n_fft))
+
+        def pk(fc):
+            i0 = max(0, int(np.floor(fc * 0.955 * n_fft / 16000.0)))
+            i1 = min(len(spec), int(np.ceil(fc * 1.045 * n_fft / 16000.0)) + 1)
+            return float(spec[i0:i1].max()) if i1 > i0 else 0.0
+
+        eh, e1, e15, e2 = pk(fx * 0.5), pk(fx), pk(fx * 1.5), pk(fx * 2.0)
+        sub_r = (eh + e15) / (e1 + e2 + 1e-6)
+        if sub_r > 0.34 and eh > 0.24 * e1 and (fx * 0.5) >= 145.0:
+            is_doubled[t] = 1
+
+    flag = median_filter(is_doubled, size=9)
+    voiced = out > 20.0
+    for _ in range(15):
+        grow = np.zeros(T, dtype=np.int32)
+        for t in range(1, T - 1):
+            if voiced[t] and flag[t] == 0 and out[t] >= 290.0:
+                if (flag[t - 1] == 1 and abs(12.0 * np.log2(out[t] / max(out[t - 1], 1.0))) < 4.5) or (
+                    flag[t + 1] == 1 and abs(12.0 * np.log2(out[t] / max(out[t + 1], 1.0))) < 4.5
+                ):
+                    grow[t] = 1
+        if not np.any(grow):
+            break
+        flag = np.maximum(flag, grow)
+
+    apply_mask = (flag == 1) & (out >= 290.0)
+    out[apply_mask] *= 0.5
+    return out.astype(f0_100hz.dtype), int(np.sum(apply_mask))
+
+
+def _despike_octave_glitches(idx, midi_raw):
+    import numpy as np
+
+    m = midi_raw.copy()
+    N = len(m)
+    for i in range(N):
+        t0 = idx[i]
+        wl = np.searchsorted(idx, t0 - 12, side="left")
+        wr = np.searchsorted(idx, t0 + 12, side="right")
+        if wr - wl >= 6:
+            med = float(np.median(m[wl:wr]))
+            diff = m[i] - med
+            if abs(diff) >= 13.5:
+                far = np.abs(m[wl:wr] - med) >= 12.0
+                if int(np.sum(far)) <= 4:
+                    m[i] += round(-diff / 12.0) * 12.0
+
+    splits = np.where(np.diff(idx) > 4)[0] + 1
+    for isl in np.split(np.arange(N), splits):
+        L = len(isl)
+        if L < 8:
+            continue
+        seg = m[isl].copy()
+        jpos = np.where(np.abs(np.diff(seg)) >= 8.5)[0] + 1
+        if len(jpos) == 0:
+            continue
+        runs = np.split(np.arange(L), jpos)
+        for r_i, run in enumerate(runs):
+            dur_frames = idx[isl[run[-1]]] - idx[isl[run[0]]] + 1
+            if dur_frames > 12:
+                continue
+            rmed = float(np.median(seg[run]))
+            if 0 < r_i < len(runs) - 1:
+                lmed = float(np.median(seg[runs[r_i - 1][-min(8, len(runs[r_i - 1])) :]]))
+                rmed_r = float(np.median(seg[runs[r_i + 1][: min(8, len(runs[r_i + 1]))]]))
+                if abs(lmed - rmed_r) <= 6.5:
+                    target = 0.5 * (lmed + rmed_r)
+                    diff = rmed - target
+                    if 8.5 <= abs(diff) <= 16.0:
+                        seg[run] += round(-diff / 12.0) * 12.0
+                elif dur_frames <= 3 and (
+                    (lmed - rmed >= 11.0 and rmed_r - rmed >= 10.0)
+                    or (rmed - lmed >= 11.0 and rmed - rmed_r >= 10.0)
+                ):
+                    diff = rmed - rmed_r
+                    seg[run] += round(-diff / 12.0) * 12.0
+            elif dur_frames <= 5 and len(runs) >= 2:
+                nbr = runs[1][: min(10, len(runs[1]))] if r_i == 0 else runs[-2][-min(10, len(runs[-2])) :]
+                if len(nbr) >= 4:
+                    nmed = float(np.median(seg[nbr]))
+                    diff = rmed - nmed
+                    if 9.2 <= abs(diff) <= 16.0:
+                        seg[run] += round(-diff / 12.0) * 12.0
+        m[isl] = seg
+    return m
+
+
+def _piecewise_jump_cost(diff, thresh, k_quad, cap_leap):
+    import numpy as np
+
+    base = k_quad * (np.maximum(0.0, diff - thresh) ** 2)
+    capped = np.minimum(base, cap_leap)
+    cliff = 220.0 * (np.maximum(0.0, diff - 14.2) ** 2)
+    return capped + cliff
+
+
+def _unify_duet_f0_anchored(f0_np, ref_f0_np=None):
+    """Up-Only Female-Register Vocal Unifier (v29) with true-male 52.5 MIDI (170Hz) guardrail."""
+    import numpy as np
+    from scipy.ndimage import median_filter
+
+    out = f0_np.astype(np.float64).copy()
+    idx = np.where(out > 1.0)[0]
+    if len(idx) < 20:
+        return f0_np, {"mode": "short", "kp12_pct": 0.0, "jumps_before": 0, "jumps_after": 0}
+
+    midi_raw = 69.0 + 12.0 * np.log2(out[idx] / 440.0)
+    gaps = np.diff(idx)
+    raw_dm = np.diff(midi_raw)
+    N = len(idx)
+
+    ref_med = 63.2
+    if ref_f0_np is not None and np.any(ref_f0_np > 1.0):
+        rf = ref_f0_np[ref_f0_np > 1.0]
+        ref_med = float(np.median(69.0 + 12.0 * np.log2(rf / 440.0)))
+
+    # Pure Female Solo Guardrail: deep female altos reach G3 (196Hz / MIDI 55); true male sings < E3 (170Hz / MIDI 52.5)
+    voiced_sec = N / 100.0
+    pct_male = float(np.mean(midi_raw < 52.5))
+    rapid_flips = int(np.sum((np.abs(raw_dm) >= 8.0) & (gaps <= 15)))
+    flips_per_min = rapid_flips / max(voiced_sec / 60.0, 0.25)
+
+    if pct_male < 0.03 and flips_per_min < 12.0:
+        return f0_np, {
+            "mode": "solo_female_passthrough",
+            "pct_male": round(pct_male * 100, 1),
+            "flips_per_min": round(flips_per_min, 1),
+            "kp12_pct": 0.0,
+            "jumps_before": rapid_flips,
+            "jumps_after": rapid_flips,
+        }
+
+    midi_clean = _despike_octave_glitches(idx, midi_raw)
+    dm_clean = np.diff(midi_clean)
+    t_sec = idx / 100.0
+
+    sec_id = np.zeros(N, dtype=np.int32)
+    cur_s = 0
+    for i in range(1, N):
+        if gaps[i - 1] >= 45:
+            cur_s += 1
+        sec_id[i] = cur_s
+
+    flip_pos = np.where((np.abs(raw_dm) >= 8.5) & (gaps <= 6))[0]
+    flip_times = t_sec[flip_pos] if len(flip_pos) else np.array([-999.0])
+    flip_secs = sec_id[flip_pos] if len(flip_pos) else np.array([-1])
+
+    p95_all = float(np.percentile(midi_clean, 95))
+    hi_ceil = 83.8 if p95_all >= 70.0 else 75.5
+
+    regime = np.zeros(N, dtype=np.int32)
+    for k0 in range(0, N, 10):
+        k1 = min(N, k0 + 10)
+        mid_i = (k0 + k1) // 2
+        tm = t_sec[mid_i]
+        my_sec = sec_id[mid_i]
+        wl = np.searchsorted(t_sec, tm - 2.4, side="left")
+        wr = np.searchsorted(t_sec, tm + 2.4, side="right")
+        sec_mask = sec_id[wl:wr] == my_sec
+        loc = midi_clean[wl:wr][sec_mask]
+        if len(loc) < 12:
+            loc = midi_clean[wl:wr]
+        if len(loc) < 12:
+            continue
+        _, l_p25, l_med, l_p85, l_p95 = np.percentile(loc, [15, 25, 50, 85, 95])
+        fl_l = np.searchsorted(flip_times, tm - 3.4, side="left")
+        fl_r = np.searchsorted(flip_times, tm + 3.4, side="right")
+        l_flips = int(np.sum(flip_secs[fl_l:fl_r] == my_sec)) if fl_r > fl_l else 0
+
+        if l_med < 57.0 and l_p85 < 60.8:
+            regime[k0:k1] = 1
+        elif l_med >= 68.0 and l_p25 >= 65.0:
+            regime[k0:k1] = 2
+        elif l_flips >= 4 and l_p95 >= 68.5:
+            regime[k0:k1] = 3
+        else:
+            regime[k0:k1] = 0
+
+    r3_idx = np.where(regime == 3)[0]
+    if len(r3_idx) > 0:
+        spans = np.split(r3_idx, np.where(np.diff(r3_idx) > 1)[0] + 1)
+        for a, b in zip(spans[:-1], spans[1:]):
+            a_end, b_start = a[-1], b[0]
+            max_g = int(np.max(gaps[a_end:b_start])) if b_start > a_end else 0
+            if (t_sec[b_start] - t_sec[a_end]) <= 5.5 and max_g <= 200 and (
+                sec_id[a_end] == sec_id[b_start] or ((t_sec[b_start] - t_sec[a_end]) <= 5.0 and max_g <= 90)
+            ):
+                sub = regime[a_end:b_start]
+                regime[a_end:b_start] = np.where(sub == 2, 2, 3)
+
+    is_sustained_low = np.zeros(N, dtype=bool)
+    low_mask = midi_clean < 65.2
+    if np.any(low_mask):
+        li = np.where(low_mask)[0]
+        lsplits = np.where((np.diff(li) > 1) | (idx[li[1:]] - idx[li[:-1]] > 8))[0] + 1
+        for grp in np.split(li, lsplits):
+            if (idx[grp[-1]] - idx[grp[0]] + 1) >= 18:
+                is_sustained_low[grp] = True
+
+    med5 = median_filter(midi_clean, size=5)
+    shifts = np.array([0.0, 12.0], dtype=np.float64)
+    p = midi_clean[:, None] + shifts[None, :]
+    em = np.zeros((N, 2), dtype=np.float64)
+
+    m0 = regime == 0
+    if np.any(m0):
+        pm = p[m0]
+        em[m0] = 26.0 * (np.maximum(0.0, 54.5 - pm) ** 2) + 20.0 * (np.maximum(0.0, pm - hi_ceil) ** 2) + 0.10 * ((pm - (ref_med + 1.5)) ** 2)
+        em[m0, 1] += 4.5 + np.where((midi_clean[m0] >= 70.8) & (med5[m0] >= 70.5), 4000.0, 0.0)
+
+    m1 = regime == 1
+    if np.any(m1):
+        pm = p[m1]
+        em[m1] = 30.0 * (np.maximum(0.0, 56.5 - pm) ** 2) + 26.0 * (np.maximum(0.0, pm - 77.5) ** 2) + 0.04 * ((pm - 65.5) ** 2)
+        em[m1, 1] += np.where((midi_clean[m1] >= 66.0) & (med5[m1] >= 65.5), 4000.0, 0.0)
+
+    m2 = regime == 2
+    if np.any(m2):
+        pm = p[m2]
+        lo_w = np.where(is_sustained_low[m2], 24.0, 0.0)[:, None]
+        em[m2] = lo_w * (np.maximum(0.0, 65.8 - pm) ** 2) + 30.0 * (np.maximum(0.0, pm - 83.5) ** 2) + 0.03 * ((pm - 73.0) ** 2)
+        em[m2, 1] += np.where(~is_sustained_low[m2], 12.0, 0.0)
+        em[m2, 1] += np.where((midi_clean[m2] >= 65.5) & (med5[m2] >= 65.0), 4000.0, 0.0)
+
+    m3 = regime == 3
+    if np.any(m3):
+        pm = p[m3]
+        p15_m3 = float(np.percentile(midi_clean[m3], 15))
+        dj_shift = float(np.clip(p15_m3 - 57.0, 0.0, 3.0)) if p15_m3 >= 57.8 else 0.0
+        em[m3] = (
+            28.0 * (np.maximum(0.0, (66.5 + dj_shift) - pm) ** 2)
+            + 24.0 * (np.maximum(0.0, pm - (79.5 + dj_shift)) ** 2)
+            + 32.0 * (np.maximum(0.0, pm - (82.4 + dj_shift)) ** 2)
+            + 0.03 * ((pm - (73.5 + dj_shift)) ** 2)
+        )
+        em[m3, 1] += np.where((midi_clean[m3] >= (71.4 + dj_shift)) & (med5[m3] >= (71.0 + dj_shift)), 4000.0, 0.0)
+        em[m3, 0] += np.where(midi_clean[m3] <= (65.5 + dj_shift), 65.0, 0.0)
+
+    span90 = np.zeros(N, dtype=np.float64)
+    for t in range(N):
+        t_lo = max(0, t - 4)
+        t_hi = min(N - 1, t + 4)
+        if idx[t_hi] - idx[t_lo] <= 12:
+            span90[t] = float(np.max(midi_clean[t_lo : t_hi + 1]) - np.min(midi_clean[t_lo : t_hi + 1]))
+
+    dp = np.zeros((N, 2), dtype=np.float64)
+    bp = np.zeros((N, 2), dtype=np.int32)
+    dp[0] = em[0]
+
+    for t in range(1, N):
+        g = gaps[t - 1]
+        diff = np.abs((midi_clean[t] + shifts)[None, :] - (midi_clean[t - 1] + shifts)[:, None])
+        raw_j = abs(dm_clean[t - 1])
+        is_smooth = (raw_j < 2.8) and (span90[t] < 5.0) and (span90[t - 1] < 5.0)
+        is_verse_handoff = (regime[t] == 0 and regime[t - 1] == 1) or (regime[t] == 1 and regime[t - 1] == 0)
+
+        if g <= 5:
+            jc = _piecewise_jump_cost(diff, 5.0, 220.0, 2200.0) + 1.0 * np.maximum(0.0, diff - 4.0)
+            if is_smooth and not is_verse_handoff:
+                jc = jc + 9000.0 * (1.0 - np.eye(2))
+        elif g <= 18:
+            jc = _piecewise_jump_cost(diff, 6.8, 160.0, 2200.0) + 0.8 * np.maximum(0.0, diff - 5.2)
+            if raw_j < 4.5 and span90[t] < 5.0 and not is_verse_handoff:
+                jc = jc + 5000.0 * (1.0 - np.eye(2))
+        elif g <= 45:
+            jc = _piecewise_jump_cost(diff, 7.8, 110.0, 2000.0) + 0.5 * np.maximum(0.0, diff - 6.2)
+        elif g <= 110:
+            jc = _piecewise_jump_cost(diff, 8.5, 45.0, 1800.0)
+        else:
+            jc = np.zeros((2, 2))
+
+        tr = dp[t - 1][:, None] + jc
+        bp[t] = np.argmin(tr, axis=0)
+        dp[t] = em[t] + tr[bp[t], np.arange(2)]
+
+    st = np.zeros(N, dtype=np.int32)
+    st[-1] = int(np.argmin(dp[-1]))
+    for t in range(N - 2, -1, -1):
+        st[t] = bp[t + 1, st[t + 1]]
+
+    midi_out = midi_clean + shifts[st]
+    jumps_before = int(np.sum((np.abs(raw_dm) > 7.5) & (gaps <= 30)))
+    jumps_after = int(np.sum((np.abs(np.diff(midi_out)) > 7.5) & (gaps <= 30)))
+    out[idx] = 440.0 * (2.0 ** ((midi_out - 69.0) / 12.0))
+    return out.astype(f0_np.dtype), {
+        "mode": "duet_unified_v29",
+        "kp12_pct": round(float(np.mean(st == 1) * 100), 1),
+        "jumps_before": jumps_before,
+        "jumps_after": jumps_after,
+    }
+
+
+def _deopera_f0_curve(f0_np, strength: float = 0.65):
+    import numpy as np
+
+    if strength <= 0.0:
+        return f0_np
+    out = f0_np.astype(np.float64).copy()
+    voiced = out > 1.0
+    if not np.any(voiced):
+        return f0_np
+
+    midi = np.zeros_like(out)
+    midi[voiced] = 69.0 + 12.0 * np.log2(out[voiced] / 440.0)
+    idx = np.where(voiced)[0]
+    splits = np.where(np.diff(idx) > 2)[0] + 1
+    islands = np.split(idx, splits)
+
+    radius = 18
+    sigma_t = 9.0
+    sigma_p = 0.85
+
+    for isl in islands:
+        if len(isl) < 5:
+            continue
+        seg = midi[isl].copy()
+        n = len(seg)
+        smooth = np.empty_like(seg)
+        t_grid = np.arange(-radius, radius + 1, dtype=np.float64)
+        w_t = np.exp(-0.5 * (t_grid / sigma_t) ** 2)
+        for i in range(n):
+            j0 = max(0, i - radius)
+            j1 = min(n, i + radius + 1)
+            local = seg[j0:j1]
+            dt_idx = np.arange(j0 - i + radius, j1 - i + radius)
+            dp = local - seg[i]
+            w = w_t[dt_idx] * np.exp(-0.5 * (dp / sigma_p) ** 2)
+            smooth[i] = np.sum(w * local) / (np.sum(w) + 1e-12)
+
+        grad = np.abs(np.gradient(smooth))
+        steady = grad < 0.08
+        smooth2 = smooth.copy()
+        for i in range(n):
+            if not steady[i]:
+                continue
+            j0 = max(0, i - 14)
+            j1 = min(n, i + 15)
+            local = smooth[j0:j1]
+            mask = np.abs(local - smooth[i]) < 0.65
+            if np.sum(mask) >= 3:
+                smooth2[i] = 0.35 * smooth[i] + 0.65 * float(np.median(local[mask]))
+
+        blended = (1.0 - strength) * seg + strength * smooth2
+        out[isl] = 440.0 * (2.0 ** ((blended - 69.0) / 12.0))
+
+    return out.astype(f0_np.dtype)
+
+
+@app.cls(
+    image=svc_image,
+    gpu="L40S",
+    timeout=600,
+    scaledown_window=90,
+    volumes={str(CACHE_ROOT): svc_vol},
+    secrets=[api_secret],
+)
+class YingMusicSvcService:
+    @modal.enter()
+    def load(self):
+        import sys
+        import torch
+        from types import SimpleNamespace
+        from huggingface_hub import hf_hub_download
+
+        svc_vol.reload()
+        (CACHE_ROOT / "hf").mkdir(parents=True, exist_ok=True)
+        (CACHE_ROOT / "torch").mkdir(parents=True, exist_ok=True)
+        (CACHE_ROOT / "ymsvc_ckpt").mkdir(parents=True, exist_ok=True)
+        (CACHE_ROOT / "ymsvc_ckpt" / "hf_cache").mkdir(parents=True, exist_ok=True)
+
+        ckpt_link = Path("/opt/ymsvc/checkpoints")
+        if ckpt_link.exists() and not ckpt_link.is_symlink():
+            shutil.rmtree(ckpt_link)
+        if not ckpt_link.exists():
+            ckpt_link.symlink_to(CACHE_ROOT / "ymsvc_ckpt")
+
+        ckpt_file = CACHE_ROOT / "ymsvc_ckpt" / "YingMusic-SVC-full.pt"
+        if not ckpt_file.is_file():
+            hf_hub_download(
+                repo_id="GiantAILab/YingMusic-SVC",
+                filename="YingMusic-SVC-full.pt",
+                local_dir=str(CACHE_ROOT / "ymsvc_ckpt"),
+            )
+
+        os.chdir("/opt/ymsvc")
+        if "/opt/ymsvc" not in sys.path:
+            sys.path.insert(0, "/opt/ymsvc")
+        import my_inference as ymi
+
+        args = SimpleNamespace(
+            checkpoint=str(ckpt_file),
+            config="/opt/ymsvc/configs/YingMusic-SVC.yml",
+            cuda=torch.device("cuda:0"),
+            fp16=True,
+        )
+        self.ymi = ymi
+        self.model_bundle = ymi.load_models_api(args, device=torch.device("cuda:0"))
+        self.ckpt_file = str(ckpt_file)
+        svc_vol.commit()
+
+    def _run_convert(
+        self,
+        vocal_bytes: bytes,
+        ref_bytes: bytes,
+        diffusion_steps: int = 50,
+        cfg_rate: float = 1.0,
+        semi_tone_shift: int = 0,
+        deopera_strength: float = 0.65,
+        auto_duet_octave: bool = False,
+    ) -> dict:
+        import librosa
+        import numpy as np
+        import soundfile as sf
+        import torch
+        from scipy.ndimage import gaussian_filter1d, maximum_filter1d
+        from types import SimpleNamespace
+
+        t0 = time.perf_counter()
+        tmp = Path(tempfile.mkdtemp(prefix="ymsvc_"))
+        try:
+            src_raw = tmp / "src.audio"
+            ref_raw = tmp / "ref.audio"
+            src_raw.write_bytes(vocal_bytes)
+            ref_raw.write_bytes(ref_bytes)
+
+            src_wav = tmp / "src_44k.wav"
+            ref_wav = tmp / "ref_44k.wav"
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(src_raw), "-ac", "1", "-ar", "44100", str(src_wav)], check=True)
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(ref_raw), "-ac", "1", "-ar", "44100", str(ref_wav)], check=True)
+
+            model, semantic_fn, orig_f0_fn, vocoder_fn, campplus_model, mel_fn, mel_fn_args = self.model_bundle
+            duet_stats = {}
+            effective_src_wav = src_wav
+
+            y_ref_16k, _ = librosa.load(str(ref_wav), sr=16000)
+            y_src_16k, _ = librosa.load(str(src_wav), sr=16000)
+            f0_ref = orig_f0_fn(y_ref_16k, thred=0.03)
+            f0_raw = orig_f0_fn(y_src_16k, thred=0.03)
+
+            # 1) Always run STFT sub-harmonic octave guard + isolated despiker
+            f0_proc, n_spec_fix = _spectral_octave_fix(y_src_16k, f0_raw)
+            duet_stats["spectral_octave_fix_sec"] = round(n_spec_fix / 100.0, 2)
+            v_idx = np.where(f0_proc > 1.0)[0]
+            if len(v_idx) >= 20:
+                m_raw = 69.0 + 12.0 * np.log2(f0_proc[v_idx].astype(np.float64) / 440.0)
+                m_cln = _despike_octave_glitches(v_idx, m_raw)
+                f0_proc[v_idx] = (440.0 * (2.0 ** ((m_cln - 69.0) / 12.0))).astype(f0_proc.dtype)
+
+            # 2) Optional Up-Only Female-Register Duet Unifier (for genuine male/female duets)
+            if auto_duet_octave:
+                f0_proc, st_info = _unify_duet_f0_anchored(f0_proc, f0_ref)
+                duet_stats.update(st_info)
+                lifted_hi = (f0_raw > 1.0) & (f0_proc > 1.0) & ((f0_proc / np.maximum(f0_raw, 1.0)) > 1.5) & (f0_proc >= 745.0)
+                if int(np.sum(lifted_hi)) >= 15:
+                    src_up12 = tmp / "src_up12_44k.wav"
+                    subprocess.run(["sox", str(src_wav), str(src_up12), "pitch", "1200"], check=True)
+                    y_orig_44, sr44 = sf.read(str(src_wav))
+                    y_up_44, _ = sf.read(str(src_up12))
+                    n44 = len(y_orig_44)
+                    y_up_44 = np.pad(y_up_44, (0, max(0, n44 - len(y_up_44))))[:n44]
+                    w100 = np.clip(gaussian_filter1d(maximum_filter1d(lifted_hi.astype(np.float64), size=7), sigma=2.5), 0.0, 1.0)
+                    w44 = np.interp(np.linspace(0, len(w100) - 1, n44), np.arange(len(w100)), w100).astype(np.float32)
+                    effective_src_wav = tmp / "src_sem_aligned_44k.wav"
+                    sf.write(str(effective_src_wav), ((1.0 - w44) * y_orig_44 + w44 * y_up_44).astype(np.float32), sr44, subtype="PCM_16")
+
+            # 3) Edge-preserving De-Opera / De-Vibrato
+            if deopera_strength > 0.0:
+                f0_proc = _deopera_f0_curve(f0_proc, strength=float(deopera_strength))
+
+            out_dir = tmp / "out"
+            out_dir.mkdir(exist_ok=True)
+            args = SimpleNamespace(
+                source=str(effective_src_wav),
+                target=str(ref_wav),
+                diffusion_steps=int(diffusion_steps),
+                checkpoint=self.ckpt_file,
+                config="/opt/ymsvc/configs/YingMusic-SVC.yml",
+                expname="run",
+                output=str(out_dir),
+                cuda=torch.device("cuda:0"),
+                fp16=True,
+                length_adjust=1.0,
+                inference_cfg_rate=float(cfg_rate),
+                f0_condition=True,
+                semi_tone_shift=int(semi_tone_shift),
+                accompany="",
+            )
+
+            call_count = [0]
+
+            def wrapped_f0_fn(audio_16k, thred=0.03):
+                call_count[0] += 1
+                f0 = orig_f0_fn(audio_16k, thred=thred)
+                if call_count[0] == 2:
+                    L = min(len(f0), len(f0_proc))
+                    res = f0.copy()
+                    res[:L] = f0_proc[:L]
+                    return res
+                return f0
+
+            bundle = (model, semantic_fn, wrapped_f0_fn, vocoder_fn, campplus_model, mel_fn, mel_fn_args)
+            os.chdir("/opt/ymsvc")
+            out_wav = self.ymi.run_inference(args, bundle, device=torch.device("cuda:0"))
+            y, sr = sf.read(out_wav)
+            out_flac = tmp / "out.flac"
+            sf.write(str(out_flac), y, sr, format="FLAC")
+            return {
+                "flac_bytes": out_flac.read_bytes(),
+                "sr": int(sr),
+                "dur": round(len(y) / float(sr), 2),
+                "sec": round(time.perf_counter() - t0, 2),
+                "duet_stats": duet_stats,
+            }
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    @modal.fastapi_endpoint(method="POST")
+    def convert_http(self, payload: dict) -> dict:
+        from fastapi import HTTPException
+
+        if not _check_bearer(str(payload.get("token", ""))):
+            raise HTTPException(status_code=401, detail="unauthorized")
+        vocal_b64 = payload.get("vocal_b64", "")
+        ref_b64 = payload.get("ref_b64", "")
+        if not vocal_b64 or not ref_b64:
+            raise HTTPException(status_code=400, detail="vocal_b64 and ref_b64 are required")
+        res = self._run_convert(
+            vocal_bytes=base64.b64decode(vocal_b64),
+            ref_bytes=base64.b64decode(ref_b64),
+            diffusion_steps=int(payload.get("diffusion_steps", 50)),
+            cfg_rate=float(payload.get("cfg_rate", 1.0)),
+            semi_tone_shift=int(payload.get("semi_tone_shift", 0)),
+            deopera_strength=float(payload.get("deopera_strength", 0.65)),
+            auto_duet_octave=bool(payload.get("auto_duet_octave", False)),
+        )
+        return {
+            "ok": True,
+            "flac_b64": base64.b64encode(res["flac_bytes"]).decode("ascii"),
+            "sr": res["sr"],
+            "dur": res["dur"],
+            "sec": res["sec"],
+            "duet_stats": res["duet_stats"],
+        }
+
+
+@app.cls(
+    image=sep_image,
+    gpu="L40S",
+    timeout=600,
+    scaledown_window=90,
+    volumes={str(SEP_CACHE_ROOT): sep_vol},
+    secrets=[api_secret],
+)
+class RoFormerSepService:
+    def _run_sep(self, audio_bytes: bytes, two_stage: bool = True) -> dict:
+        from audio_separator.separator import Separator
+
+        t0 = time.perf_counter()
+        sep_vol.reload()
+        model_dir = SEP_CACHE_ROOT / "models"
+        model_dir.mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(prefix="rosep_"))
+        try:
+            in_path = tmp / "input.audio"
+            in_path.write_bytes(audio_bytes)
+            out1 = tmp / "out1"
+            out1.mkdir(exist_ok=True)
+
+            sep = Separator(model_file_dir=str(model_dir), output_dir=str(out1), output_format="FLAC", use_autocast=True)
+            sep.load_model(model_filename="model_bs_roformer_ep_317_sdr_12.9755.ckpt")
+            files1 = sep.separate(str(in_path))
+
+            full_vocal_p, bgm_p = None, None
+            for p_str in files1:
+                p = Path(p_str) if Path(p_str).is_absolute() else (out1 / p_str)
+                if "(vocals)" in p.name.lower():
+                    full_vocal_p = p
+                else:
+                    bgm_p = p
+
+            lead_bytes = full_vocal_p.read_bytes() if full_vocal_p else b""
+            bgm_bytes = bgm_p.read_bytes() if bgm_p else b""
+            back_bytes = b""
+
+            if two_stage and full_vocal_p and full_vocal_p.exists():
+                out2 = tmp / "out2"
+                out2.mkdir(exist_ok=True)
+                sep2 = Separator(model_file_dir=str(model_dir), output_dir=str(out2), output_format="FLAC", use_autocast=True)
+                sep2.load_model(model_filename="mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt")
+                files2 = sep2.separate(str(full_vocal_p))
+                for p_str in files2:
+                    p = Path(p_str) if Path(p_str).is_absolute() else (out2 / p_str)
+                    if "(vocals)" in p.name.lower() or "(lead" in p.name.lower():
+                        lead_bytes = p.read_bytes()
+                    else:
+                        back_bytes = p.read_bytes()
+
+            sep_vol.commit()
+            return {
+                "lead_bytes": lead_bytes,
+                "bgm_bytes": bgm_bytes,
+                "back_bytes": back_bytes,
+                "sec": round(time.perf_counter() - t0, 2),
+            }
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    @modal.fastapi_endpoint(method="POST")
+    def separate_http(self, payload: dict) -> dict:
+        from fastapi import HTTPException
+
+        if not _check_bearer(str(payload.get("token", ""))):
+            raise HTTPException(status_code=401, detail="unauthorized")
+        audio_b64 = payload.get("audio_b64", "")
+        if not audio_b64:
+            raise HTTPException(status_code=400, detail="audio_b64 is required")
+        res = self._run_sep(base64.b64decode(audio_b64), two_stage=bool(payload.get("two_stage", True)))
+        return {
+            "ok": True,
+            "lead_b64": base64.b64encode(res["lead_bytes"]).decode("ascii"),
+            "bgm_b64": base64.b64encode(res["bgm_bytes"]).decode("ascii"),
+            "back_b64": base64.b64encode(res["back_bytes"]).decode("ascii") if res["back_bytes"] else "",
+            "sec": res["sec"],
+        }

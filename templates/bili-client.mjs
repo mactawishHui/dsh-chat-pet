@@ -946,15 +946,61 @@ export class BiliClient {
     return { ok: true };
   }
 
-  /** 拉取未读私信会话列表（仅被动响应主动发来的私信，绝不主动骚扰陌生人） */
-  async listDmSessions({ size = 15 } = {}) {
+  /** 给自有视频下的观众评论点赞（UP 主红心赞，强制校验 allowedOids 归属白名单） */
+  async likeComment({ oid, rpid, allowedOids = null }) {
+    if (!allowedOids || !allowedOids.has(Number(oid))) {
+      throw new Error(`安全红线拦截：oid=${oid} 不属于小鲸鲸自有稿件`);
+    }
+    const c = this.readCookies();
+    if (!c.csrf || !rpid) throw new Error('缺少 csrf 或 rpid');
+    const form = new URLSearchParams({
+      oid: String(oid),
+      type: '1',
+      rpid: String(rpid),
+      action: '1',
+      csrf: c.csrf,
+    });
+    const res = await this._fetchJson('https://api.bilibili.com/x/v2/reply/action', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        referer: `https://www.bilibili.com/video/av${oid}`,
+      },
+      body: form.toString(),
+    });
+    if (res.code !== 0) throw new Error(res.message || `点赞评论失败(${res.code})`);
+    return { ok: true, rpid: String(rpid) };
+  }
+
+  /**
+   * 拉取待回复真人私信会话列表（仅被动响应对方主动发来的私信，绝不主动骚扰陌生人）
+   * - 过滤官方系统卡片（system_msg_type !== 0 或 msg_type !== 1，防止对优惠券/粉丝通知回复报「非法参数」）
+   * - 过滤其他 UP 主自动回复机器人（msg_source ∈ {8,9,10,11,16}）
+   * - 兼容未读计数清零/未关注人一键加油场景：除 unread_count > 0 外，也捕获最近 recentHours 小时内对方最后发言且未回复的会话（由上层 seenKeys 去重）
+   */
+  async listDmSessions({ size = 15, recentHours = 24, includeRecentRead = true } = {}) {
     const res = await this._fetchJson(
       `https://api.vc.bilibili.com/session_svr/v1/session_svr/get_sessions?session_type=1&group_fold=1&unfollow_fold=0&sort_rule=2&size=${size}`
     );
     if (res.code !== 0) throw new Error(res.message || `拉取私信会话失败(${res.code})`);
     const list = Array.isArray(res?.data?.session_list) ? res.data.session_list : [];
+    const myMid = String(this.readCookies().mid || '');
+    const nowSec = Math.floor(Date.now() / 1000);
+    const minTs = recentHours > 0 ? nowSec - recentHours * 3600 : 0;
+    const AUTO_REPLY_SOURCES = new Set([8, 9, 10, 11, 16]);
     return list
-      .filter((s) => Number(s.unread_count) > 0 && Number(s.talker_id) > 0)
+      .filter((s) => {
+        if (!(Number(s.talker_id) > 0)) return false;
+        if (Number(s.system_msg_type || 0) !== 0) return false;
+        if (Number(s.last_msg?.msg_type || 0) !== 1) return false;
+        if (AUTO_REPLY_SOURCES.has(Number(s.last_msg?.msg_source || 0))) return false;
+        const senderUid = String(s.last_msg?.sender_uid || '');
+        if (!senderUid || (myMid && senderUid === myMid)) return false;
+        const unread = Number(s.unread_count) || 0;
+        const ts = Number(s.last_msg?.timestamp) || 0;
+        const isRecent = includeRecentRead && minTs > 0 && ts >= minTs;
+        return unread > 0 || isRecent;
+      })
       .map((s) => {
         let preview = '';
         try {
@@ -964,7 +1010,10 @@ export class BiliClient {
         return {
           talkerId: String(s.talker_id),
           unreadCount: Number(s.unread_count) || 0,
+          isFollow: Number(s.is_follow) === 1,
+          systemMsgType: Number(s.system_msg_type) || 0,
           msgType: Number(s.last_msg?.msg_type) || 1,
+          msgSource: Number(s.last_msg?.msg_source) || 0,
           msgKey: String(s.last_msg?.msg_key || ''),
           msgSeqno: Number(s.last_msg?.msg_seqno) || 0,
           senderUid: String(s.last_msg?.sender_uid || ''),
@@ -1032,15 +1081,56 @@ export class BiliClient {
     return { ok: true, msgKey: String(res?.data?.msg_key || '') };
   }
 
-  /** 发布纯文字 B 站动态 */
-  async publishDynamic({ text }) {
+  /** 发布 B 站动态（支持 mentions=[{ name, uid }] 构建官方 type=2 蓝字真 @ 艾特并触发「@我的」提醒） */
+  async publishDynamic({ text, mentions = [] }) {
     const c = this.readCookies();
     if (!c.csrf) throw new Error('缺少 bili_jct (CSRF Token)');
+    const raw = String(text || '').trim();
+    const cleanMentions = (Array.isArray(mentions) ? mentions : [])
+      .map((m) => ({
+        name: String(m?.name || '').replace(/^@+/, '').trim(),
+        uid: String(m?.uid || '').trim(),
+      }))
+      .filter((m) => m.name && /^\d+$/.test(m.uid));
+
+    let contents = [{ raw_text: raw, type: 1, biz_id: '' }];
+    if (cleanMentions.length) {
+      const hits = [];
+      for (const m of cleanMentions) {
+        const withAt = `@${m.name}`;
+        let pos = raw.indexOf(withAt);
+        let len = withAt.length;
+        if (pos < 0) {
+          pos = raw.indexOf(m.name);
+          len = m.name.length;
+        }
+        if (pos >= 0) {
+          // 若紧跟一个空格也一并并入 @ 节点（B 站动态 type=2 标准格式为 "@昵称 "）
+          if (raw[pos + len] === ' ') len += 1;
+          hits.push({ start: pos, end: pos + len, name: m.name, uid: m.uid });
+        }
+      }
+      if (hits.length) {
+        hits.sort((a, b) => a.start - b.start);
+        contents = [];
+        let cursor = 0;
+        for (const h of hits) {
+          if (h.start < cursor) continue;
+          if (h.start > cursor) {
+            contents.push({ raw_text: raw.slice(cursor, h.start), type: 1, biz_id: '' });
+          }
+          contents.push({ raw_text: `@${h.name} `, type: 2, biz_id: String(h.uid) });
+          cursor = h.end;
+        }
+        if (cursor < raw.length) {
+          contents.push({ raw_text: raw.slice(cursor), type: 1, biz_id: '' });
+        }
+      }
+    }
+
     const payload = {
       dyn_req: {
-        content: {
-          contents: [{ raw_text: String(text || '').trim(), type: 1, biz_id: '' }],
-        },
+        content: { contents },
         scene: 1,
         meta: { app_meta: { from: 'create.dynamic.web', mobi_app: 'web' } },
       },
@@ -1058,6 +1148,10 @@ export class BiliClient {
       }
     );
     if (res.code !== 0) throw new Error(res.message || `发布动态失败(${res.code})`);
-    return { ok: true, dynId: String(res?.data?.dyn_id_str || res?.data?.dyn_id || '') };
+    return {
+      ok: true,
+      dynId: String(res?.data?.dyn_id_str || res?.data?.dyn_id || ''),
+      mentionedCount: contents.filter((n) => n.type === 2).length,
+    };
   }
 }

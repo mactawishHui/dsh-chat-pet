@@ -35,7 +35,16 @@ const CONFIG = {
   hfTokenFile: process.env.HF_TOKEN_FILE || '/opt/qq-cover/hf_token.txt',
   rvcModelJson: process.env.RVC_MODEL_JSON || '/opt/qq-cover/voice-model.json',
   rvcSlimZip: process.env.RVC_SLIM_ZIP || '/opt/qq-cover/slim.zip',
-  vcEngine: String(process.env.SING_VC_ENGINE || 'seed_vc').trim().toLowerCase(),
+  vcEngine: String(process.env.SING_VC_ENGINE || 'auto').trim().toLowerCase(),
+  modalSvcUrl: String(process.env.MODAL_SVC_URL || '').trim().replace(/\/+$/, ''),
+  modalSvcUrlFile: process.env.MODAL_SVC_URL_FILE || '/opt/qq-cover/modal_svc_url.txt',
+  modalSepUrl: String(process.env.MODAL_SEP_URL || '').trim().replace(/\/+$/, ''),
+  modalSepUrlFile: process.env.MODAL_SEP_URL_FILE || '/opt/qq-cover/modal_sep_url.txt',
+  modalSvcTokenFile: process.env.MODAL_SVC_TOKEN_FILE || '/opt/qq-cover/modal_svc_token.txt',
+  yingMusicRefAudio: process.env.YINGMUSIC_REF_AUDIO || '/opt/qq-cover/bright_ref_12s.flac',
+  deoperaStrengthStudio: Number(process.env.SING_DEOPERA_STUDIO ?? 0.65),
+  deoperaStrengthFast: Number(process.env.SING_DEOPERA_FAST ?? 0.45),
+  defaultDuetMode: String(process.env.SING_DUET_MODE || 'auto').trim().toLowerCase(),
   seedVcUrl: String(process.env.SEED_VC_URL || 'https://plachta-seed-vc.hf.space').trim().replace(/\/+$/, ''),
   seedVcFallbackUrls: String(process.env.SEED_VC_FALLBACK_URLS || '')
     .split(',')
@@ -78,6 +87,121 @@ function getDashscopeKey() {
 function getHfToken() {
   if (process.env.HF_TOKEN) return process.env.HF_TOKEN.trim();
   try { return fs.readFileSync(CONFIG.hfTokenFile, 'utf8').trim(); } catch { return ''; }
+}
+
+function getModalSvcConfig() {
+  const svcUrl = CONFIG.modalSvcUrl || (() => { try { return fs.readFileSync(CONFIG.modalSvcUrlFile, 'utf8').trim(); } catch { return ''; } })();
+  const sepUrl = CONFIG.modalSepUrl || (() => { try { return fs.readFileSync(CONFIG.modalSepUrlFile, 'utf8').trim(); } catch { return ''; } })();
+  const token = String(process.env.MODAL_SVC_TOKEN || '').trim() || (() => { try { return fs.readFileSync(CONFIG.modalSvcTokenFile, 'utf8').trim(); } catch { return ''; } })();
+  return { svcUrl: svcUrl.replace(/\/+$/, ''), sepUrl: sepUrl.replace(/\/+$/, ''), token };
+}
+
+function resolveYingMusicRefAudio() {
+  const cands = [
+    CONFIG.yingMusicRefAudio,
+    '/opt/qq-cover/bright_ref_12s.flac',
+    CONFIG.seedVcRefAudio,
+    '/opt/qq-cover/seedvc-ref-xiaojingjing.flac',
+  ].filter(Boolean);
+  for (const p of cands) {
+    if (fs.existsSync(p) && fs.statSync(p).size > 20 * 1024) return p;
+  }
+  return '';
+}
+
+/**
+ * Modal L40S 2-Stage 干声分离（BS-RoFormer 人声/伴奏 + Mel-Band-RoFormer Karaoke 主唱/和声），
+ * 仅在配置 MODAL_SEP_URL 时启用，失败自动无感回退 Replicate Demucs。
+ */
+async function separateStemsWithModalRoformer(clipWav, workDir, { twoStage = true, log = console.error } = {}) {
+  const { sepUrl, token } = getModalSvcConfig();
+  if (!sepUrl) return null;
+  const srcM4a = path.join(workDir, 'modal-sep-in.m4a');
+  await ff(['-i', clipWav, '-c:a', 'aac', '-b:a', '256k', srcM4a], 90000);
+  const audioB64 = fs.readFileSync(srcM4a).toString('base64');
+  log(`[sing-engine] 🎛️ Modal L40S 2-Stage BS-RoFormer${twoStage ? '+Karaoke' : ''} 分离人声/伴奏…`);
+  const res = await fetch(sepUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token, audio_b64: audioB64, two_stage: Boolean(twoStage) }),
+    signal: AbortSignal.timeout(360000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.ok || !data?.lead_b64 || !data?.bgm_b64) {
+    throw new Error(data?.detail || data?.error || `Modal RoFormer HTTP ${res.status}`);
+  }
+  const leadFlac = path.join(workDir, 'modal-lead.flac');
+  const bgmFlac = path.join(workDir, 'modal-bgm.flac');
+  const backFlac = path.join(workDir, 'modal-back.flac');
+  fs.writeFileSync(leadFlac, Buffer.from(data.lead_b64, 'base64'));
+  fs.writeFileSync(bgmFlac, Buffer.from(data.bgm_b64, 'base64'));
+  const leadWav = path.join(workDir, 'vocals.wav');
+  const bgmWav = path.join(workDir, 'other.wav');
+  let backWav = '';
+  const tasks = [
+    ff(['-i', leadFlac, '-c:a', 'pcm_s16le', leadWav], 90000),
+    ff(['-i', bgmFlac, '-c:a', 'pcm_s16le', bgmWav], 90000),
+  ];
+  if (data.back_b64) {
+    fs.writeFileSync(backFlac, Buffer.from(data.back_b64, 'base64'));
+    backWav = path.join(workDir, 'uvr-backing.wav');
+    tasks.push(ff(['-i', backFlac, '-c:a', 'pcm_s16le', backWav], 90000));
+  }
+  await Promise.all(tasks);
+  log(`[sing-engine] ✅ Modal RoFormer 分离完成 (${data.sec || '?'}s, lead+bgm${backWav ? '+back' : ''})`);
+  return { leadWav, bgmWav, backWav };
+}
+
+/**
+ * Modal L40S YingMusic-SVC v29（频谱子谐波八度守卫 + 神经去戏腔/去颤音 + 男女混唱可选八度统一）
+ */
+async function convertVocalWithYingMusicSvc(vocalPreHum, workDir, dstWav, {
+  pitchChange = 0,
+  isStudio = false,
+  duetMode = 'auto',
+  deoperaStrength = null,
+  log = console.error,
+} = {}) {
+  const { svcUrl, token } = getModalSvcConfig();
+  if (!svcUrl) throw new Error('未配置 MODAL_SVC_URL');
+  const refPath = resolveYingMusicRefAudio();
+  if (!refPath) throw new Error('找不到 YingMusic-SVC 小鲸鲸参考音');
+
+  const srcFlac = path.join(workDir, 'ymsvc-in.flac');
+  await ff(['-i', vocalPreHum, '-ac', '1', '-ar', '44100', '-c:a', 'flac', srcFlac], 60000);
+  const srcDur = await probeDuration(vocalPreHum);
+  const steps = isStudio ? 50 : 35;
+  const deopera = Number.isFinite(Number(deoperaStrength))
+    ? Number(deoperaStrength)
+    : (isStudio ? CONFIG.deoperaStrengthStudio : CONFIG.deoperaStrengthFast);
+  const autoDuet = String(duetMode || CONFIG.defaultDuetMode).toLowerCase() === 'duet'
+    || (String(duetMode || CONFIG.defaultDuetMode).toLowerCase() === 'auto' && pitchChange === 0);
+
+  log(`[sing-engine] 🐳 YingMusic-SVC L40S 神经换声 (steps=${steps}, deopera=${deopera}, duet=${autoDuet}, shift=${pitchChange >= 0 ? '+' : ''}${pitchChange}, dur=${srcDur.toFixed(1)}s)…`);
+  const res = await fetch(svcUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      token,
+      vocal_b64: fs.readFileSync(srcFlac).toString('base64'),
+      ref_b64: fs.readFileSync(refPath).toString('base64'),
+      diffusion_steps: steps,
+      cfg_rate: 1.0,
+      semi_tone_shift: Number(pitchChange) || 0,
+      deopera_strength: deopera,
+      auto_duet_octave: Boolean(autoDuet),
+    }),
+    signal: AbortSignal.timeout(360000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.ok || !data?.flac_b64) {
+    throw new Error(data?.detail || data?.error || `Modal YingMusic-SVC HTTP ${res.status}`);
+  }
+  const outFlac = path.join(workDir, 'ymsvc-out.flac');
+  fs.writeFileSync(outFlac, Buffer.from(data.flac_b64, 'base64'));
+  await ff(['-i', outFlac, '-af', 'apad', '-t', srcDur.toFixed(6), '-ac', '1', '-ar', '44100', '-c:a', 'pcm_s16le', dstWav], 60000);
+  log(`[sing-engine] ✅ YingMusic-SVC 完成 (${data.sec || '?'}s, stats=${JSON.stringify(data.duet_stats || {})})`);
+  return dstWav;
 }
 
 function resolveSeedVcRefAudio() {
@@ -1840,6 +1964,8 @@ async function runHumanizedVocalPipeline({
   introText,
   outroText,
   pitchOverride = null,
+  duetMode = 'auto',
+  deoperaStrength = null,
   exportLyrics = true,
   rawLyrics = '',
   log = console.error,
@@ -1851,43 +1977,65 @@ async function runHumanizedVocalPipeline({
   const hasExplicitIntro = introText !== undefined && String(introText || '').trim().length > 0;
   const hasExplicitOutro = outroText !== undefined && String(outroText || '').trim().length > 0;
   const useFraming = Boolean(framing === true || hasExplicitIntro || hasExplicitOutro);
-
-  // 1. Demucs htdemucs_ft 零漏音分轨（上传用 256k AAC/M4A 省 5 倍上行带宽，下载用无损 FLAC 100% 保留立体声相位；清唱模式跳过伴奏轨下载）
-  log(`[sing-engine] Demucs htdemucs_ft 分离人声与伴奏…`);
-  let uploadClip = clipWav;
-  let uploadMime = 'audio/wav';
-  const clipM4a = path.join(workDir, 'clip.m4a');
-  try {
-    await ff(['-i', clipWav, '-c:a', 'aac', '-b:a', '256k', clipM4a], 90000);
-    if (fs.existsSync(clipM4a) && fs.statSync(clipM4a).size > 20 * 1024) {
-      uploadClip = clipM4a;
-      uploadMime = 'audio/mp4';
-    }
-  } catch {}
-  const clipUrl = await uploadToReplicate(uploadClip, uploadMime);
   const replicateTimeout = spec.length === 'full' ? 480 : 260;
   const dspTimeout = spec.length === 'full' ? 300000 : 180000;
-  const stems = await runReplicateModel('cjwbw/demucs', {
-    audio: clipUrl,
-    model_name: 'htdemucs_ft',
-    stem: 'vocals',
-    output_format: 'flac',
-  }, 'Demucs(htdemucs_ft)', replicateTimeout);
 
-  if (!stems?.vocals) throw new Error('Demucs 未产出人声轨');
-  const vocalFlac = path.join(workDir, 'vocals.flac');
-  const instFlac = path.join(workDir, 'other.flac');
-  const needInst = safeMode !== 'acappella' && Boolean(stems.other);
-  await Promise.all([
-    downloadFile(stems.vocals, vocalFlac),
-    needInst ? downloadFile(stems.other, instFlac) : Promise.resolve(),
-  ]);
+  // 1. 优先尝试 Modal L40S 2-Stage BS-RoFormer + Mel-Band-RoFormer Karaoke 分离（无损主唱/伴奏/和声）；
+  //    若未配置 Modal 或服务不可用，自动无感回退 Replicate Demucs htdemucs_ft！
   let vocalRaw = path.join(workDir, 'vocals.wav');
   let instRaw = path.join(workDir, 'other.wav');
-  await Promise.all([
-    ff(['-i', vocalFlac, '-c:a', 'pcm_s16le', vocalRaw], 90000),
-    needInst ? ff(['-i', instFlac, '-c:a', 'pcm_s16le', instRaw], 90000) : Promise.resolve(),
-  ]);
+  let preSepBacking = '';
+  let usedModalSep = false;
+  if (process.env.SING_SEP_ENGINE !== 'demucs' && getModalSvcConfig().sepUrl) {
+    try {
+      const mSep = await separateStemsWithModalRoformer(clipWav, workDir, {
+        twoStage: safeMode === 'studio_mv' || levels.pre === 'studio',
+        log,
+      });
+      if (mSep && fs.existsSync(mSep.leadWav)) {
+        vocalRaw = mSep.leadWav;
+        instRaw = mSep.bgmWav;
+        preSepBacking = mSep.backWav || '';
+        usedModalSep = true;
+      }
+    } catch (e) {
+      log(`[sing-engine] ⚠️ Modal BS-RoFormer 分离失败，自动回退 Demucs htdemucs_ft: ${e.message}`);
+    }
+  }
+
+  if (!usedModalSep) {
+    log(`[sing-engine] Demucs htdemucs_ft 分离人声与伴奏…`);
+    let uploadClip = clipWav;
+    let uploadMime = 'audio/wav';
+    const clipM4a = path.join(workDir, 'clip.m4a');
+    try {
+      await ff(['-i', clipWav, '-c:a', 'aac', '-b:a', '256k', clipM4a], 90000);
+      if (fs.existsSync(clipM4a) && fs.statSync(clipM4a).size > 20 * 1024) {
+        uploadClip = clipM4a;
+        uploadMime = 'audio/mp4';
+      }
+    } catch {}
+    const clipUrl = await uploadToReplicate(uploadClip, uploadMime);
+    const stems = await runReplicateModel('cjwbw/demucs', {
+      audio: clipUrl,
+      model_name: 'htdemucs_ft',
+      stem: 'vocals',
+      output_format: 'flac',
+    }, 'Demucs(htdemucs_ft)', replicateTimeout);
+
+    if (!stems?.vocals) throw new Error('Demucs 未产出人声轨');
+    const vocalFlac = path.join(workDir, 'vocals.flac');
+    const instFlac = path.join(workDir, 'other.flac');
+    const needInst = safeMode !== 'acappella' && Boolean(stems.other);
+    await Promise.all([
+      downloadFile(stems.vocals, vocalFlac),
+      needInst ? downloadFile(stems.other, instFlac) : Promise.resolve(),
+    ]);
+    await Promise.all([
+      ff(['-i', vocalFlac, '-c:a', 'pcm_s16le', vocalRaw], 90000),
+      needInst ? ff(['-i', instFlac, '-c:a', 'pcm_s16le', instRaw], 90000) : Promise.resolve(),
+    ]);
+  }
 
   // 1.5 两阶段锁段裁剪·阶段 B：先用声学乐句分析得到 10ms 精确边界与混沌段标记，
   // 再用纯净人声 Paraformer + LLM 锁定「完整四句/主副歌乐段」（绝不停在四句第 3 句，绝不漏唱下句半个字！）
@@ -1968,9 +2116,9 @@ async function runHumanizedVocalPipeline({
   //     送进单音轨 RVC 的是 100% 纯净单声部主唱；剥离出的纯净立体声和声层 (demucs_vocals - uvr_lead)
   //     在无移调原调女声曲中以 -10.5dB 柔和叠回伴奏，既杜绝八度塌陷/机械卡顿又保留电影级合唱氛围！
   let rvcSourceVocal = vocalRaw;
-  let uvrBackingPath = '';
-  let uvrBackingRatio = 0;
-  if (isStudio && !exactPhraseTrim && fs.existsSync(clipWav)) {
+  let uvrBackingPath = preSepBacking;
+  let uvrBackingRatio = preSepBacking ? 0.20 : 0;
+  if (!usedModalSep && isStudio && !exactPhraseTrim && fs.existsSync(clipWav)) {
     const uvrLeadWav = path.join(workDir, 'uvr-lead.wav');
     const uvrBackWav = path.join(workDir, 'uvr-backing.wav');
     try {
@@ -2115,6 +2263,21 @@ async function runHumanizedVocalPipeline({
   const [rvcOut, gotIntro, gotOutro] = await Promise.all([
     (async () => {
       const dst = path.join(workDir, 'vocal-her.wav');
+      const wantYmsvc = (CONFIG.vcEngine === 'auto' || CONFIG.vcEngine === 'yingmusic_svc') && Boolean(getModalSvcConfig().svcUrl);
+      if (wantYmsvc) {
+        try {
+          vcEngineUsed = 'yingmusic_svc';
+          return await convertVocalWithYingMusicSvc(vocalPreHum, workDir, dst, {
+            pitchChange,
+            isStudio,
+            duetMode,
+            deoperaStrength,
+            log,
+          });
+        } catch (err) {
+          log(`[sing-engine] ⚠️ YingMusic-SVC 转换失败，自动无缝降级至 Seed-VC: ${err.message}`);
+        }
+      }
       if (CONFIG.vcEngine !== 'rvc') {
         try {
           vcEngineUsed = 'seed_vc';
@@ -2417,10 +2580,13 @@ export async function coverSong({
   seconds = null,
   framing = false,
   useCache = true,
+  skipCache = false,
   exportLyrics = true,
   intro,
   outro,
   pitchChange = null,
+  duetMode = 'auto',
+  deoperaStrength = null,
   outDir = '/opt/qq-bridge/audio/tts',
   log = console.error,
 } = {}) {
@@ -2431,7 +2597,8 @@ export async function coverSong({
   const isContinue = String(length || '').toLowerCase() === 'continue' || (continueFromSec !== null && continueFromSec !== undefined && Number(continueFromSec) > 1);
   const spec = resolveLengthSpec(isContinue ? 'continue' : length, seconds);
   const wantsFraming = Boolean(framing === true || (intro && String(intro).trim()) || (outro && String(outro).trim()));
-  const canShareKey = Boolean(useCache && resolvedTitle && !file && !url && !bvid && !isContinue && start === null && !wantsFraming);
+  const effectiveUseCache = Boolean(useCache && !skipCache);
+  const canShareKey = Boolean(effectiveUseCache && resolvedTitle && !file && !url && !bvid && !isContinue && start === null && !wantsFraming);
   const inflightKey = canShareKey ? songCacheId(resolvedTitle, safeMode, spec.length) : '';
 
   // 0. 命中曲库秒唱缓存（仅按歌名翻唱且未指定自定义起止/口白/续唱时直接 0 秒返回！）
@@ -2554,6 +2721,8 @@ export async function coverSong({
         introText: intro,
         outroText: outro,
         pitchOverride: pitchChange,
+        duetMode,
+        deoperaStrength,
         exportLyrics,
         log,
       });

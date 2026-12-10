@@ -65,6 +65,14 @@ const CONFIG = {
   ffprobeBin: process.env.FFPROBE_BIN || 'ffprobe',
   replicateProxy: String(process.env.REPLICATE_PROXY || '').trim(),
   seedVcProxy: String(process.env.SEED_VC_PROXY || process.env.REPLICATE_PROXY || '').trim(),
+  modalProxy: (() => {
+    const raw = process.env.MODAL_PROXY !== undefined
+      ? String(process.env.MODAL_PROXY)
+      : String(process.env.REPLICATE_PROXY || '');
+    const v = raw.trim();
+    return /^(none|direct|off|false)$/i.test(v) ? '' : v;
+  })(),
+  modalTimeoutSec: Math.max(120, Number(process.env.MODAL_TIMEOUT_SEC || 540)),
 };
 
 function isReplicateUrl(url) {
@@ -110,25 +118,129 @@ function resolveYingMusicRefAudio() {
 }
 
 /**
+ * 通过 curl（优先走 MODAL_PROXY / REPLICATE_PROXY 代理）向 Modal Web Endpoint 发送大体积 JSON POST，
+ * 并流式落盘接收大体积 JSON 响应（避免 Node fetch 国内直连美东大包卡死、避免 --data-raw 撞 ARG_MAX、
+ * 避免 maxBuffer 溢出、避免 -X POST + -L 破坏 Modal >150s 的 303 See Other 轮询重定向，且绝不吞异常）。
+ */
+async function modalPostJson(url, payload, workDir, {
+  label = 'Modal',
+  timeoutSec = CONFIG.modalTimeoutSec,
+  log = console.error,
+} = {}) {
+  const reqTag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const reqFile = path.join(workDir, `modal-${reqTag}-req.json`);
+  const respFile = path.join(workDir, `modal-${reqTag}-resp.json`);
+  const proxy = CONFIG.modalProxy;
+  const maxSec = Math.max(60, Math.round(Number(timeoutSec) || 540));
+
+  const runCurl = (useProxy) => new Promise((resolve) => {
+    const t0 = Date.now();
+    try { fs.unlinkSync(respFile); } catch {}
+    const viaProxy = Boolean(useProxy && proxy);
+    const args = [
+      '-sS',
+      '-L', // 配合 --data-binary 且绝不加 -X POST，确保 Modal >150s 返回 303 时按规范切 GET 轮询
+      '--compressed',
+      '--connect-timeout', '25',
+      '--keepalive-time', '20',
+      '--max-time', String(maxSec),
+      ...(viaProxy ? ['-x', proxy] : ['--noproxy', '*']),
+      '-H', 'Content-Type: application/json',
+      '-H', 'Expect:',
+      '--data-binary', `@${reqFile}`,
+      '-o', respFile,
+      '-w', '__CURL_META__:%{http_code}|%{time_total}|%{size_download}|%{speed_download}',
+      String(url),
+    ];
+    execFile('curl', args, { maxBuffer: 2 * 1024 * 1024, timeout: (maxSec + 30) * 1000 }, (err, stdout, stderr) => {
+      const outStr = String(stdout || '');
+      const marker = '__CURL_META__:';
+      const idx = outStr.lastIndexOf(marker);
+      let status = 0;
+      let elapsedSec = (Date.now() - t0) / 1000;
+      let downloadBytes = 0;
+      let speedBps = 0;
+      if (idx >= 0) {
+        const parts = outStr.slice(idx + marker.length).trim().split('|');
+        const c = Number(parts[0]);
+        const t = Number(parts[1]);
+        const sz = Number(parts[2]);
+        const sp = Number(parts[3]);
+        if (Number.isFinite(c)) status = c;
+        if (Number.isFinite(t) && t > 0) elapsedSec = t;
+        if (Number.isFinite(sz) && sz >= 0) downloadBytes = sz;
+        if (Number.isFinite(sp) && sp >= 0) speedBps = sp;
+      }
+      if (downloadBytes === 0 && fs.existsSync(respFile)) {
+        try { downloadBytes = fs.statSync(respFile).size; } catch {}
+      }
+      const errMsg = err
+        ? String(stderr || err.message || err).trim().slice(-320)
+        : '';
+      resolve({ ok: !err, status, elapsedSec, downloadBytes, speedBps, viaProxy, errMsg });
+    });
+  });
+
+  try {
+    fs.writeFileSync(reqFile, JSON.stringify(payload), 'utf8');
+    let attempt = await runCurl(Boolean(proxy));
+    // 仅在代理握手阶段即刻失败（<20s 且未拿到 HTTP 状态码）时自动回退直连，绝不对已跑 GPU 的长任务重复扣费
+    if (!attempt.ok && attempt.viaProxy && attempt.status === 0 && attempt.elapsedSec < 20) {
+      log(`[sing-engine] ⚠️ ${label} 代理连接异常 (${attempt.errMsg.slice(0, 140)})，改用直连重试一次…`);
+      attempt = await runCurl(false);
+    }
+
+    const via = attempt.viaProxy ? 'proxy' : 'direct';
+    const dlMb = (attempt.downloadBytes / 1048576).toFixed(1);
+    if (!attempt.ok) {
+      throw new Error(`${label} 请求失败 (via=${via}, http=${attempt.status}, ${attempt.elapsedSec.toFixed(1)}s, dl=${dlMb}MB): ${attempt.errMsg}`);
+    }
+    if (!fs.existsSync(respFile) || fs.statSync(respFile).size === 0) {
+      throw new Error(`${label} HTTP ${attempt.status} 返回空响应体 (via=${via}, ${attempt.elapsedSec.toFixed(1)}s)`);
+    }
+
+    const rawText = fs.readFileSync(respFile, 'utf8');
+    let data = null;
+    try {
+      data = JSON.parse(rawText);
+    } catch (e) {
+      const preview = rawText.slice(0, 220).replace(/\s+/g, ' ');
+      throw new Error(`${label} HTTP ${attempt.status} JSON解析失败 (via=${via}, ${attempt.elapsedSec.toFixed(1)}s, len=${rawText.length}, err=${e.message}): ${preview}`);
+    }
+
+    if (attempt.status < 200 || attempt.status >= 300 || !data?.ok) {
+      const detail = data?.detail || data?.error || '';
+      throw new Error(detail
+        ? `${label} HTTP ${attempt.status} (via=${via}, ${attempt.elapsedSec.toFixed(1)}s): ${detail}`
+        : `${label} HTTP ${attempt.status} 响应异常 (via=${via}, ${attempt.elapsedSec.toFixed(1)}s, keys=${Object.keys(data || {}).join(',')})`);
+    }
+    return { data, ...attempt };
+  } finally {
+    try { fs.unlinkSync(reqFile); } catch {}
+    try { fs.unlinkSync(respFile); } catch {}
+  }
+}
+
+/**
  * Modal L40S 2-Stage 干声分离（BS-RoFormer 人声/伴奏 + Mel-Band-RoFormer Karaoke 主唱/和声），
  * 仅在配置 MODAL_SEP_URL 时启用，失败自动无感回退 Replicate Demucs。
  */
-async function separateStemsWithModalRoformer(clipWav, workDir, { twoStage = true, log = console.error } = {}) {
+export async function separateStemsWithModalRoformer(clipWav, workDir, { twoStage = true, log = console.error } = {}) {
   const { sepUrl, token } = getModalSvcConfig();
   if (!sepUrl) return null;
   const srcM4a = path.join(workDir, 'modal-sep-in.m4a');
   await ff(['-i', clipWav, '-c:a', 'aac', '-b:a', '256k', srcM4a], 90000);
   const audioB64 = fs.readFileSync(srcM4a).toString('base64');
-  log(`[sing-engine] 🎛️ Modal L40S 2-Stage BS-RoFormer${twoStage ? '+Karaoke' : ''} 分离人声/伴奏…`);
-  const res = await fetch(sepUrl, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ token, audio_b64: audioB64, two_stage: Boolean(twoStage) }),
-    signal: AbortSignal.timeout(360000),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data?.ok || !data?.lead_b64 || !data?.bgm_b64) {
-    throw new Error(data?.detail || data?.error || `Modal RoFormer HTTP ${res.status}`);
+  log(`[sing-engine] 🎛️ Modal L40S 2-Stage BS-RoFormer${twoStage ? '+Karaoke' : ''} 分离人声/伴奏 (via=${CONFIG.modalProxy ? 'proxy' : 'direct'})…`);
+  const res = await modalPostJson(
+    sepUrl,
+    { token, audio_b64: audioB64, two_stage: Boolean(twoStage) },
+    workDir,
+    { label: 'Modal RoFormer', timeoutSec: CONFIG.modalTimeoutSec, log }
+  );
+  const { data } = res;
+  if (!data?.lead_b64 || !data?.bgm_b64) {
+    throw new Error(`Modal RoFormer HTTP ${res.status} 缺少音轨字段 (keys=${Object.keys(data || {}).join(',')})`);
   }
   const leadFlac = path.join(workDir, 'modal-lead.flac');
   const bgmFlac = path.join(workDir, 'modal-bgm.flac');
@@ -148,14 +260,14 @@ async function separateStemsWithModalRoformer(clipWav, workDir, { twoStage = tru
     tasks.push(ff(['-i', backFlac, '-c:a', 'pcm_s16le', backWav], 90000));
   }
   await Promise.all(tasks);
-  log(`[sing-engine] ✅ Modal RoFormer 分离完成 (${data.sec || '?'}s, lead+bgm${backWav ? '+back' : ''})`);
+  log(`[sing-engine] ✅ Modal RoFormer 分离完成 (gpu=${data.sec || '?'}s, total=${res.elapsedSec.toFixed(1)}s, dl=${(res.downloadBytes / 1048576).toFixed(1)}MB, via=${res.viaProxy ? 'proxy' : 'direct'}, lead+bgm${backWav ? '+back' : ''})`);
   return { leadWav, bgmWav, backWav };
 }
 
 /**
  * Modal L40S YingMusic-SVC v29（频谱子谐波八度守卫 + 神经去戏腔/去颤音 + 男女混唱可选八度统一）
  */
-async function convertVocalWithYingMusicSvc(vocalPreHum, workDir, dstWav, {
+export async function convertVocalWithYingMusicSvc(vocalPreHum, workDir, dstWav, {
   pitchChange = 0,
   isStudio = false,
   duetMode = 'auto',
@@ -177,11 +289,10 @@ async function convertVocalWithYingMusicSvc(vocalPreHum, workDir, dstWav, {
   const autoDuet = String(duetMode || CONFIG.defaultDuetMode).toLowerCase() === 'duet'
     || (String(duetMode || CONFIG.defaultDuetMode).toLowerCase() === 'auto' && pitchChange === 0);
 
-  log(`[sing-engine] 🐳 YingMusic-SVC L40S 神经换声 (steps=${steps}, deopera=${deopera}, duet=${autoDuet}, shift=${pitchChange >= 0 ? '+' : ''}${pitchChange}, dur=${srcDur.toFixed(1)}s)…`);
-  const res = await fetch(svcUrl, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
+  log(`[sing-engine] 🐳 YingMusic-SVC L40S 神经换声 (steps=${steps}, deopera=${deopera}, duet=${autoDuet}, shift=${pitchChange >= 0 ? '+' : ''}${pitchChange}, dur=${srcDur.toFixed(1)}s, via=${CONFIG.modalProxy ? 'proxy' : 'direct'})…`);
+  const res = await modalPostJson(
+    svcUrl,
+    {
       token,
       vocal_b64: fs.readFileSync(srcFlac).toString('base64'),
       ref_b64: fs.readFileSync(refPath).toString('base64'),
@@ -190,17 +301,18 @@ async function convertVocalWithYingMusicSvc(vocalPreHum, workDir, dstWav, {
       semi_tone_shift: Number(pitchChange) || 0,
       deopera_strength: deopera,
       auto_duet_octave: Boolean(autoDuet),
-    }),
-    signal: AbortSignal.timeout(360000),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data?.ok || !data?.flac_b64) {
-    throw new Error(data?.detail || data?.error || `Modal YingMusic-SVC HTTP ${res.status}`);
+    },
+    workDir,
+    { label: 'Modal YingMusic-SVC', timeoutSec: CONFIG.modalTimeoutSec, log }
+  );
+  const { data } = res;
+  if (!data?.flac_b64) {
+    throw new Error(`Modal YingMusic-SVC HTTP ${res.status} 缺少 flac_b64 字段 (keys=${Object.keys(data || {}).join(',')})`);
   }
   const outFlac = path.join(workDir, 'ymsvc-out.flac');
   fs.writeFileSync(outFlac, Buffer.from(data.flac_b64, 'base64'));
   await ff(['-i', outFlac, '-af', 'apad', '-t', srcDur.toFixed(6), '-ac', '1', '-ar', '44100', '-c:a', 'pcm_s16le', dstWav], 60000);
-  log(`[sing-engine] ✅ YingMusic-SVC 完成 (${data.sec || '?'}s, stats=${JSON.stringify(data.duet_stats || {})})`);
+  log(`[sing-engine] ✅ YingMusic-SVC 完成 (gpu=${data.sec || '?'}s, total=${res.elapsedSec.toFixed(1)}s, dl=${(res.downloadBytes / 1048576).toFixed(1)}MB, via=${res.viaProxy ? 'proxy' : 'direct'}, stats=${JSON.stringify(data.duet_stats || {})})`);
   return dstWav;
 }
 

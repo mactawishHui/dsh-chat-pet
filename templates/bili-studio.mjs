@@ -2295,7 +2295,7 @@ const server = http.createServer(async (req, res) => {
         videoMode: ['auto', 'video', 'image'].includes(String(body.videoMode || '').toLowerCase())
           ? String(body.videoMode).toLowerCase()
           : 'auto',
-        videoStyleMode: String(body.videoStyleMode || '').trim(),
+        videoStyleMode: String(body.videoStyleMode || 'ambient').trim().toLowerCase(),
         moodHint: String(body.moodHint || preset?.mvConcept || '').trim(),
         theme: body.theme || 'storybook',
         mode: body.mode || 'studio_mv',
@@ -2321,6 +2321,7 @@ const server = http.createServer(async (req, res) => {
           bvid: merged.bvid,
           duetMode: merged.duetMode,
           videoMode: merged.videoMode,
+          videoStyleMode: merged.videoStyleMode,
         },
         job,
       });

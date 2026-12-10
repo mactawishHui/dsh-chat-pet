@@ -135,12 +135,16 @@ systemctl list-timers 'bili-*'
 1. **两段式「音频先审 → 通过再渲视频」（[`templates/bili-studio-tools.mjs`](./templates/bili-studio-tools.mjs)）**：
    - **Stage 1 (`audio_review`)**：默认先仅跑高保真 **Modal `YingMusic-SVC v29` + 两级 RoFormer 分轨**（异常自动回退 `Seed-VC` / `RVC v2`）演唱 + 词级锚点锁死 LRC + 3 秒滑窗局部 F0 质检（~2–3 分钟，不画图、不渲视频），完成后 24/7 推送完整 MP3 + 音质自检报告（含局部异常秒数区间 `glitch_windows`）到主人 QQ 私聊；
    - **精修闭环**：听出任何问题可零等待改 `.lrc`（行号替换/整体平移）、触发单幕重画（复用全年龄清新构图安全负向词）、或触发定向修音 `remix`（透传 `KEEP_ORIG_RANGES` 还原二胡/器乐独奏段、`VOCAL_DUCK_RANGES` 柔声桥段独立人声推子、参数微调）；
-   - **Stage 2 (`pending_review`)**：音频审核通过后，通过 `/bili render <歌名> [image|video]` 启动 **「反套路 · 一歌一世界」剧情分镜 + 免费 Seedance 2.5 Flash 动画生成（若视频无额度自动零付费无缝降级精美插画）** + Clean Cinema 纯净 1080p 渲染（默认无红框/无 128K 黑条，极简电影海报封面），完成后优先调用 `imageio-ffmpeg` 内置全功能 `libx264` 转码 480p 轻量预览 MP4，自动推送 **极简封面 + 分镜编号拼图 + 480p 预览视频 + 视觉模式状态（动画 / 动静混排 / 精美插画兜底）** 到主人 QQ 私聊终审。
+   - **Stage 2 (`pending_review`)**：音频审核通过后，通过 `/bili render <歌名> [ambient|classic|narrative|image]` 启动对应风格的 1080p MV 渲染——默认走 **《琵琶曲》黄金基准（`ambient`：免费 Agnes 2K 锁脸剧照 + 免费 Seedance 2.5 Flash 轻柔微动态 + Clean Cinema 16:9 满幅无红框/无开头口播 + 极简封面，无视频额度自动零付费降级精美插画）**；传 `classic` 走保留的原版经典风格（2.23:1 宽银幕 + 同声纹开场/片尾口播 + 静态绘本）；传 `narrative` 走剧情运镜实验版；完成后自动转码 480p 轻量预览 MP4 并推送 **封面 + 分镜编号拼图 + 480p 预览视频** 到主人 QQ 私聊终审。
 2. **常备 3 首兜底库存（`targetReserveCount = 3`）**：
    - [`templates/bili-daily-mv.mjs`](./templates/bili-daily-mv.mjs) 每日触发时自动统计当前处于 `audio_review` / `pending_review` / `scheduled` 的存货数；不足 3 首即自动按歌单补库（默认 `autoScheduleDaily=false` 留待审不越权发 B 站），确保任意一两首歌返工时仍有现成成片兜底不断更。
 3. **主人私聊专属 QQ 远程管理台（[`templates/qq-bili-admin.mjs`](./templates/qq-bili-admin.mjs) + [`templates/song-recommendations.json`](./templates/song-recommendations.json)）**：
    - **选曲推荐歌单（`/bili rec [舒适区|梗曲|全部]` / `/推歌` / `GET /api/bili/recommend`）**：自动过滤已发和在制曲目，按 **🌸 舒适区 · 小清新单人女声** 与 **🔥 有梗挑战区 · B站热梗/戏腔/混唱/影视二创** 分类推荐，每首附带原唱、难度星级、梗出处、推荐理由与专属画面意象建议；
-   - **手动指定任意歌立刻做（`/bili make <歌名> [原唱/BV号] [image|video] [duet|solo] [full]` / `/做歌` / `POST /api/bili/make`）**：自动匹配推荐曲库预设（原唱、BV 号、男女混唱 `duet` / 纯女声独唱 `solo` 模式与视觉意象），默认先跑快速音频审听，带 `full` 参数则端到端直出 1080p MV，带 `image` 参数强制仅用精美插画省视频额度；
+   - **三种风格一键做歌（`/做歌` / `/经典做歌` / `/剧情做歌` / `POST /api/bili/make`）**：
+     - `/做歌 <歌名> [原唱/BV号] [duet|solo] [image] [full]` → 默认 **《琵琶曲》黄金轻柔动态基准**（无红框极简封面 + 免费 2K 锁脸剧照 + 免费 Seedance 柔美微动态，无额度自动降级插画）；
+     - `/经典做歌 <歌名> [原唱/BV号] [full]` → **保留原版经典老风格**（2.23:1 宽银幕字幕台 + 同声纹开场/片尾口播 + 精美插画绘本）；
+     - `/剧情做歌 <歌名> [原唱/BV号] [full]` → **剧情运镜实验版**（更大胆镜头推拉与微表演）；
+     - 以上命令均自动匹配推荐曲库预设（原唱、BV 号、混唱/独唱模式与画面意象），默认先跑快速音频审听，加 `full` 直接端到端一条龙出 1080p MV；
    - **双通道统一内核**：`/bili ...` 快捷指令（0.2s 秒回、零 LLM Token：`overview / rec / make / drafts / audio / clip / lrc / render / preview / video / queue / add / top / boost / run / comments / stats / pub / reject / confirm / cancel`）+ `qq_bili_studio`（含 `recommend` / `make_song`）/ `qq_bili_publish` 两个 Owner-Only MCP 工具（自然语言指挥推歌/做歌/改词/修音/重画第 N 幕）；
    - **异步投稿与防超时回执**：4 位验证码二次确认投稿/定时发布后改为后台异步执行 `biliup`（超时放宽至 30 分钟，立即回复“已开始上传”彻底消除 QQ 侧同步超时误报），上传完成后自动推送 BV 号、定时放出时间或精确报错到主人 QQ；新视频过审后支持 `buildBiliDescV2()` / `updateVideoDesc()` 兜底简介真 `@` 艾特点歌人（投稿期不硬塞 `desc_v2` 避开低粉账号 `21010` 拦截）与 B 站动态真 `@` 通知；
    - **硬安全隔离**：严格校验 `key === private:${ownerQQ}`，群聊与非主人物理拒绝；所有外部/破坏性写操作（立即投稿、定时发布、发动态、废弃草稿）强制走 **10 分钟有效、单次消费的 4 位验证码二次确认**；

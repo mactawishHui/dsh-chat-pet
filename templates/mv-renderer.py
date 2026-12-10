@@ -2072,16 +2072,41 @@ class StorybookMVRenderer:
         return np.asarray(im)
 
     def _build_intro_title_card(self, args, fonts):
-        """片头剧场感主标卡（前奏淡入淡出，展示曲名、原唱、大肥鱼 AI 制片与点歌观众致谢）"""
+        """片头剧场感主标卡（Clean Cinema 模式下仅保留极简发光浮字，无暗色遮罩与企业副标；传统模式保留原版完整开场卡）"""
         S = self.S
         im = Image.new("RGBA", (self.W, self.stage_h), (0, 0, 0, 0))
         dr = ImageDraw.Draw(im, "RGBA")
-        # 温和中段聚光压暗，让大标题如剧场版片头般浮现
-        dr.rectangle((0, 0, self.W, self.stage_h), fill=(6, 9, 18, 132))
         cx = self.W // 2
         cy = int(self.stage_h * 0.48)
-
         title_str = str(args.title or "未命名曲目").replace("《", "").replace("》", "").strip()
+
+        if self.clean_cinema:
+            # 《琵琶曲》黄金基准：无全屏黑幕、无红框、无“AI自主制片”字样，仅温柔浮现发光曲名与极简演唱署名
+            f_big = fonts["sb_card_title"]
+            tb = f_big.getbbox(title_str)
+            tw, th = tb[2] - tb[0], tb[3] - tb[1]
+            tx = cx - tw // 2 - tb[0]
+            ty = cy - th // 2 - int(18 * S) - tb[1]
+            shadow = Image.new("RGBA", (self.W, self.stage_h), (0, 0, 0, 0))
+            ImageDraw.Draw(shadow, "RGBA").text((tx + int(3 * S), ty + int(4 * S)), title_str, font=f_big, fill=(6, 9, 18, 195))
+            shadow = shadow.filter(ImageFilter.GaussianBlur(radius=max(3, int(9 * S))))
+            im = Image.alpha_composite(im, shadow)
+            dr = ImageDraw.Draw(im, "RGBA")
+            dr.text((tx, ty), title_str, font=f_big, fill=(255, 250, 238, 248))
+
+            sub_parts = [f"演唱：{args.singer}"]
+            if args.artist and not args.original:
+                sub_parts.append(f"原唱：{args.artist}")
+            sub_str = "  ·  ".join(sub_parts)
+            sb = fonts["sb_card_sub"].getbbox(sub_str)
+            sx = cx - (sb[2] - sb[0]) // 2 - sb[0]
+            sy = cy + th // 2 + int(22 * S) - sb[1]
+            dr.text((sx + int(2 * S), sy + int(2 * S)), sub_str, font=fonts["sb_card_sub"], fill=(6, 9, 18, 185))
+            dr.text((sx, sy), sub_str, font=fonts["sb_card_sub"], fill=(242, 238, 228, 224))
+            return np.asarray(im)
+
+        # 温和中段聚光压暗，让大标题如剧场版片头般浮现
+        dr.rectangle((0, 0, self.W, self.stage_h), fill=(6, 9, 18, 132))
         eyebrow = "DEEPSEEK 大肥鱼  ·  AI 自主制片 LYRIC FILM"
         eb = fonts["sb_hud"].getbbox(eyebrow)
         dr.text((cx - (eb[2] - eb[0]) // 2 - eb[0], cy - int(112 * S) - eb[1]), eyebrow, font=fonts["sb_hud"], fill=(154, 218, 255, 224))

@@ -247,12 +247,14 @@ export function createQqBiliAdmin(deps) {
     lines.push(
       '',
       '【常用快捷命令】',
-      '/bili rec [舒适区|梗曲|全部] — 推荐歌单（含推荐理由/难度/梗出处）',
-      '/bili make <歌名> [原唱/BV号] [image|video] [duet|solo] [full] — 手动指定立刻做歌',
+      '/bili rec [舒适区|梗曲|全部]（或 /推歌） — 推荐歌单（含推荐理由/难度/梗出处）',
+      '/做歌 <歌名> [原唱/BV号] [full] — 《琵琶曲》黄金基准（无红框极简+2K锁脸+免费轻柔动态，无额度降级插画）',
+      '/经典做歌 <歌名> [原唱/BV号] [full] — 原版经典风格（宽银幕字幕台+同声纹开场/片尾口播+静态精美绘本）',
+      '/剧情做歌 <歌名> [原唱/BV号] [full] — 剧情运镜实验版（更大胆镜头调度与微表演）',
       '/bili audio <歌名> — 发完整 MP3 审音频',
       '/bili clip <歌名> 1:40 25 — 切局部语音条秒听',
       '/bili lrc <歌名> — 查看带行号歌词',
-      '/bili render <歌名> [image|video] — 音频通过，开始渲 1080p MV（视频无额度自动用精美插画）',
+      '/bili render <歌名> [ambient|classic|narrative|image] — 音频通过，按指定风格渲 1080p MV',
       '/bili preview <歌名> — 发封面+分镜拼图+预览视频',
       '/bili pub <歌名> [now|schedule] — 投稿（需二次确认）',
       '/bili run — 按队列制作下一首（先出音频推 QQ）',
@@ -447,9 +449,15 @@ export function createQqBiliAdmin(deps) {
           note: params.note || '',
         },
       });
-      const modeTip = videoMode === 'image'
-        ? '（精美插画模式，省视频额度）'
-        : '（优先免费 Seedance 动画，无额度自动无缝降级精美插画）';
+      const styleRaw = String(params.videoStyleMode || '').toLowerCase();
+      const styleLabel = styleRaw === 'classic'
+        ? '经典宽银幕+口播绘本'
+        : (styleRaw === 'narrative' ? '剧情运镜动画版' : '《琵琶曲》轻柔动态基准');
+      const modeTip = styleRaw === 'classic'
+        ? '（经典老风格：2.23:1 宽银幕 + 同声纹口播 + 精美插画绘本）'
+        : (videoMode === 'image'
+          ? `（${styleLabel} · 纯精美插画模式）`
+          : `（${styleLabel} · 优先免费 Seedance 动画，无额度自动无缝降级精美插画）`);
       const text = `🎬 音频已确认！已启动《${draft.meta?.song || draft.id}》1080p MV 渲染${modeTip}（任务 ${r.job?.id}），渲完我直接把封面+分镜拼图+预览视频发给你！`;
       if (directSendToQQ) await sendOwnerText(text);
       return { ok: true, ...r, text };
@@ -507,6 +515,7 @@ export function createQqBiliAdmin(deps) {
           artist: params.artist || '',
           bvid: params.bvid || '',
           videoMode: params.videoMode || 'auto',
+          videoStyleMode: params.videoStyleMode || 'ambient',
           duetMode: params.duetMode || 'auto',
           moodHint: params.moodHint || '',
           audioOnly,
@@ -514,12 +523,16 @@ export function createQqBiliAdmin(deps) {
         },
       });
       const p = r.params || {};
+      const stKey = String(p.videoStyleMode || params.videoStyleMode || 'ambient').toLowerCase();
+      const stLabel = stKey === 'classic'
+        ? '经典老风格(宽银幕+口播+插画)'
+        : (stKey === 'narrative' ? '剧情运镜实验版' : '《琵琶曲》轻柔动态基准');
       const stageTip = audioOnly
         ? '🎧 先制作高保真 YingMusic-SVC 音频（约 2~3 分钟后直接把完整 MP3 发你 QQ 试听；满意再 /bili render 渲视频）'
-        : '🎬 全流程直出（音频 + 专属剧情分镜 + 1080p MV，无视频额度自动用精美插画）';
+        : `🎬 全流程直出（音频 + 专属分镜 + ${stLabel} 1080p MV，无视频额度自动降级精美插画）`;
       const lines = [
         `🚀 已启动手动指定制片：《${p.song || song}》${p.artist ? `（原唱：${p.artist}）` : ''}`,
-        `• 任务：${r.job?.id || '-'} | 声部模式：${p.duetMode || 'auto'} | 视觉策略：${p.videoMode || 'auto'}${p.bvid ? ` | 源：${p.bvid}` : ''}`,
+        `• 任务：${r.job?.id || '-'} | 风格：${stLabel} | 声部：${p.duetMode || 'auto'} | 模式：${p.videoMode || 'auto'}${p.bvid ? ` | 源：${p.bvid}` : ''}`,
         r.matchedPreset ? `• 已自动匹配推荐曲库配置（${r.matchedPreset.tier === 'meme' ? '热梗挑战区' : '舒适区'}）` : '',
         `• 进度：${stageTip}`,
       ].filter(Boolean).join('\n');
@@ -767,6 +780,10 @@ export function createQqBiliAdmin(deps) {
     let trimmed = String(rawText || '').trim();
     if (/^\/(推歌|推荐歌单|推荐|rec)\b/i.test(trimmed)) {
       trimmed = '/bili rec ' + trimmed.replace(/^\/(推歌|推荐歌单|推荐|rec)\s*/i, '');
+    } else if (/^\/(经典做歌|经典制作|老风格做歌)\b/i.test(trimmed)) {
+      trimmed = '/bili make ' + trimmed.replace(/^\/(经典做歌|经典制作|老风格做歌)\s*/i, '') + ' classic';
+    } else if (/^\/(剧情做歌|剧情制作)\b/i.test(trimmed)) {
+      trimmed = '/bili make ' + trimmed.replace(/^\/(剧情做歌|剧情制作)\s*/i, '') + ' narrative';
     } else if (/^\/(做歌|点歌制作|制作)\b/i.test(trimmed)) {
       trimmed = '/bili make ' + trimmed.replace(/^\/(做歌|点歌制作|制作)\s*/i, '');
     }
@@ -788,12 +805,20 @@ export function createQqBiliAdmin(deps) {
         let artistParts = [];
         let bvid = '';
         let videoMode = 'auto';
+        let videoStyleMode = 'ambient';
         let duetMode = 'auto';
         let audioOnly = true;
         for (const tk of args.slice(1)) {
           const low = tk.toLowerCase();
           if (/^bv[0-9a-z]{8,14}$/i.test(tk)) bvid = tk;
-          else if (['image', 'img', '图', '插画', '静态'].includes(low)) videoMode = 'image';
+          else if (['classic', 'legacy', 'old', '经典', '原版', '老风格'].includes(low)) {
+            videoStyleMode = 'classic';
+            if (videoMode === 'auto') videoMode = 'image';
+          } else if (['narrative', 'drama', '剧情', '运镜'].includes(low)) {
+            videoStyleMode = 'narrative';
+          } else if (['ambient', 'pipaqu', '琵琶曲', '轻柔', '微动态'].includes(low)) {
+            videoStyleMode = 'ambient';
+          } else if (['image', 'img', '图', '插画', '静态'].includes(low)) videoMode = 'image';
           else if (['video', 'vid', '动态', '视频'].includes(low)) videoMode = 'video';
           else if (['duet', '混唱', '男女'].includes(low)) duetMode = 'duet';
           else if (['solo', '独唱', '单人'].includes(low)) duetMode = 'solo';
@@ -805,6 +830,7 @@ export function createQqBiliAdmin(deps) {
           artist: artistParts.join(' '),
           bvid,
           videoMode,
+          videoStyleMode,
           duetMode,
           audioOnly,
         }, { directSendToQQ: true });
@@ -821,11 +847,28 @@ export function createQqBiliAdmin(deps) {
       } else if (sub === 'lrc' || sub === 'lyrics') {
         await handleAgentAction(key, 'lrc', { draft: args[0] || '' }, { directSendToQQ: true });
       } else if (sub === 'render' || sub === 'ok') {
-        const vmRaw = String(args[1] || '').toLowerCase();
-        const videoMode = ['image', 'img', '图', '插画'].includes(vmRaw)
-          ? 'image'
-          : (['video', 'vid', '动态', '视频'].includes(vmRaw) ? 'video' : 'auto');
-        await handleAgentAction(key, 'render', { draft: args[0] || '', videoMode }, { directSendToQQ: true });
+        let videoMode = '';
+        let videoStyleMode = '';
+        for (const tk of args.slice(1)) {
+          const low = String(tk || '').toLowerCase();
+          if (['classic', 'legacy', 'old', '经典', '原版', '老风格'].includes(low)) {
+            videoStyleMode = 'classic';
+            if (!videoMode) videoMode = 'image';
+          } else if (['narrative', 'drama', '剧情', '运镜'].includes(low)) {
+            videoStyleMode = 'narrative';
+          } else if (['ambient', 'pipaqu', '琵琶曲', '轻柔', '微动态'].includes(low)) {
+            videoStyleMode = 'ambient';
+          } else if (['image', 'img', '图', '插画', '静态'].includes(low)) {
+            videoMode = 'image';
+          } else if (['video', 'vid', '动态', '视频'].includes(low)) {
+            videoMode = 'video';
+          }
+        }
+        await handleAgentAction(key, 'render', {
+          draft: args[0] || '',
+          videoMode: videoMode || 'auto',
+          videoStyleMode,
+        }, { directSendToQQ: true });
       } else if (sub === 'queue' || sub === 'q') {
         await handleAgentAction(key, 'queue', {}, { directSendToQQ: true });
       } else if (sub === 'add') {

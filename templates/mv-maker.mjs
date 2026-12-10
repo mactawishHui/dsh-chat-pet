@@ -29,7 +29,7 @@ import {
   formatLrc,
   parseLrc,
 } from './humanized-sing-engine.mjs';
-import { animateScenesWithAgnes } from './agnes-video-client.mjs';
+import { animateScenesWithAgnes, generateImageWithAgnes } from './agnes-video-client.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -87,9 +87,12 @@ const DEFAULTS = {
   aiBadge: process.env.MV_AI_BADGE || '',
   disclaimer: process.env.MV_DISCLAIMER || '',
   videoMode: process.env.MV_VIDEO_MODE || 'auto', // auto(优先免费Agnes动画，无额度优雅降级精美插画) | video | image
-  videoStyleMode: process.env.MV_VIDEO_STYLE || 'narrative', // narrative(剧情运镜动画) | ambient(轻动态绘本)
+  videoStyleMode: process.env.MV_VIDEO_STYLE || 'ambient', // 默认《琵琶曲》黄金基准：ambient(轻柔唯美微动态) | narrative(剧情短片实验)
   cleanCinema: process.env.MV_CLEAN_CINEMA !== 'false', // 默认开启纯净电影画幅（无红框/无128K黑条）
+  spokenFraming: process.env.MV_SPOKEN_FRAMING === 'true', // 默认关闭开头口播（紧跟《琵琶曲》基准：0秒直接进纯净音乐与画面，可按需开启）
   coverLayout: process.env.MV_COVER_LAYOUT || 'minimal', // 默认极简电影海报封面
+  refLeadImage: process.env.MV_REF_LEAD_IMAGE || '/opt/qq-cover/ref_xiaojingjing_face.jpg', // 可选主角锁脸母图
+  imageOutDir: process.env.MV_IMAGE_OUT_DIR || (fs.existsSync('/opt/qq-bridge/audio/images') ? '/opt/qq-bridge/audio/images' : path.join(os.tmpdir(), 'dsh-mv-scenes')),
 };
 
 function readDashscopeKey() {
@@ -153,7 +156,34 @@ function spawnLogged(bin, args, { log = console.error } = {}) {
   });
 }
 
-async function callDraw16x9(prompt, { style = 'none', log = console.error } = {}) {
+async function callDraw16x9(prompt, { style = 'none', hasHero = false, log = console.error } = {}) {
+  // 1) 优先尝试免费 Agnes `agnes-image-2.5-flash` 2K 16:9 剧场版二次元绘图（支持可选小鲸鲸锁脸参考，零费用）
+  try {
+    fs.mkdirSync(DEFAULTS.imageOutDir, { recursive: true });
+    const agnesOut = path.join(DEFAULTS.imageOutDir, `agnes-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.jpg`);
+    const refImg = hasHero && DEFAULTS.refLeadImage && fs.existsSync(DEFAULTS.refLeadImage) ? DEFAULTS.refLeadImage : '';
+    const agnesPrompt = [
+      '2D theatrical Japanese-Chinese anime film still, thin crisp dark ink contour lines, 2-to-3-step luminous cel shading, rich poetic atmospheric lighting, full-bleed 16:9 widescreen.',
+      refImg
+        ? 'INHERIT FROM Image 1 ONLY the anime girl face shape, vivid sapphire-blue eyes, sky-blue gradient hair, light-blue whale-fin ears, and crisp 2D anime cel style (STRICTLY DO NOT INHERIT Image 1 clothes, desk, hoodie, or background!).'
+        : '',
+      String(prompt || '').slice(0, 1200),
+      'STRICT EXCLUSION: NOT photorealistic, NOT live-action, NOT 3D plastic CG, strictly CLOSED LIPS (never open mouth singing), NO instrument-playing close-up hands, NO text, NO letters, NO numbers, NO watermarks, NO borders, NO red boxes, wholesome all-ages eye-level framing.',
+    ].filter(Boolean).join(' ');
+    const got = await generateImageWithAgnes({
+      prompt: agnesPrompt,
+      outPath: agnesOut,
+      refImagePath: refImg,
+      size: '2K',
+      ratio: '16:9',
+      log,
+    });
+    if (got && fs.existsSync(got)) return got;
+  } catch (e) {
+    log(`[mv-maker] Agnes 2K 绘图异常，自动回退 /draw (${String(e?.message || e).slice(0, 120)})`);
+  }
+
+  // 2) 自动无缝回退本机 /draw 生图接口
   const res = await fetch(`${DEFAULTS.drawBaseUrl}/draw`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -182,8 +212,8 @@ async function generateAlbumCover({ title, artist = '', original = false, style 
     moodHint ? `：${moodHint}` : '（切忌千篇一律套用雪夜红梅/天空巨鲸等陈旧套路，必须紧扣歌名意象原创画面！）',
     '。画面左侧三分之一区域保持干净深邃的暗调背景留白便于排版极简电影标题。边缘满幅无边框，严禁出现任何文字、字母、数字、水印或红框。',
   ].join('');
-  log(`[mv-maker] 🎨 调用 /draw 绘制《${title}》16:9 专属主视觉（情绪戏路：${moodProf.label}）…`);
-  const file = await callDraw16x9(prompt, { style, log });
+  log(`[mv-maker] 🎨 绘制《${title}》16:9 专属主视觉（情绪戏路：${moodProf.label}）…`);
+  const file = await callDraw16x9(prompt, { style, hasHero: true, log });
   log(`[mv-maker] 16:9 主视觉已生成: ${file}`);
   return file;
 }
@@ -230,12 +260,11 @@ async function generateStoryboardScenes({
         moodHint ? `歌曲梗/氛围/主题提示：${moodHint}` : '',
         lyricSnippet ? `歌词节选：\n${lyricSnippet}` : '',
         '',
-        '【核心铁律 — 反套路一歌一世界】',
-        '1. 严禁千篇一律套用旧模板意象！绝对不要随手堆砌「雪夜红梅」「木格古窗」「书房烛台」「天空漂浮巨鲸」「每幕都抱着乐器」这些陈词滥调！除非这首歌的歌词/时代/梗本身明确需要，否则必须为本首歌打造一眼就能区分开的专属世界观、时代地点、建筑道具与配色方案（例如：校园天台与夏日积雨云 / 赛博霓虹雨夜便利店 / 西北黄沙古驿道 / 昭和沿海旧电车 / 敦煌大漠星河 / 欢快反转搞笑小剧场 / 悬疑古宅探秘 / 都市地铁站台雨后晴空等）；',
-        `2. 全片必须是一部连贯的「微电影剧情短片」，${n} 幕之间有明确的时间推移、地点切换与故事因果（开篇建置悬念 → 遇见/出发 → 冲突/探索 → 副歌高潮情感爆发或剧情反转 → 余韵收尾），而不是 ${n} 张互不相关的壁纸！允许穿插 2~3 幕纯空镜/景物叙事镜头（hasHero: false）让影片呼吸感更强；`,
-        `3. 第 1 幕需同时胜任极简电影海报封面：主角位于画面偏右侧，左侧三分之一留干净暗调空间；`,
-        '4. 严禁画任何角色张嘴唱歌、严禁画特写拨弦/弹奏乐器的手、严禁出现任何文字/字幕/水印；全年龄健康构图，平视或微俯视视角，严禁低角度仰拍或擦边元素；',
-        '5. 为每一幕同时写出：中文静态关键帧画面描述 image（55~90字，具象到地点、光影、道具、构图景别、角色动作），以及英文视频动画导演指令 motion（25~45英文词，包含镜头推拉摇移 + 人物轻动作表演如转身/回头/迈步/抬手 + 环境动态，严格遵守 closed lips / never singing / undeformed props）。',
+        '【核心铁律 — 《琵琶曲》黄金基准 × 一歌一世界防雷同】',
+        '1. 严禁千篇一律套用旧模板意象！绝对不要把上一首歌的「雪夜红梅」「木格古窗」「书房烛台」「天空漂浮巨鲸」「每幕都抱着乐器」生搬硬套到别的歌里！必须根据本首歌的歌名、歌词、时代、季节和梗出处，定制一眼就能区分开的专属场景、服化道与配色（例如：夏日海边旧电车与积雨云 / 江南烟雨青石桥油纸伞 / 敦煌大漠落日星河 / 校园夕阳天台微风 / 赛博雨夜便利店霓虹 / 暖光木屋秋叶飘雪等）；',
+        `2. 全片采用最受观众好评的「动静结合诗意绘本」节奏（${n} 幕）：第 1 幕为主角极简海报级主视觉（主角偏右、左侧三分之一留干净暗调空间排版歌名），中间穿插 2~3 幕高质感纯风景/静物微动态空镜（hasHero: false，如摇曳花枝、水面涟漪、袅袅茶烟、升空花灯、雨打青瓦、流动云海）+ 3~4 幕主角融于意境的柔美中远景，最后 1 幕为温暖治愈的收尾镜头（可为 Q 版或温馨回眸）；`,
+        '3. 严禁画任何角色张嘴唱歌、严禁画特写拨弦/弹奏乐器的手、严禁每幕都抱着同一件乐器、严禁出现任何文字/字幕/水印/红框；全年龄健康构图，平视或微俯视视角，严禁低角度仰拍或擦边元素；',
+        '4. 为每一幕同时写出：中文静态关键帧画面描述 image（55~90字，具象到地点、光影、道具、构图景别、主角自然安静姿态），以及英文轻柔动画导演指令 motion（25~40英文词，紧扣《琵琶曲》级轻柔静谧动感：发丝/衣袖/鲸尾随微风轻飘、花瓣/雨丝/雪花/水波/茶香/烛火/灯笼/流云柔和流动、镜头极缓呼吸感推进，严禁剧烈摇晃或物体变形，严格遵守 closed lips / never singing / rigid undeformed props）。',
         '',
         '严格输出如下 JSON 对象（不要 markdown 代码块以外的解释）：',
         `{"artStyle":"本曲独有画风(如: 宫崎骏夏日胶片/水墨武侠大漠/赛博霓虹都市/复古昭和赛璐璐/暖光校园青春等)","palette":"主辅色调","outfit":"主角在本曲中的专属服装造型(保留海蓝长发与小鲸鱼耳饰鲸尾特征)","storyArc":"一句话剧情梗概","scenes":[{"image":"...","motion":"...","hasHero":true}, ...共${n}项]}`,
@@ -318,7 +347,7 @@ async function generateStoryboardScenes({
       ].filter(Boolean).join('');
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-          const f = await callDraw16x9(p, { style, log });
+          const f = await callDraw16x9(p, { style, hasHero: Boolean(sc.hasHero), log });
           results[i] = f;
           log(`[mv-maker]   ✓ 分镜 ${i + 1}/${plannedScenes.length} 已生成: ${path.basename(f)}`);
           break;
@@ -927,13 +956,13 @@ export async function renderMusicVideo({
   coverHook = '',
   introHook = false,
   hookStartSec = 0,
-  spokenFraming = true,
+  spokenFraming = null,
   introTalk = '',
   outroTalk = '',
   videoMode = DEFAULTS.videoMode,
   videoStyleMode = DEFAULTS.videoStyleMode,
-  cleanCinema = DEFAULTS.cleanCinema,
-  coverLayout = DEFAULTS.coverLayout,
+  cleanCinema = null,
+  coverLayout = '',
   cleanupClips = true,
   audioQa = null,
   writeBiliMeta = true,
@@ -943,9 +972,25 @@ export async function renderMusicVideo({
   if (!out) throw new Error('必须指定 --out 输出 MP4 路径');
 
   const resolvedTheme = ['storybook', 'cassette', 'vinyl'].includes(theme) ? theme : DEFAULTS.theme;
-  const resolvedVideoMode = ['auto', 'video', 'image'].includes(String(videoMode || '').toLowerCase())
-    ? String(videoMode).toLowerCase()
-    : 'auto';
+  // 风格预设统一解析：
+  //   • ambient / pipaqu（默认《琵琶曲》黄金基准）：Clean Cinema 无红框无开头口播 + 极简海报封面 + 免费 2K 锁脸剧照 + 免费 Seedance 轻柔微动态
+  //   • classic / legacy（保留原来的老风格）：2.23:1 宽银幕电影字幕台 + 128K HUD + 同声纹开场/片尾口播 + 经典钩子封面 + 静态精美绘本 Ken Burns
+  //   • narrative（剧情运镜实验版）：Clean Cinema + 极简封面 + Seedance 剧情运镜表演
+  const styleKey = String(videoStyleMode || DEFAULTS.videoStyleMode || 'ambient').toLowerCase();
+  const isClassicStyle = ['classic', 'legacy', 'old', '经典'].includes(styleKey);
+  const resolvedMotionStyle = styleKey === 'narrative' ? 'narrative' : 'ambient';
+  const resolvedCleanCinema = cleanCinema !== null && cleanCinema !== undefined
+    ? Boolean(cleanCinema)
+    : (isClassicStyle ? false : DEFAULTS.cleanCinema);
+  const resolvedSpokenFraming = spokenFraming !== null && spokenFraming !== undefined
+    ? Boolean(spokenFraming)
+    : (isClassicStyle ? true : DEFAULTS.spokenFraming);
+  const resolvedCoverLayout = coverLayout || (isClassicStyle ? 'legacy' : DEFAULTS.coverLayout);
+  const rawVm = String(videoMode || '').toLowerCase();
+  const resolvedVideoMode = ['auto', 'video', 'image'].includes(rawVm)
+    ? (isClassicStyle && rawVm === 'auto' ? 'image' : rawVm)
+    : (isClassicStyle ? 'image' : 'auto');
+  log(`[mv-maker] 🎞️ 视觉风格档位: ${isClassicStyle ? 'classic(经典宽银幕+口播+绘本)' : `${resolvedMotionStyle}(《琵琶曲》基准纯净画幅)`} | videoMode=${resolvedVideoMode} | cleanCinema=${resolvedCleanCinema} | spokenFraming=${resolvedSpokenFraming}`);
   const resolvedTitle = String(title || path.basename(audio, path.extname(audio))).replace(/[《》]/g, '').trim();
   let resolvedLrc = lrc && fs.existsSync(lrc) ? lrc : '';
 
@@ -1042,7 +1087,7 @@ export async function renderMusicVideo({
         outDir: clipsTempDir,
         songTitle: resolvedTitle,
         mood: inferredMood,
-        styleMode: videoStyleMode || 'narrative',
+        styleMode: resolvedMotionStyle,
         log,
       });
       animatedSceneCount = Number(animRes?.completedCount) || 0;
@@ -1091,7 +1136,7 @@ export async function renderMusicVideo({
       hookSec = hooked.hookSec;
       tempHookFiles.push(hooked.audioPath, hooked.lrcPath);
     }
-  } else if (spokenFraming && resolvedTheme === 'storybook') {
+  } else if (resolvedSpokenFraming && resolvedTheme === 'storybook') {
     const framed = await maybeApplySpokenFraming({
       audioPath: audio,
       lrcPath: resolvedLrc,
@@ -1129,7 +1174,7 @@ export async function renderMusicVideo({
     '--crf', String(crf),
     '--preset', String(preset),
   ];
-  if (cleanCinema && resolvedTheme === 'storybook') pyArgs.push('--clean-cinema');
+  if (resolvedCleanCinema && resolvedTheme === 'storybook') pyArgs.push('--clean-cinema');
   if (spectrum) pyArgs.push('--spectrum');
   if (modeLabel) pyArgs.push('--mode-label', modeLabel);
   if (aiBadge) pyArgs.push('--ai-badge', aiBadge);
@@ -1191,7 +1236,7 @@ export async function renderMusicVideo({
           '--out', coverDest,
           '--title', resolvedTitle,
           '--singer', coverBrand || DEFAULTS.coverBrand,
-          '--layout', coverLayout === 'legacy' ? 'legacy' : 'minimal',
+          '--layout', resolvedCoverLayout === 'legacy' ? 'legacy' : 'minimal',
           '--hook', resolvedCoverHook,
         ];
         if (artist && !original) cmArgs.push('--artist', artist);
@@ -1278,13 +1323,13 @@ export async function produceMusicVideo({
   titleHook = '',
   coverHook = '',
   introHook = false,
-  spokenFraming = true,
+  spokenFraming = null,
   introTalk = '',
   outroTalk = '',
   videoMode = DEFAULTS.videoMode,
   videoStyleMode = DEFAULTS.videoStyleMode,
-  cleanCinema = DEFAULTS.cleanCinema,
-  coverLayout = DEFAULTS.coverLayout,
+  cleanCinema = null,
+  coverLayout = '',
   theme = DEFAULTS.theme,
   spinPeriod = DEFAULTS.spinPeriod,
   spectrum = DEFAULTS.spectrum,
@@ -1368,7 +1413,7 @@ export async function produceMusicVideo({
     titleHook,
     coverHook,
     introHook: Boolean(introHook && resolvedTheme === 'storybook'),
-    spokenFraming: Boolean(spokenFraming && resolvedTheme === 'storybook'),
+    spokenFraming: resolvedTheme === 'storybook' ? spokenFraming : false,
     introTalk,
     outroTalk,
     videoMode,
@@ -1439,13 +1484,17 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         coverHook: flags['cover-hook'] || '',
         introHook: flags['intro-hook'] === 'true',
         hookStartSec: flags['hook-start'] ? Number(flags['hook-start']) : 0,
-        spokenFraming: flags['no-spoken-framing'] === 'true' ? false : true,
+        spokenFraming: flags['no-spoken-framing'] === 'true'
+          ? false
+          : (flags['spoken-framing'] === 'true' ? true : null),
         introTalk: flags['intro-talk'] || '',
         outroTalk: flags['outro-talk'] || '',
         videoMode: flags['video-mode'] || DEFAULTS.videoMode,
         videoStyleMode: flags['video-style'] || DEFAULTS.videoStyleMode,
-        cleanCinema: flags['legacy-frame'] === 'true' ? false : DEFAULTS.cleanCinema,
-        coverLayout: flags['cover-layout'] || DEFAULTS.coverLayout,
+        cleanCinema: flags['legacy-frame'] === 'true'
+          ? false
+          : (flags['clean-cinema'] === 'true' ? true : null),
+        coverLayout: flags['cover-layout'] || '',
       });
       console.log(JSON.stringify(res, null, 2));
     } else if (cmd === 'produce') {
@@ -1474,13 +1523,17 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         titleHook: flags['title-hook'] || '',
         coverHook: flags['cover-hook'] || '',
         introHook: flags['intro-hook'] === 'true',
-        spokenFraming: flags['no-spoken-framing'] === 'true' ? false : true,
+        spokenFraming: flags['no-spoken-framing'] === 'true'
+          ? false
+          : (flags['spoken-framing'] === 'true' ? true : null),
         introTalk: flags['intro-talk'] || '',
         outroTalk: flags['outro-talk'] || '',
         videoMode: flags['video-mode'] || DEFAULTS.videoMode,
         videoStyleMode: flags['video-style'] || DEFAULTS.videoStyleMode,
-        cleanCinema: flags['legacy-frame'] === 'true' ? false : DEFAULTS.cleanCinema,
-        coverLayout: flags['cover-layout'] || DEFAULTS.coverLayout,
+        cleanCinema: flags['legacy-frame'] === 'true'
+          ? false
+          : (flags['clean-cinema'] === 'true' ? true : null),
+        coverLayout: flags['cover-layout'] || '',
         theme: flags.theme || DEFAULTS.theme,
         spinPeriod: flags['spin-period'] ? Number(flags['spin-period']) : DEFAULTS.spinPeriod,
         spectrum: flags.spectrum === 'true',

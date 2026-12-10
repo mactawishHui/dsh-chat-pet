@@ -367,6 +367,7 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
     duetMode = 'auto',
     deoperaStrength = 0.65,
     videoMode = 'auto',
+    videoStyleMode = 'ambient',
     requestedBy = '',
     titleHook = '',
     coverHook = '',
@@ -567,6 +568,7 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
               theme: theme || 'storybook',
               duetMode: duetMode || 'auto',
               videoMode: videoMode || 'auto',
+              videoStyleMode: videoStyleMode || 'ambient',
               durationSec: info.durationSec || 0,
               sourceBvid: info.bvid || bvid || '',
               moodHint: String(moodHint || '').trim(),
@@ -662,6 +664,7 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
     const resolvedVideoMode = ['auto', 'video', 'image'].includes(String(videoMode || '').toLowerCase())
       ? String(videoMode).toLowerCase()
       : (found.meta?.videoMode || 'auto');
+    const resolvedStyleMode = String(videoStyleMode || found.meta?.videoStyleMode || 'ambient').trim().toLowerCase();
     const safeFile = song.replace(/[^\w\u4e00-\u9fa5\-]+/g, '_').slice(0, 40) || 'song';
     const outMp4 = (found.assets?.video && found.assets.video.endsWith('.mp4'))
       ? found.assets.video
@@ -696,7 +699,7 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
       '--video-mode', resolvedVideoMode,
       '--threads', String(Math.max(2, Number(cfg.renderThreads) || 3)),
     ];
-    if (videoStyleMode) args.push('--video-style', videoStyleMode);
+    if (resolvedStyleMode) args.push('--video-style', resolvedStyleMode);
     if (found.meta?.artist) args.push('--artist', found.meta.artist);
     if (found.meta?.sourceBvid) args.push('--bvid', found.meta.sourceBvid);
     if (lrcPath) args.push('--lrc', lrcPath);

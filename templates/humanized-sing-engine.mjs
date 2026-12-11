@@ -259,9 +259,21 @@ export async function separateStemsWithModalRoformer(clipWav, workDir, { twoStag
     backWav = path.join(workDir, 'uvr-backing.wav');
     tasks.push(ff(['-i', backFlac, '-c:a', 'pcm_s16le', backWav], 90000));
   }
+  let stage1RmsPath = '';
+  if (data.full_rms_50hz_b64) {
+    stage1RmsPath = path.join(workDir, 'modal-stage1-rms.json');
+    fs.writeFileSync(stage1RmsPath, JSON.stringify({
+      full_rms_50hz_b64: data.full_rms_50hz_b64,
+      sep_stats: data.sep_stats || {},
+    }));
+  }
   await Promise.all(tasks);
-  log(`[sing-engine] ✅ Modal RoFormer 分离完成 (gpu=${data.sec || '?'}s, total=${res.elapsedSec.toFixed(1)}s, dl=${(res.downloadBytes / 1048576).toFixed(1)}MB, via=${res.viaProxy ? 'proxy' : 'direct'}, lead+bgm${backWav ? '+back' : ''})`);
-  return { leadWav, bgmWav, backWav };
+  const st = data.sep_stats || {};
+  const stHint = st.smart_blend
+    ? `, smart(drop=${st.karaoke_drop_pct ?? '?'}%, rescue=${st.rescue_pct ?? '?'}%, cov=${st.smart_coverage_pct ?? '?'}%, w=${st.avg_karaoke_weight ?? '?'})`
+    : '';
+  log(`[sing-engine] ✅ Modal RoFormer 分离完成 (gpu=${data.sec || '?'}s, total=${res.elapsedSec.toFixed(1)}s, dl=${(res.downloadBytes / 1048576).toFixed(1)}MB, via=${res.viaProxy ? 'proxy' : 'direct'}, lead+bgm${backWav ? '+back' : ''}${stHint})`);
+  return { leadWav, bgmWav, backWav, stage1RmsPath, sepStats: st };
 }
 
 /**
@@ -283,7 +295,7 @@ export async function convertVocalWithYingMusicSvc(vocalPreHum, workDir, dstWav,
   await ff(['-i', vocalPreHum, '-ac', '1', '-ar', '44100', '-c:a', 'flac', srcFlac], 60000);
   const srcDur = await probeDuration(vocalPreHum);
   const steps = isStudio ? 50 : 35;
-  const deopera = Number.isFinite(Number(deoperaStrength))
+  const deopera = (deoperaStrength !== null && deoperaStrength !== undefined && String(deoperaStrength).trim() !== '' && Number.isFinite(Number(deoperaStrength)))
     ? Number(deoperaStrength)
     : (isStudio ? CONFIG.deoperaStrengthStudio : CONFIG.deoperaStrengthFast);
   const autoDuet = String(duetMode || CONFIG.defaultDuetMode).toLowerCase() === 'duet'
@@ -2097,6 +2109,8 @@ async function runHumanizedVocalPipeline({
   let vocalRaw = path.join(workDir, 'vocals.wav');
   let instRaw = path.join(workDir, 'other.wav');
   let preSepBacking = '';
+  let preSepBackingRatio = 0;
+  let stage1RmsPath = '';
   let usedModalSep = false;
   if (process.env.SING_SEP_ENGINE !== 'demucs' && getModalSvcConfig().sepUrl) {
     try {
@@ -2108,6 +2122,8 @@ async function runHumanizedVocalPipeline({
         vocalRaw = mSep.leadWav;
         instRaw = mSep.bgmWav;
         preSepBacking = mSep.backWav || '';
+        preSepBackingRatio = Number(mSep.sepStats?.backing_ratio) || (preSepBacking ? 0.16 : 0);
+        stage1RmsPath = mSep.stage1RmsPath || '';
         usedModalSep = true;
       }
     } catch (e) {
@@ -2229,7 +2245,7 @@ async function runHumanizedVocalPipeline({
   //     在无移调原调女声曲中以 -10.5dB 柔和叠回伴奏，既杜绝八度塌陷/机械卡顿又保留电影级合唱氛围！
   let rvcSourceVocal = vocalRaw;
   let uvrBackingPath = preSepBacking;
-  let uvrBackingRatio = preSepBacking ? 0.20 : 0;
+  let uvrBackingRatio = preSepBacking ? preSepBackingRatio : 0;
   if (!usedModalSep && isStudio && !exactPhraseTrim && fs.existsSync(clipWav)) {
     const uvrLeadWav = path.join(workDir, 'uvr-lead.wav');
     const uvrBackWav = path.join(workDir, 'uvr-backing.wav');
@@ -2410,23 +2426,27 @@ async function runHumanizedVocalPipeline({
   ]);
   log(`[sing-engine] 🎤 本次换声引擎: ${vcEngineUsed}`);
 
-  // 4.5 自动 F0 音质门禁自检（拦截男低音塌陷/八度跳变/严重卡顿，绝不让异常音频自动上 B 站！）
+  // 4.5 自动 F0 + 人声完整度音质门禁自检（拦截男低音塌陷/八度跳变/副歌丢声，绝不让异常音频静默放行！）
   let audioQa = null;
   if (isStudio) {
     try {
-      const { stdout } = await execAsync(CONFIG.humanizerPy, [
+      const qaArgs = [
         CONFIG.humanizerScript,
         '--stage', 'qa_check',
         '--vocal', rvcOut,
         '--orig-vocal', vocalPreHum,
         '--pitch-shift', String(pitchChange),
-      ], { timeout: 90000 });
+      ];
+      if (!exactPhraseTrim && stage1RmsPath && fs.existsSync(stage1RmsPath)) {
+        qaArgs.push('--stage1-rms', stage1RmsPath);
+      }
+      const { stdout } = await execAsync(CONFIG.humanizerPy, qaArgs, { timeout: 90000 });
       audioQa = JSON.parse(stdout.trim().split('\n').at(-1) || 'null');
       if (audioQa) {
-        log(`[sing-engine] 🔎 自动 F0 音质自检: ${audioQa.summary}`);
+        log(`[sing-engine] 🔎 自动音质自检: ${audioQa.summary}`);
       }
     } catch (e) {
-      log(`[sing-engine] F0 音质自检跳过(${e.message})`);
+      log(`[sing-engine] 音质自检跳过(${e.message})`);
     }
   }
 
@@ -2463,9 +2483,9 @@ async function runHumanizedVocalPipeline({
   if (safeMode !== 'acappella' && fs.existsSync(instRaw)) {
     postArgs.push('--inst', instRaw);
   }
-  // 当歌曲存在真实多声部合唱/念白叠轨（backing_ratio >= 0.15）且原调无移调时，把 UVR 剥离的纯净立体声和声层以 -15dB 柔和叠回伴奏（保留氛围同时避免双人声重影）
+  // 当歌曲存在真实多声部合唱/念白叠轨（backing_ratio >= 0.15）且原调无移调时，把剥离的纯净立体声和声层以 -17dB 柔和叠回伴奏（保留氛围同时避免双人声重影）
   if (isStudio && pitchChange === 0 && bgmPitchChange === 0 && uvrBackingPath && uvrBackingRatio >= 0.15 && fs.existsSync(uvrBackingPath)) {
-    postArgs.push('--backing', uvrBackingPath, '--backing-gain', '0.18');
+    postArgs.push('--backing', uvrBackingPath, '--backing-gain', '0.14');
   }
   if (isStudio && bgmPitchChange === 0 && process.env.KEEP_ORIG_RANGES && fs.existsSync(clipWav)) {
     postArgs.push('--full-mix', clipWav, '--keep-orig-ranges', process.env.KEEP_ORIG_RANGES);

@@ -633,6 +633,29 @@ class YingMusicSvcService:
             os.chdir("/opt/ymsvc")
             out_wav = self.ymi.run_inference(args, bundle, device=torch.device("cuda:0"))
             y, sr = sf.read(out_wav)
+
+            # 4) Source-activity anti-hallucination gate: keep +/-220ms around all real singing/breaths 100% untouched,
+            #    smoothly silence pure instrumental/dead gaps so diffusion never hallucinates phantom words/bleed!
+            hop_16 = 160  # 10ms
+            n_f = max(1, len(y_src_16k) // hop_16)
+            src_rms = np.array([
+                float(np.sqrt(np.mean(y_src_16k[i * hop_16 : (i + 1) * hop_16] ** 2) + 1e-12))
+                for i in range(n_f)
+            ], dtype=np.float64)
+            p90_s = float(np.percentile(src_rms, 90)) if len(src_rms) else 0.0
+            act = src_rms >= max(0.005, p90_s * 0.035)
+            f0_len = min(n_f, len(f0_raw))
+            if f0_len > 0:
+                act[:f0_len] |= (f0_raw[:f0_len] > 20.0)
+            act_dil = maximum_filter1d(act.astype(np.float64), size=45)  # +/-220ms padding
+            gate_100 = np.clip(gaussian_filter1d(act_dil, sigma=4.5), 0.0, 1.0)
+            gate_y = np.interp(np.linspace(0, len(gate_100) - 1, len(y)), np.arange(len(gate_100)), gate_100)
+            if y.ndim == 2:
+                y = y * gate_y[:, None]
+            else:
+                y = y * gate_y
+            duet_stats["gate_active_pct"] = round(float(100.0 * np.mean(gate_100 > 0.5)), 1)
+
             out_flac = tmp / "out.flac"
             sf.write(str(out_flac), y, sr, format="FLAC")
             return {
@@ -674,6 +697,20 @@ class YingMusicSvcService:
         }
 
 
+def _gauss1d_np(arr, sigma: float):
+    import numpy as np
+
+    a = np.asarray(arr, dtype=np.float64)
+    if len(a) < 3 or sigma <= 0.0:
+        return a.copy()
+    rad = max(1, int(round(3.5 * sigma)))
+    x = np.arange(-rad, rad + 1, dtype=np.float64)
+    k = np.exp(-0.5 * (x / sigma) ** 2)
+    k /= np.sum(k)
+    padded = np.pad(a, (rad, rad), mode="edge")
+    return np.convolve(padded, k, mode="valid")
+
+
 @app.cls(
     image=sep_image,
     gpu="L40S",
@@ -684,6 +721,8 @@ class YingMusicSvcService:
 )
 class RoFormerSepService:
     def _run_sep(self, audio_bytes: bytes, two_stage: bool = True) -> dict:
+        import numpy as np
+        import soundfile as sf
         from audio_separator.separator import Separator
 
         t0 = time.perf_counter()
@@ -704,33 +743,134 @@ class RoFormerSepService:
             full_vocal_p, bgm_p = None, None
             for p_str in files1:
                 p = Path(p_str) if Path(p_str).is_absolute() else (out1 / p_str)
-                if "(vocals)" in p.name.lower():
+                low = p.name.lower()
+                if "(instrumental)" in low:
+                    bgm_p = p
+                elif "(vocals)" in low:
                     full_vocal_p = p
-                else:
+                elif bgm_p is None:
                     bgm_p = p
 
             lead_bytes = full_vocal_p.read_bytes() if full_vocal_p else b""
             bgm_bytes = bgm_p.read_bytes() if bgm_p else b""
             back_bytes = b""
+            sep_stats = {"two_stage": bool(two_stage), "smart_blend": False}
+            full_rms_50hz_b64 = ""
 
-            if two_stage and full_vocal_p and full_vocal_p.exists():
-                out2 = tmp / "out2"
-                out2.mkdir(exist_ok=True)
-                sep2 = Separator(model_file_dir=str(model_dir), output_dir=str(out2), output_format="FLAC", use_autocast=True)
-                sep2.load_model(model_filename="mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt")
-                files2 = sep2.separate(str(full_vocal_p))
-                for p_str in files2:
-                    p = Path(p_str) if Path(p_str).is_absolute() else (out2 / p_str)
-                    if "(vocals)" in p.name.lower() or "(lead" in p.name.lower():
-                        lead_bytes = p.read_bytes()
-                    else:
-                        back_bytes = p.read_bytes()
+            if full_vocal_p and full_vocal_p.exists():
+                orig_audio, sr = sf.read(str(full_vocal_p), always_2d=True)
+                orig_mono = orig_audio.mean(axis=1).astype(np.float64)
+                # Export compact 50Hz (20ms) Stage 1 full-vocal RMS envelope (uint8 dB in [-60, 0]) for downstream QA gate
+                hop20 = max(1, int(round(0.02 * sr)))
+                n20 = max(1, len(orig_mono) // hop20)
+                rms20 = np.array([
+                    float(np.sqrt(np.mean(orig_mono[i * hop20 : (i + 1) * hop20] ** 2) + 1e-12))
+                    for i in range(n20)
+                ], dtype=np.float64)
+                db20 = np.clip(20.0 * np.log10(rms20 + 1e-12), -60.0, 0.0)
+                u8 = np.clip(np.round((db20 + 60.0) * (255.0 / 60.0)), 0, 255).astype(np.uint8)
+                full_rms_50hz_b64 = base64.b64encode(u8.tobytes()).decode("ascii")
+                sep_stats["sr"] = int(sr)
+                sep_stats["full_rms_frames"] = int(n20)
+
+                if two_stage:
+                    # CRITICAL: copy Stage 1 vocals to a clean filename WITHOUT "(Vocals)" so Stage 2 output stems
+                    # can be distinguished unambiguously by "(Vocals)" vs "(Instrumental)"!
+                    stage1_in = tmp / "stage1_vocal.flac"
+                    shutil.copyfile(str(full_vocal_p), str(stage1_in))
+                    out2 = tmp / "out2"
+                    out2.mkdir(exist_ok=True)
+                    sep2 = Separator(model_file_dir=str(model_dir), output_dir=str(out2), output_format="FLAC", use_autocast=True)
+                    sep2.load_model(model_filename="mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt")
+                    files2 = sep2.separate(str(stage1_in))
+
+                    kara_lead_p, kara_back_p = None, None
+                    names2 = []
+                    for p_str in files2:
+                        p = Path(p_str) if Path(p_str).is_absolute() else (out2 / p_str)
+                        names2.append(p.name)
+                        suffix = p.name.lower().replace(stage1_in.stem.lower(), "", 1)
+                        if "(instrumental)" in suffix or "(back" in suffix:
+                            kara_back_p = p
+                        elif "(vocals)" in suffix or "(lead" in suffix:
+                            kara_lead_p = p
+
+                    sep_stats["files2"] = names2
+                    if kara_lead_p and kara_lead_p.exists():
+                        lead_audio, _ = sf.read(str(kara_lead_p), always_2d=True)
+                        back_audio = sf.read(str(kara_back_p), always_2d=True)[0] if (kara_back_p and kara_back_p.exists()) else None
+                        N = min(len(orig_audio), len(lead_audio))
+                        if back_audio is not None:
+                            N = min(N, len(back_audio))
+                        orig_a = orig_audio[:N].astype(np.float32)
+                        lead_a = lead_audio[:N].astype(np.float32)
+                        if orig_a.shape[1] == 1 and lead_a.shape[1] == 2:
+                            orig_a = np.repeat(orig_a, 2, axis=1)
+                        elif lead_a.shape[1] == 1 and orig_a.shape[1] == 2:
+                            lead_a = np.repeat(lead_a, 2, axis=1)
+
+                        # Adaptive Energy-Ratio Smart Lead Blend (prevents Karaoke from wiping unison/group choruses & echoes!)
+                        hop40 = max(1, int(round(0.04 * sr)))
+                        nf = max(1, N // hop40)
+                        o_m = orig_a.mean(axis=1)
+                        l_m = lead_a.mean(axis=1)
+                        o_rms = np.array([float(np.sqrt(np.mean(o_m[i * hop40 : (i + 1) * hop40] ** 2) + 1e-12)) for i in range(nf)])
+                        l_rms = np.array([float(np.sqrt(np.mean(l_m[i * hop40 : (i + 1) * hop40] ** 2) + 1e-12)) for i in range(nf)])
+
+                        o_fast = _gauss1d_np(o_rms, 2.2)
+                        l_fast = _gauss1d_np(l_rms, 2.2)
+                        o_med = _gauss1d_np(o_rms, 6.0)
+                        l_med = _gauss1d_np(l_rms, 6.0)
+
+                        p90_o = float(np.percentile(o_med, 90)) if len(o_med) else 0.0
+                        active_th = max(0.007, p90_o * 0.06)
+                        is_sing = o_fast >= active_th
+
+                        ratio = np.minimum(l_fast / (o_fast + 1e-6), l_med / (o_med + 1e-6))
+                        # Keep pure Karaoke lead where ratio >= 0.70; smoothly crossfade to Stage 1 full_vocal when ratio drops <= 0.50!
+                        w_lead = np.clip((ratio - 0.50) / (0.70 - 0.50), 0.0, 1.0)
+                        # On pure instrumental silence, keep Karaoke lead (cleaner noise floor)
+                        w_lead = np.where(is_sing, w_lead, 1.0)
+                        w_lead = np.clip(_gauss1d_np(w_lead, 2.0), 0.0, 1.0)
+                        w_full = np.interp(np.linspace(0, nf - 1, N), np.arange(nf), w_lead).astype(np.float32)
+
+                        smart_lead = lead_a * w_full[:, None] + orig_a * (1.0 - w_full[:, None])
+                        smart_lead_p = tmp / "smart_lead.flac"
+                        sf.write(str(smart_lead_p), smart_lead, sr, format="FLAC")
+                        lead_bytes = smart_lead_p.read_bytes()
+
+                        backing_ratio = 0.0
+                        if back_audio is not None:
+                            back_a = back_audio[:N].astype(np.float32)
+                            if back_a.shape[1] == 1 and orig_a.shape[1] == 2:
+                                back_a = np.repeat(back_a, 2, axis=1)
+                            # Suppress backing stem on rescued frames so original chorus is never double-played!
+                            smart_back = back_a * w_full[:, None]
+                            smart_back_p = tmp / "smart_back.flac"
+                            sf.write(str(smart_back_p), smart_back, sr, format="FLAC")
+                            back_bytes = smart_back_p.read_bytes()
+                            backing_ratio = float(np.sqrt(np.mean(smart_back ** 2) + 1e-12) / (np.sqrt(np.mean(orig_a ** 2) + 1e-12)))
+
+                        s_m = smart_lead.mean(axis=1)
+                        s_rms = np.array([float(np.sqrt(np.mean(s_m[i * hop40 : (i + 1) * hop40] ** 2) + 1e-12)) for i in range(nf)])
+                        n_sing = int(np.sum(is_sing))
+                        sep_stats.update({
+                            "smart_blend": True,
+                            "sing_sec": round(n_sing * 0.04, 1),
+                            "karaoke_drop_pct": round(float(100.0 * np.mean(ratio[is_sing] < 0.50)), 1) if n_sing else 0.0,
+                            "rescue_pct": round(float(100.0 * np.mean(w_lead[is_sing] < 0.85)), 1) if n_sing else 0.0,
+                            "smart_coverage_pct": round(float(100.0 * np.mean(s_rms[is_sing] >= active_th * 0.65)), 1) if n_sing else 100.0,
+                            "avg_karaoke_weight": round(float(np.mean(w_lead[is_sing])), 2) if n_sing else 1.0,
+                            "backing_ratio": round(backing_ratio, 3),
+                        })
 
             sep_vol.commit()
             return {
                 "lead_bytes": lead_bytes,
                 "bgm_bytes": bgm_bytes,
                 "back_bytes": back_bytes,
+                "full_rms_50hz_b64": full_rms_50hz_b64,
+                "sep_stats": sep_stats,
                 "sec": round(time.perf_counter() - t0, 2),
             }
         finally:
@@ -751,5 +891,7 @@ class RoFormerSepService:
             "lead_b64": base64.b64encode(res["lead_bytes"]).decode("ascii"),
             "bgm_b64": base64.b64encode(res["bgm_bytes"]).decode("ascii"),
             "back_b64": base64.b64encode(res["back_bytes"]).decode("ascii") if res["back_bytes"] else "",
+            "full_rms_50hz_b64": res.get("full_rms_50hz_b64", ""),
+            "sep_stats": res.get("sep_stats", {}),
             "sec": res["sec"],
         }

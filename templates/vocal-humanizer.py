@@ -321,18 +321,28 @@ def separate_uvr_dereverb(vocal_path, out_dry_path,
     }
 
 
-def run_f0_qa_gate(rvc_vocal_path, orig_vocal_path, pitch_shift=0, sr=44100):
+def run_f0_qa_gate(rvc_vocal_path, orig_vocal_path, pitch_shift=0, sr=44100, stage1_rms_path=''):
     """
-    自动 F0 八度跳变/卡顿音质门禁（通用防回归：在成片投稿前自动拦截男低音塌陷与机械卡顿）：
-      - 对比 Pre-RVC 原主唱干声与 RVC 换声干声的 Praat F0 基频轨迹（折算 pitch_shift 半音）；
-      - 统计「严重八度偏离帧比例（|Δst| > 7st）」与「相对原唱新增的剧烈帧间跳变比例（>5st）」；
-      - 若严重偏离 >= 5.5% 或新增跳变 >= 4.0%，自动判定 passed=False 拦截不传 B 站。
+    自动 F0 八度跳变/卡顿 + 人声完整度音质门禁（通用防回归：自动拦截男低音塌陷、机械卡顿与副歌丢声）：
+      - 对比 Pre-RVC 原主唱干声与 RVC/SVC 换声干声的 Praat F0 基频轨迹（折算 pitch_shift 半音）；
+      - 对比 Stage 1 完整原人声（或 Pre-RVC 原人声）与换声成品的能量覆盖率，揪出任何 >=3s 丢声/副歌蒸发窗口；
+      - 若严重八度偏离 >= 4.5%、新增跳变 >= 3.5%、人声覆盖率 < 78% 或存在 >=4s 连续丢声窗口，自动判 FAIL。
     """
+    import base64
+
     rvc, _ = load_mono(rvc_vocal_path, sr)
     orig, _ = load_mono(orig_vocal_path, sr)
     n = min(len(rvc), len(orig))
     if n < sr:
-        return {'passed': True, 'octave_glitch_pct': 0.0, 'excess_jump_pct': 0.0, 'glitch_windows': [], 'summary': 'short_skip'}
+        return {
+            'passed': True,
+            'octave_glitch_pct': 0.0,
+            'excess_jump_pct': 0.0,
+            'vocal_coverage_pct': 100.0,
+            'glitch_windows': [],
+            'missing_windows': [],
+            'summary': 'short_skip',
+        }
     rvc = rvc[:n]
     orig = orig[:n]
 
@@ -347,15 +357,76 @@ def run_f0_qa_gate(rvc_vocal_path, orig_vocal_path, pitch_shift=0, sr=44100):
     f_o = f_o[:m_len]
     f_r = f_r[:m_len]
 
-    # 仅在双方均明显有声（能量高于全局 p85 的 14%）的帧上对比，忽略气声/静音底噪
+    # 20ms (50Hz) 能量包络：用于 F0 门限与「人声完整度/副歌丢声」双检
     hop = max(1, int(sr * 0.02))
     e_r = np.array([calc_rms(rvc[i * hop:min(n, (i + 1) * hop)]) for i in range(m_len)], dtype=np.float64)
-    e_th = max(0.010, float(np.percentile(e_r, 85)) * 0.14)
+    e_o = np.array([calc_rms(orig[i * hop:min(n, (i + 1) * hop)]) for i in range(m_len)], dtype=np.float64)
 
+    # 若传入 Modal Stage 1 (BS-RoFormer 未经 Karaoke 裁切) 的 50Hz 完整原人声包络，用它作覆盖率金标准！
+    e_ref = e_o
+    if stage1_rms_path and os.path.exists(stage1_rms_path):
+        try:
+            with open(stage1_rms_path, 'r', encoding='utf-8') as f:
+                s1 = json.load(f)
+            b64 = str(s1.get('full_rms_50hz_b64', '') or '').strip()
+            if b64:
+                u8 = np.frombuffer(base64.b64decode(b64), dtype=np.uint8).astype(np.float64)
+                if len(u8) >= 20:
+                    db = -60.0 + u8 * (60.0 / 255.0)
+                    lin = 10.0 ** (db / 20.0)
+                    e_ref = np.interp(np.linspace(0, len(lin) - 1, m_len), np.arange(len(lin)), lin)
+        except Exception:
+            e_ref = e_o
+
+    # 人声存活率 + 连续丢声窗口检测（彻底堵住“整段副歌蒸发却报 PASS”的漏洞！）
+    ref_p90 = float(np.percentile(e_ref, 90)) if len(e_ref) else 0.0
+    rvc_p90 = float(np.percentile(e_r, 90)) if len(e_r) else 0.0
+    ref_active = e_ref >= max(0.014, ref_p90 * 0.16)
+    rvc_active = e_r >= max(0.008, rvc_p90 * 0.10)
+    n_ref_active = int(np.sum(ref_active))
+    vocal_coverage_pct = float(100.0 * np.mean(rvc_active[ref_active])) if n_ref_active >= 25 else 100.0
+
+    missing_windows = []
+    if n_ref_active >= 25:
+        miss_win_f = int(3.0 / 0.02)
+        miss_stride_f = int(1.0 / 0.02)
+        for sf_i in range(0, m_len, miss_stride_f):
+            ef_i = min(m_len, sf_i + miss_win_f)
+            sl_ref = ref_active[sf_i:ef_i]
+            n_ra = int(np.sum(sl_ref))
+            if n_ra < int(0.55 * (ef_i - sf_i)) or n_ra < 45:
+                continue
+            sl_cov = float(100.0 * np.mean(rvc_active[sf_i:ef_i][sl_ref]))
+            if sl_cov < 28.0:
+                s_sec = int(round(sf_i * 0.02))
+                e_sec = int(round(ef_i * 0.02))
+                if missing_windows and s_sec <= missing_windows[-1]['end_sec']:
+                    missing_windows[-1]['end_sec'] = max(missing_windows[-1]['end_sec'], e_sec)
+                    missing_windows[-1]['cov_pct'] = min(missing_windows[-1]['cov_pct'], round(sl_cov, 1))
+                else:
+                    missing_windows.append({
+                        'start_sec': s_sec,
+                        'end_sec': e_sec,
+                        'cov_pct': round(sl_cov, 1),
+                    })
+    missing_windows = missing_windows[:10]
+    has_long_missing = any((w['end_sec'] - w['start_sec']) >= 4 for w in missing_windows)
+
+    e_th = max(0.010, float(np.percentile(e_r, 85)) * 0.14)
     both_voiced = (f_o > 75.0) & (f_r > 75.0) & (e_r >= e_th)
     n_voiced = int(np.sum(both_voiced))
     if n_voiced < 20:
-        return {'passed': True, 'octave_glitch_pct': 0.0, 'excess_jump_pct': 0.0, 'glitch_windows': [], 'summary': 'few_voiced_frames'}
+        cov_ok = (vocal_coverage_pct >= 78.0) and (not has_long_missing)
+        return {
+            'passed': bool(cov_ok),
+            'voiced_frames': n_voiced,
+            'octave_glitch_pct': 0.0,
+            'excess_jump_pct': 0.0,
+            'vocal_coverage_pct': round(vocal_coverage_pct, 1),
+            'glitch_windows': [],
+            'missing_windows': missing_windows,
+            'summary': f"{'PASS' if cov_ok else 'FAIL'} (few_voiced_frames, cov={vocal_coverage_pct:.1f}%, miss_wins={len(missing_windows)})",
+        }
 
     expected = f_o[both_voiced] * (2.0 ** (float(pitch_shift) / 12.0))
     signed_err_st = 12.0 * np.log2((f_r[both_voiced] + 1e-6) / (expected + 1e-6))
@@ -416,18 +487,27 @@ def run_f0_qa_gate(rvc_vocal_path, orig_vocal_path, pitch_shift=0, sr=44100):
                 })
     glitch_windows = raw_wins[:10]
 
-    passed = (octave_glitch_pct < 4.5) and (excess_jump_pct < 3.5)
+    passed = (octave_glitch_pct < 4.5) and (excess_jump_pct < 3.5) and (vocal_coverage_pct >= 78.0) and (not has_long_missing)
     win_hint = ''
     if glitch_windows:
         win_tags = ','.join(f"{w['start_sec']}-{w['end_sec']}s" for w in glitch_windows[:4])
-        win_hint = f" [{win_tags}]"
-    summary = f"{'PASS' if passed else 'FAIL'} (octave_glitch={octave_glitch_pct:.1f}%, excess_jump={excess_jump_pct:.1f}%, bad_wins={len(glitch_windows)}{win_hint})"
+        win_hint += f" [glitch:{win_tags}]"
+    if missing_windows:
+        m_tags = ','.join(f"{w['start_sec']}-{w['end_sec']}s" for w in missing_windows[:4])
+        win_hint += f" [missing:{m_tags}]"
+    summary = (
+        f"{'PASS' if passed else 'FAIL'} "
+        f"(cov={vocal_coverage_pct:.1f}%, octave_glitch={octave_glitch_pct:.1f}%, "
+        f"excess_jump={excess_jump_pct:.1f}%, bad_wins={len(glitch_windows)}, miss_wins={len(missing_windows)}{win_hint})"
+    )
     return {
         'passed': bool(passed),
         'voiced_frames': n_voiced,
+        'vocal_coverage_pct': round(vocal_coverage_pct, 1),
         'octave_glitch_pct': round(octave_glitch_pct, 2),
         'excess_jump_pct': round(excess_jump_pct, 2),
         'glitch_windows': glitch_windows,
+        'missing_windows': missing_windows,
         'summary': summary,
     }
 
@@ -1764,6 +1844,7 @@ def main():
     ap.add_argument('--uvr-model', default='/opt/qq-cover/models/UVR_MDXNET_KARA_2.onnx', help='UVR MDX-Net Karaoke ONNX 模型路径')
     ap.add_argument('--dereverb-model', default='/opt/qq-cover/models/Reverb_HQ_By_FoxJoy.onnx', help='UVR MDX-Net FoxJoy De-Reverb ONNX 模型路径')
     ap.add_argument('--pitch-shift', type=float, default=0.0, help='qa_check 模式：RVC 移调半音数（用于精确对比 F0 轨迹）')
+    ap.add_argument('--stage1-rms', default='', help='qa_check 模式：可选 Stage 1 完整原人声 50Hz RMS 包络 JSON 路径（防止 Karaoke 删副歌却误报 PASS）')
     ap.add_argument('--high-vocal', default='', help='可选高音甜区换声 WAV（自动与主轨在 >465Hz 处无痕融合，根治飙高音破音）')
     ap.add_argument('--orig-vocal', default='', help='可选 Demucs 原唱立体声人声 WAV（或 qa_check 模式下的 Pre-RVC 参考干声）')
     ap.add_argument('--inst', default='', help='可选伴奏 WAV 路径')
@@ -1832,7 +1913,7 @@ def main():
 
     if args.stage == 'qa_check':
         ref_v = args.orig_vocal or args.vocal
-        info = run_f0_qa_gate(args.vocal, ref_v, pitch_shift=args.pitch_shift, sr=sr)
+        info = run_f0_qa_gate(args.vocal, ref_v, pitch_shift=args.pitch_shift, sr=sr, stage1_rms_path=args.stage1_rms)
         print(json.dumps(info, ensure_ascii=False))
         return
 

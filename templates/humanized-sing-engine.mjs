@@ -270,7 +270,7 @@ export async function separateStemsWithModalRoformer(clipWav, workDir, { twoStag
   await Promise.all(tasks);
   const st = data.sep_stats || {};
   const stHint = st.smart_blend
-    ? `, smart(drop=${st.karaoke_drop_pct ?? '?'}%, rescue=${st.rescue_pct ?? '?'}%, cov=${st.smart_coverage_pct ?? '?'}%, w=${st.avg_karaoke_weight ?? '?'})`
+    ? `, smart(drop=${st.karaoke_drop_pct ?? '?'}%, rescue=${st.rescue_pct ?? '?'}%, cov=${st.smart_coverage_pct ?? '?'}%, bleed_cut=${st.bleed_muted_sec ?? 0}s)`
     : '';
   log(`[sing-engine] ✅ Modal RoFormer 分离完成 (gpu=${data.sec || '?'}s, total=${res.elapsedSec.toFixed(1)}s, dl=${(res.downloadBytes / 1048576).toFixed(1)}MB, via=${res.viaProxy ? 'proxy' : 'direct'}, lead+bgm${backWav ? '+back' : ''}${stHint})`);
   return { leadWav, bgmWav, backWav, stage1RmsPath, sepStats: st };

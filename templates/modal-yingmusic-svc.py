@@ -212,6 +212,32 @@ def _despike_octave_glitches(idx, midi_raw):
                     diff = rmed - nmed
                     if 9.2 <= abs(diff) <= 16.0:
                         seg[run] += round(-diff / 12.0) * 12.0
+
+        # Pass 2: Catch isolated <=140ms V-shaped 2-part harmony dips (4.8..8.5st) inside a single sustained vowel
+        # where both left and right neighbors sit on the same melody note (|lmed - rmed_r| <= 3.5st).
+        jpos2 = np.where(np.abs(np.diff(seg)) >= 4.5)[0] + 1
+        if len(jpos2) >= 2:
+            runs2 = np.split(np.arange(L), jpos2)
+            for r_i in range(1, len(runs2) - 1):
+                run = runs2[r_i]
+                dur_frames = idx[isl[run[-1]]] - idx[isl[run[0]]] + 1
+                if dur_frames > 14:
+                    continue
+                l_seg = seg[runs2[r_i - 1][-min(6, len(runs2[r_i - 1])) :]]
+                r_seg = seg[runs2[r_i + 1][: min(6, len(runs2[r_i + 1]))]]
+                if len(l_seg) < 3 or len(r_seg) < 3:
+                    continue
+                lmed = float(np.median(l_seg))
+                rmed_r = float(np.median(r_seg))
+                if abs(lmed - rmed_r) <= 3.5:
+                    rmed = float(np.median(seg[run]))
+                    target = 0.5 * (lmed + rmed_r)
+                    diff = rmed - target
+                    if 4.8 <= abs(diff) < 8.5 and (
+                        (rmed < lmed - 4.2 and rmed < rmed_r - 4.2)
+                        or (rmed > lmed + 4.2 and rmed > rmed_r + 4.2)
+                    ):
+                        seg[run] = np.linspace(lmed, rmed_r, len(run))
         m[isl] = seg
     return m
 
@@ -635,7 +661,7 @@ class YingMusicSvcService:
             y, sr = sf.read(out_wav)
 
             # 4) Source-activity anti-hallucination gate: keep +/-220ms around all real singing/breaths 100% untouched,
-            #    smoothly silence pure instrumental/dead gaps so diffusion never hallucinates phantom words/bleed!
+            #    reject isolated weak sub-160ms instrumental bleed blips, and smoothly silence pure instrumental gaps!
             hop_16 = 160  # 10ms
             n_f = max(1, len(y_src_16k) // hop_16)
             src_rms = np.array([
@@ -643,10 +669,24 @@ class YingMusicSvcService:
                 for i in range(n_f)
             ], dtype=np.float64)
             p90_s = float(np.percentile(src_rms, 90)) if len(src_rms) else 0.0
-            act = src_rms >= max(0.005, p90_s * 0.035)
+            rms_th = max(0.010, p90_s * 0.060)
+            act = src_rms >= rms_th
             f0_len = min(n_f, len(f0_raw))
             if f0_len > 0:
-                act[:f0_len] |= (f0_raw[:f0_len] > 20.0)
+                # Only let F0 open the gate when energy is also above a reasonable floor (prevents -45dB pipa harmonics opening gate!)
+                act[:f0_len] |= ((f0_raw[:f0_len] > 20.0) & (src_rms[:f0_len] >= max(0.008, p90_s * 0.045)))
+            # Reject isolated ultra-short (<160ms) weak blips surrounded by silence
+            i = 0
+            while i < n_f:
+                if act[i]:
+                    j = i
+                    while j < n_f and act[j]:
+                        j += 1
+                    if (j - i) < 16 and float(np.max(src_rms[i:j])) < max(0.025, p90_s * 0.22):
+                        act[i:j] = False
+                    i = j
+                else:
+                    i += 1
             act_dil = maximum_filter1d(act.astype(np.float64), size=45)  # +/-220ms padding
             gate_100 = np.clip(gaussian_filter1d(act_dil, sigma=4.5), 0.0, 1.0)
             gate_y = np.interp(np.linspace(0, len(gate_100) - 1, len(y)), np.arange(len(gate_100)), gate_100)
@@ -835,6 +875,50 @@ class RoFormerSepService:
                         w_full = np.interp(np.linspace(0, nf - 1, N), np.arange(nf), w_lead).astype(np.float32)
 
                         smart_lead = lead_a * w_full[:, None] + orig_a * (1.0 - w_full[:, None])
+
+                        # Universal VBR (Vocal-to-BGM Ratio) Instrumental-Bleed Gate:
+                        # Eliminates faint pipa/erhu/dizi/violin bends leaked by BS-RoFormer during pure instrumental solos
+                        # (e.g., -41dB VBR=0.06 blips that YingMusic-SVC would otherwise amplify into phantom shouts!).
+                        bleed_muted_sec = 0.0
+                        if bgm_p and bgm_p.exists():
+                            bgm_audio, _ = sf.read(str(bgm_p), always_2d=True)
+                            b_m = bgm_audio[:N].mean(axis=1).astype(np.float64)
+                            if len(b_m) < N:
+                                b_m = np.pad(b_m, (0, N - len(b_m)))
+                            s_m0 = smart_lead.mean(axis=1).astype(np.float64)
+                            s_rms0 = np.array([float(np.sqrt(np.mean(s_m0[i * hop40 : (i + 1) * hop40] ** 2) + 1e-12)) for i in range(nf)])
+                            b_rms0 = np.array([float(np.sqrt(np.mean(b_m[i * hop40 : (i + 1) * hop40] ** 2) + 1e-12)) for i in range(nf)])
+                            s_fast0 = _gauss1d_np(s_rms0, 1.5)
+                            s_med0 = _gauss1d_np(s_rms0, 4.0)
+                            b_med0 = _gauss1d_np(b_rms0, 3.0)
+                            vbr0 = s_med0 / (b_med0 + 1e-6)
+                            p90_sm = float(np.percentile(s_med0, 90)) if len(s_med0) else 0.0
+
+                            real_vox = (s_fast0 >= max(0.014, p90_sm * 0.09)) & (
+                                (vbr0 >= 0.14) | (s_med0 >= max(0.032, p90_sm * 0.22))
+                            )
+                            # Reject isolated short (<240ms) low-VBR instrumental twang islands
+                            ii = 0
+                            while ii < nf:
+                                if real_vox[ii]:
+                                    jj = ii
+                                    while jj < nf and real_vox[jj]:
+                                        jj += 1
+                                    if (jj - ii) < 6 and float(np.max(vbr0[ii:jj])) < 0.25 and float(np.max(s_fast0[ii:jj])) < max(0.032, p90_sm * 0.25):
+                                        real_vox[ii:jj] = False
+                                    ii = jj
+                                else:
+                                    ii += 1
+                            # Dilate +/-240ms (6 frames) so breaths, soft onsets, and tails around real singing stay 100% intact
+                            dil = real_vox.copy()
+                            for off in range(1, 7):
+                                dil[off:] |= real_vox[:-off]
+                                dil[:-off] |= real_vox[off:]
+                            bleed_gate_f = np.clip(_gauss1d_np(dil.astype(np.float64), 2.0), 0.0, 1.0)
+                            bleed_muted_sec = round(float(np.sum((s_rms0 >= 0.005) & (bleed_gate_f < 0.25))) * 0.04, 2)
+                            bleed_gate = np.interp(np.linspace(0, nf - 1, N), np.arange(nf), bleed_gate_f).astype(np.float32)
+                            smart_lead = smart_lead * bleed_gate[:, None]
+
                         smart_lead_p = tmp / "smart_lead.flac"
                         sf.write(str(smart_lead_p), smart_lead, sr, format="FLAC")
                         lead_bytes = smart_lead_p.read_bytes()
@@ -861,6 +945,7 @@ class RoFormerSepService:
                             "rescue_pct": round(float(100.0 * np.mean(w_lead[is_sing] < 0.85)), 1) if n_sing else 0.0,
                             "smart_coverage_pct": round(float(100.0 * np.mean(s_rms[is_sing] >= active_th * 0.65)), 1) if n_sing else 100.0,
                             "avg_karaoke_weight": round(float(np.mean(w_lead[is_sing])), 2) if n_sing else 1.0,
+                            "bleed_muted_sec": bleed_muted_sec,
                             "backing_ratio": round(backing_ratio, 3),
                         })
 

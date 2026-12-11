@@ -786,6 +786,7 @@ sheet.save(${JSON.stringify(colOut)}, quality=84)
           cur.meta = {
             ...(cur.meta || {}),
             ...(meta.meta || {}),
+            videoFallbackReason: meta.meta?.videoFallbackReason || '',
             sceneCount: cur.assets.scenes.length || Number(meta.meta?.sceneCount) || targetSceneCount,
             titleCandidates: Array.isArray(meta.meta?.titleCandidates) && meta.meta.titleCandidates.length
               ? meta.meta.titleCandidates

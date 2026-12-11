@@ -82,7 +82,7 @@ async function notifyOwnerQQ(event) {
       method: 'POST',
       headers,
       body: JSON.stringify(event),
-      signal: AbortSignal.timeout(120000),
+      signal: AbortSignal.timeout(300000),
     });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');

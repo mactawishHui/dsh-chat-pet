@@ -1111,7 +1111,7 @@ function startProduceJob({
             });
           }
         }
-        // 24/7 主动推送成片审看包（封面 + 8 幕拼图 + 可播放预览视频/音频）到主人 QQ 私聊
+        // 24/7 主动推送成片审看包（封面 + 分镜拼图 + 可播放预览视频 + 拟定标题候选/标签）到主人 QQ 私聊
         const qSnap = loadQueue();
         notifyOwnerQQ({
           kind: 'draft_ready',
@@ -1119,12 +1119,15 @@ function startProduceJob({
           song: draft.meta?.song || cleanName,
           artist: draft.meta?.artist || job.artist || '',
           title: draft.title,
+          titleCandidates: draft.meta?.titleCandidates || [],
+          tags: draft.tags || [],
           durationSec: draft.meta?.durationSec || 0,
           requestedBy: draft.requestedBy || '',
           audioQa: qa,
           qaFailed,
           videoModeUsed: draft.meta?.videoModeUsed || 'exquisite_image',
           videoFallbackReason: draft.meta?.videoFallbackReason || '',
+          sceneCount: (draft.assets?.scenes || []).length || Number(draft.meta?.sceneCount) || 12,
           animatedSceneCount: Number(draft.meta?.animatedSceneCount) || 0,
           autoScheduledInfo,
           reserveCount: countReadyStorybookReserve(),
@@ -2301,7 +2304,7 @@ const server = http.createServer(async (req, res) => {
         mode: body.mode || 'studio_mv',
         level: body.level || 'studio',
         requestedBy: String(body.requestedBy || '').trim(),
-        titleHook: String(body.titleHook || '').trim(),
+        titleHook: String(body.titleHook || preset?.titleHook || '').trim(),
         coverHook: String(body.coverHook || '').trim(),
         skipCache: Boolean(body.skipCache),
         drawCover: true,
@@ -2501,17 +2504,38 @@ const server = http.createServer(async (req, res) => {
         const drafts = loadDrafts();
         const cur = drafts.find((d) => d.id === id);
         if (!cur) return sendJson(res, { ok: false, error: '草稿不存在' }, 404);
-        if (body.title !== undefined) cur.title = String(body.title).trim().slice(0, 80);
+        if (body.title !== undefined) {
+          const nextTitle = String(body.title).trim().slice(0, 80);
+          if (nextTitle) {
+            cur.title = nextTitle;
+            cur.meta = { ...(cur.meta || {}), titleLockedByOwner: true, titleIsAutoPlaceholder: false };
+          }
+        }
         if (body.desc !== undefined) cur.desc = String(body.desc).trim().slice(0, 1800);
         if (body.dynamic !== undefined) cur.dynamic = String(body.dynamic).trim().slice(0, 230);
         if (body.firstComment !== undefined) cur.firstComment = String(body.firstComment).trim().slice(0, 220);
         if (body.tags !== undefined) {
           cur.tags = (Array.isArray(body.tags) ? body.tags : String(body.tags).split(/[,，]/))
-            .map((t) => String(t || '').trim()).filter(Boolean).slice(0, 10);
+            .map((t) => String(t || '').replace(/^[#＃\s]+|[#＃\s]+$/g, '').trim()).filter(Boolean).slice(0, 10);
         }
         if (Number.isFinite(Number(body.tid))) cur.tid = Number(body.tid);
         cur.updatedAt = new Date().toISOString();
         saveDrafts(drafts);
+        // 同步写回 .bili.json 保持一致
+        if (cur.assets?.metaFile && fs.existsSync(cur.assets.metaFile)) {
+          try {
+            const m = readJsonSafe(cur.assets.metaFile, null);
+            if (m) {
+              m.title = cur.title;
+              m.desc = cur.desc;
+              m.dynamic = cur.dynamic;
+              m.firstComment = cur.firstComment;
+              m.tags = cur.tags;
+              m.tid = cur.tid;
+              fs.writeFileSync(cur.assets.metaFile, JSON.stringify(m, null, 2) + '\n', 'utf8');
+            }
+          } catch {}
+        }
         return sendJson(res, { ok: true, draft: cur });
       }
       if (act === 'reject') {

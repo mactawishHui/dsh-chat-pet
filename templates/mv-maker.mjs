@@ -29,7 +29,7 @@ import {
   formatLrc,
   parseLrc,
 } from './humanized-sing-engine.mjs';
-import { animateScenesWithAgnes, generateImageWithAgnes } from './agnes-video-client.mjs';
+import { animateScenesWithAgnes, generateImageWithAgnes, readAgnesApiKey } from './agnes-video-client.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -91,9 +91,36 @@ const DEFAULTS = {
   cleanCinema: process.env.MV_CLEAN_CINEMA !== 'false', // 默认开启纯净电影画幅（无红框/无128K黑条）
   spokenFraming: process.env.MV_SPOKEN_FRAMING === 'true', // 默认关闭开头口播（紧跟《琵琶曲》基准：0秒直接进纯净音乐与画面，可按需开启）
   coverLayout: process.env.MV_COVER_LAYOUT || 'minimal', // 默认极简电影海报封面
+  sceneCount: Math.max(3, Math.min(12, Number(process.env.MV_SCENE_COUNT || 12))), // 对齐《琵琶曲》12幕旗舰基准
+  recommendationsFile: process.env.SONG_RECOMMENDATIONS_FILE || path.join(__dirname, 'song-recommendations.json'),
   refLeadImage: process.env.MV_REF_LEAD_IMAGE || '/opt/qq-cover/ref_xiaojingjing_face.jpg', // 可选主角锁脸母图
   imageOutDir: process.env.MV_IMAGE_OUT_DIR || (fs.existsSync('/opt/qq-bridge/audio/images') ? '/opt/qq-bridge/audio/images' : path.join(os.tmpdir(), 'dsh-mv-scenes')),
 };
+
+function normalizeSongLookupKey(s = '') {
+  return String(s || '').replace(/[《》「」『』""''（）()\s·\-_—]/g, '').toLowerCase();
+}
+
+function lookupSongPreset(songName = '') {
+  const key = normalizeSongLookupKey(songName);
+  if (!key) return null;
+  try {
+    if (!fs.existsSync(DEFAULTS.recommendationsFile)) return null;
+    const raw = JSON.parse(fs.readFileSync(DEFAULTS.recommendationsFile, 'utf8'));
+    const all = [
+      ...(Array.isArray(raw?.pools?.meme) ? raw.pools.meme : []),
+      ...(Array.isArray(raw?.pools?.comfort) ? raw.pools.comfort : []),
+    ];
+    return all.find((x) => normalizeSongLookupKey(x?.song || '') === key)
+      || all.find((x) => {
+        const k = normalizeSongLookupKey(x?.song || '');
+        return k && (k.includes(key) || key.includes(k));
+      })
+      || null;
+  } catch {
+    return null;
+  }
+}
 
 function readDashscopeKey() {
   if (process.env.DASHSCOPE_API_KEY) return process.env.DASHSCOPE_API_KEY.trim();
@@ -163,12 +190,12 @@ async function callDraw16x9(prompt, { style = 'none', hasHero = false, log = con
     const agnesOut = path.join(DEFAULTS.imageOutDir, `agnes-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.jpg`);
     const refImg = hasHero && DEFAULTS.refLeadImage && fs.existsSync(DEFAULTS.refLeadImage) ? DEFAULTS.refLeadImage : '';
     const agnesPrompt = [
-      '2D theatrical Japanese-Chinese anime film still, thin crisp dark ink contour lines, 2-to-3-step luminous cel shading, rich poetic atmospheric lighting, full-bleed 16:9 widescreen.',
+      '2D theatrical Japanese-Chinese anime film still (Kyoto Animation / Makoto Shinkai quality), thin crisp dark ink contour lines, 2-to-3-step luminous cel shading, rich poetic atmospheric lighting, dense lush 3-layer background depth (detailed foreground framing + rich midground architecture/foliage/props + atmospheric far distance), full-bleed 16:9 widescreen.',
       refImg
         ? 'INHERIT FROM Image 1 ONLY the anime girl face shape, vivid sapphire-blue eyes, sky-blue gradient hair, light-blue whale-fin ears, and crisp 2D anime cel style (STRICTLY DO NOT INHERIT Image 1 clothes, desk, hoodie, or background!).'
         : '',
-      String(prompt || '').slice(0, 1200),
-      'STRICT EXCLUSION: NOT photorealistic, NOT live-action, NOT 3D plastic CG, strictly CLOSED LIPS (never open mouth singing), NO instrument-playing close-up hands, NO text, NO letters, NO numbers, NO watermarks, NO borders, NO red boxes, wholesome all-ages eye-level framing.',
+      String(prompt || '').slice(0, 1250),
+      'STRICT EXCLUSION: NOT photorealistic, NOT live-action, NOT 3D plastic CG, NEVER empty blank gray/white fog background, NEVER lone dead twigs or bare empty minimal canvas, strictly CLOSED LIPS (never open mouth singing), NO instrument-playing close-up hands, NO barefoot (always proper footwear or full-length skirt), NO written calligraphy/text/letters/numbers on paper, scrolls, lanterns, or signs, NO watermarks, NO borders, NO red boxes, wholesome all-ages eye-level framing.',
     ].filter(Boolean).join(' ');
     const got = await generateImageWithAgnes({
       prompt: agnesPrompt,
@@ -191,7 +218,7 @@ async function callDraw16x9(prompt, { style = 'none', hasHero = false, log = con
       prompt: String(prompt || '').slice(0, 780),
       style: style || 'none',
       size: '1280*720',
-      negative: '文字, 汉字, 日文, 英文, 字母, 数字, 水印, 签名, 边框, 黑边, 上下黑边, 猫耳, 兽耳, 丑陋, 畸形手, 多余肢体, 低画质, 模糊, 3D塑料感, 低角度仰拍, 仰视裙底, 裙底, 走光, 内衣, 内裤, 胖次, 暴露, 性感, 擦边, 色情引导, 赤脚, 裸足, 盘腿坐, 抱膝坐, 秋千, 坐姿抬腿, NSFW, upskirt, panty shot, low angle from below, underwear, lingerie, suggestive pose, barefoot, knees up, sitting on swing',
+      negative: '文字, 汉字, 书法字, 日文, 英文, 字母, 数字, 水印, 签名, 边框, 黑边, 上下黑边, 大片空白背景, 纯色灰雾背景, 枯树枝, 猫耳, 兽耳, 丑陋, 畸形手, 多余肢体, 低画质, 模糊, 3D塑料感, 低角度仰拍, 仰视裙底, 裙底, 走光, 内衣, 内裤, 胖次, 暴露, 性感, 擦边, 色情引导, 赤脚, 裸足, 盘腿坐, 抱膝坐, 秋千, 坐姿抬腿, NSFW, upskirt, panty shot, low angle from below, underwear, lingerie, suggestive pose, barefoot, knees up, sitting on swing',
     }),
     signal: AbortSignal.timeout(180000),
   });
@@ -203,14 +230,16 @@ async function callDraw16x9(prompt, { style = 'none', hasHero = false, log = con
 }
 
 async function generateAlbumCover({ title, artist = '', original = false, style = 'none', moodHint = '', songMood = '', log = console.error }) {
-  const moodKey = SONG_MOOD_PROFILES[songMood] ? songMood : inferSongMood({ title, artist, moodHint });
+  const preset = lookupSongPreset(title);
+  const fullHint = [moodHint, preset?.mvConcept].filter(Boolean).join('；');
+  const moodKey = SONG_MOOD_PROFILES[songMood] ? songMood : inferSongMood({ title, artist, moodHint: fullHint });
   const moodProf = SONG_MOOD_PROFILES[moodKey];
   const prompt = [
-    '精致日系剧场版动画电影海报插画，16:9 宽屏满幅构图，光影细腻通透。',
-    `画面右侧三分之一位置是一位可爱的动漫少女（${BIG_FAT_FISH_DNA}），${moodProf.visualActing}，根据本首歌世界观穿着高度契合歌曲氛围的精致服饰，静静凝望远方（严格闭唇不张嘴唱歌）。`,
+    '精致日系剧场版动画电影海报插画（京阿尼与新海诚电影级光影质感），16:9 宽屏满幅构图，画面饱满富有三层景深层次。',
+    `画面右侧三分之一位置是一位可爱的动漫少女（${BIG_FAT_FISH_DNA}），${moodProf.visualActing}，根据本首歌世界观穿着高度契合歌曲氛围的精致服饰，静静凝望远方（严格闭唇不张嘴唱歌，严禁赤脚）。`,
     `整体场景、色调与道具意象必须 100% 专属定制于歌曲《${title}》${artist ? `（${artist}）` : ''}的${original ? '原创单曲' : '翻唱单曲'}灵魂`,
-    moodHint ? `：${moodHint}` : '（切忌千篇一律套用雪夜红梅/天空巨鲸等陈旧套路，必须紧扣歌名意象原创画面！）',
-    '。画面左侧三分之一区域保持干净深邃的暗调背景留白便于排版极简电影标题。边缘满幅无边框，严禁出现任何文字、字母、数字、水印或红框。',
+    fullHint ? `：${fullHint}` : '（必须紧扣歌名意象原创饱满华丽的场景，切忌空旷枯枝或单调纯色灰底！）',
+    '。画面左侧三分之一保留柔和较暗的环境景深（如阴影亭檐、幽深花枝、远山夜色或微光灯影）以清晰衬托极简封面标题，绝非一片空白灰雾。边缘满幅无边框，严禁出现任何文字、书法字、字母、数字、水印或红框。',
   ].join('');
   log(`[mv-maker] 🎨 绘制《${title}》16:9 专属主视觉（情绪戏路：${moodProf.label}）…`);
   const file = await callDraw16x9(prompt, { style, hasHero: true, log });
@@ -219,9 +248,9 @@ async function generateAlbumCover({ title, artist = '', original = false, style 
 }
 
 /**
- * 「反套路 · 一歌一世界」歌曲专属美术圣经与剧情动画分镜导演：
- * 先为当前歌曲定制独一无二的美术风格、配色、服化道与完整剧情弧光，再输出每幕静态分镜(image) + 动画导演运镜(motion)，
- * 彻底杜绝「不同歌换皮套同一套雪夜红梅/书房烛台/天上巨鲸模板」的审美疲劳！
+ * 「《琵琶曲》12 幕旗舰基准 × 反空洞三层景深 × 一歌一世界」歌曲专属美术圣经与动画分镜导演：
+ * 先为当前歌曲定制独一无二且饱满唯美的美术世界观、配色、服化道与 12 幕起承转合分镜，
+ * 再用 Agnes 2K 单路礼貌串行绘制（零 429 回退失真），彻底杜绝「画面空洞/孤枝灰雾/画风撕裂」！
  */
 async function generateStoryboardScenes({
   title,
@@ -230,25 +259,32 @@ async function generateStoryboardScenes({
   moodHint = '',
   lrcPath = '',
   songMood = '',
-  count = 8,
+  count = DEFAULTS.sceneCount,
   style = 'none',
   log = console.error,
 }) {
-  const n = Math.max(3, Math.min(12, Number(count) || 8));
+  const n = Math.max(3, Math.min(12, Number(count) || DEFAULTS.sceneCount));
+  const preset = lookupSongPreset(title);
+  const effectiveMoodHint = [
+    String(moodHint || '').trim(),
+    preset?.memeOrigin ? `歌曲热梗出处：${preset.memeOrigin}` : '',
+    !moodHint && preset?.mvConcept ? `推荐视觉意象：${preset.mvConcept}` : '',
+  ].filter(Boolean).join('；');
+
   let lyricSnippet = '';
   try {
     if (lrcPath && fs.existsSync(lrcPath)) {
-      lyricSnippet = fs.readFileSync(lrcPath, 'utf8').replace(/\[\d{2}:\d{2}(?:\.\d+)?\]/g, '').slice(0, 750);
+      lyricSnippet = fs.readFileSync(lrcPath, 'utf8').replace(/\[\d{2}:\d{2}(?:\.\d+)?\]/g, '').slice(0, 900);
     }
   } catch {}
-  const moodKey = SONG_MOOD_PROFILES[songMood] ? songMood : inferSongMood({ title, artist, moodHint, lyricSnippet });
+  const moodKey = SONG_MOOD_PROFILES[songMood] ? songMood : inferSongMood({ title, artist, moodHint: effectiveMoodHint, lyricSnippet });
   const moodProf = SONG_MOOD_PROFILES[moodKey];
 
   let artBible = {
-    artStyle: '精致剧场版动画电影画风，光影层次丰富、质感细腻',
-    palette: '契合本曲情绪的专属电影配色',
-    outfit: '契合本曲时代与氛围的精致日常或主题服饰',
-    storyArc: `围绕《${title}》歌词意象展开的起承转合剧情短片`,
+    artStyle: '京阿尼 × 新海诚剧场版动画电影画风，精细清晰深墨勾线，清澈通透赛璐璐厚涂光影，色彩华美饱满',
+    palette: '契合本曲情绪与季节的明暗层次丰富的电影主辅配色',
+    outfit: '契合本曲时代与氛围的精致主题服饰（配得体鞋袜或垂坠长裙，保留海蓝长发与小鲸鱼耳饰鲸尾特征）',
+    storyArc: `围绕《${title}》歌词意象与情感递进展开的 ${n} 幕唯美诗意动态绘本`,
   };
   let plannedScenes = [];
 
@@ -256,33 +292,39 @@ async function generateStoryboardScenes({
   if (key) {
     try {
       const ask = [
-        `你现在是独立动画短片导演 + 美术总监，要为歌曲《${title}》${artist ? `（原唱：${artist}）` : ''}策划一部 ${n} 幕「有真正剧情弧光与独特视觉世界观」的 16:9 动画 MV！`,
-        moodHint ? `歌曲梗/氛围/主题提示：${moodHint}` : '',
+        `你现在是顶级剧场版动画导演 + 美术总监，要为歌曲《${title}》${artist ? `（原唱：${artist}）` : ''}策划一部严格 ${n} 幕的 16:9 高质感诗意动态 MV（对标《琵琶曲》12幕旗舰审美水准）！`,
+        effectiveMoodHint ? `歌曲梗与专属氛围提示：${effectiveMoodHint}` : '',
         lyricSnippet ? `歌词节选：\n${lyricSnippet}` : '',
         '',
-        '【核心铁律 — 《琵琶曲》黄金基准 × 一歌一世界防雷同】',
-        '1. 严禁千篇一律套用旧模板意象！绝对不要把上一首歌的「雪夜红梅」「木格古窗」「书房烛台」「天空漂浮巨鲸」「每幕都抱着乐器」生搬硬套到别的歌里！必须根据本首歌的歌名、歌词、时代、季节和梗出处，定制一眼就能区分开的专属场景、服化道与配色（例如：夏日海边旧电车与积雨云 / 江南烟雨青石桥油纸伞 / 敦煌大漠落日星河 / 校园夕阳天台微风 / 赛博雨夜便利店霓虹 / 暖光木屋秋叶飘雪等）；',
-        `2. 全片采用最受观众好评的「动静结合诗意绘本」节奏（${n} 幕）：第 1 幕为主角极简海报级主视觉（主角偏右、左侧三分之一留干净暗调空间排版歌名），中间穿插 2~3 幕高质感纯风景/静物微动态空镜（hasHero: false，如摇曳花枝、水面涟漪、袅袅茶烟、升空花灯、雨打青瓦、流动云海）+ 3~4 幕主角融于意境的柔美中远景，最后 1 幕为温暖治愈的收尾镜头（可为 Q 版或温馨回眸）；`,
-        '3. 严禁画任何角色张嘴唱歌、严禁画特写拨弦/弹奏乐器的手、严禁每幕都抱着同一件乐器、严禁出现任何文字/字幕/水印/红框；全年龄健康构图，平视或微俯视视角，严禁低角度仰拍或擦边元素；',
-        '4. 为每一幕同时写出：中文静态关键帧画面描述 image（55~90字，具象到地点、光影、道具、构图景别、主角自然安静姿态），以及英文轻柔动画导演指令 motion（25~40英文词，紧扣《琵琶曲》级轻柔静谧动感：发丝/衣袖/鲸尾随微风轻飘、花瓣/雨丝/雪花/水波/茶香/烛火/灯笼/流云柔和流动、镜头极缓呼吸感推进，严禁剧烈摇晃或物体变形，严格遵守 closed lips / never singing / rigid undeformed props）。',
+        '【不可违背的 6 条视觉与动态铁律】',
+        '1. 【一歌一世界，饱满唯美】必须紧扣本首歌的歌名、歌词、季节、时代和热梗出处，量身定制一眼可辨的专属世界观、建筑环境、服化道与光影配色（切忌把别的歌的雪夜红梅/天空巨鲸硬套到春日轻快曲目上）。',
+        '2. 【绝对禁止空洞极简/灰雾荒芜画面 — 反空洞铁律】严禁设计任何“大片纯色留白”“苍白灰雾”“濒死枯树”“孤零零一根花枝/三颗花苞”“只有两片叶子的小嫩芽”等单调寒酸空洞构图！每一幕（包含第 1 幕封面与 2~3 幕空镜）都必须拥有【三层电影级饱满景深】：前景框景（盛开花枝/垂柳/雕花廊柱/石桥栏杆/暖光窗棂）+ 丰富中景主体（精致亭台水榭、小桥流水画舫、茶席灯影或融于景致中的主角小鲸鲸）+ 层次分明的远景空间（远山、云霞、飞檐层楼、漫天花瓣或波光水影）！',
+        `3. 【${n} 幕动静黄金节奏】严格输出满 ${n} 幕（不得少于 ${n} 幕）：`,
+        '   - 第 1 幕（封面主视觉，hasHero: true）：华丽电影海报级广角构图，小鲸鲸位于画面右侧三分之一处温婉回眸/静立；画面左侧三分之一保留【有精致环境细节但光线略暗的景深空间】（如阴影廊檐、深色花枝剪影、远景暗调园林，绝不是大片空白灰底），以清晰衬托极简封面歌名！',
+        '   - 中间各幕（第 2 ~ 第 ' + (n - 1) + ' 幕）：按歌词情绪起承转合推进，穿插 2~3 幕极具画面美感与丰富细节的纯风景/静物微动态空镜（hasHero: false，例如：春阳微风吹拂满岸桃花垂柳与碧波石桥、古亭雕花窗畔热茶袅袅与花瓣落水、暮色雨巷暖灯倒映青石水洼、千灯升空映水阁等）+ 其余为主角融于不同精致场景的柔美远/中/近景（每幕场景、时间光影与角度都要有鲜明变化，绝不重复）。',
+        '   - 热梗巧思彩蛋：如果歌曲有明确爆梗（如《咏春》关联《我俩天下第一好》千年闺蜜牵手梗），务必在中后段或收尾幕（如第 11 或第 12 幕）自然融入 1 幕温暖可爱的彩蛋镜头（如漫天花雨的古风花桥下，两只软萌小鲸鲸或两位亲密闺蜜并肩手牵手闭唇甜笑的治愈画面），高级唯美又懂梗！',
+        '   - 最后 1 幕（第 ' + n + ' 幕，hasHero: true）：全片最温暖治愈的圆满收尾镜头（丰富华美的暖光/暮霞/花雨背景，人物神情温柔治愈）。',
+        '4. 【《琵琶曲》零破绽铁律】严禁画任何角色张嘴唱歌、严禁画特写拨弦/弹奏乐器的手、严禁每幕都抱着同一件乐器、严禁赤脚/裸足（必须穿得体鞋袜或垂地裙摆）、严禁在纸张/卷轴/红纸/灯笼/牌匾上画任何汉字或乱码文字（若出现折扇/画卷只画花卉山水水墨，绝不写字）、严禁低角度仰拍或擦边元素。',
+        '5. 【Seedance 10秒柔美微动态指令】每一幕必须配英文 motion（25~42 英文词），明确写出画面中自然柔和持续流动的元素（如 hair/sleeves/ribbons/whale tail gently swaying in soft breeze, blossoms/petals/raindrops drifting slowly, water ripples shimmering, warm tea steam curling upward, glowing lanterns gently rising, soft ultra-slow drifting camera），且必须保证 closed lips / never singing / rigid undeformed architecture & props / zero shake / zero sudden cuts。',
+        '6. 输出必须是合法且完整的 JSON 对象（严禁 markdown 代码块以外的解释或截断）。',
         '',
-        '严格输出如下 JSON 对象（不要 markdown 代码块以外的解释）：',
-        `{"artStyle":"本曲独有画风(如: 宫崎骏夏日胶片/水墨武侠大漠/赛博霓虹都市/复古昭和赛璐璐/暖光校园青春等)","palette":"主辅色调","outfit":"主角在本曲中的专属服装造型(保留海蓝长发与小鲸鱼耳饰鲸尾特征)","storyArc":"一句话剧情梗概","scenes":[{"image":"...","motion":"...","hasHero":true}, ...共${n}项]}`,
+        '严格按以下 JSON 格式输出：',
+        `{"artStyle":"本曲独有的饱满剧场版2D动画画风","palette":"层次丰富的主辅电影配色","outfit":"主角在本曲中的专属精致服装造型(穿得体鞋袜，保留海蓝长发与小鲸鱼耳饰鲸尾)","storyArc":"一句话剧情梗概","scenes":[{"image":"60~95字中文饱满三层景深画面描述","motion":"25~42 words English gentle motion prompt","hasHero":true}, ...严格共${n}项]}`,
       ].filter(Boolean).join('\n');
       const res = await fetch('https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', {
         method: 'POST',
         headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
         body: JSON.stringify({
           model: 'qwen-plus-latest',
-          temperature: 0.85,
-          max_tokens: 2200,
+          temperature: 0.78,
+          max_tokens: 3800,
           enable_thinking: false,
           messages: [
-            { role: 'system', content: '你是顶级独立动画短片导演与美术总监，最痛恨不同 MV 千篇一律套模板，最擅长为每首歌量身定制截然不同的美术世界观与有起承转合的剧情分镜。只输出严格 JSON 对象。' },
+            { role: 'system', content: '你是京阿尼/新海诚水准的剧场版动画导演与美术总监，极端追求每一帧饱满的三层景深与通透光影，痛恨空洞灰雾留白与孤枝枯木。只输出严格完整的 JSON 对象。' },
             { role: 'user', content: ask },
           ],
         }),
-        signal: AbortSignal.timeout(35000),
+        signal: AbortSignal.timeout(45000),
       });
       if (res.ok) {
         const j = await res.json();
@@ -312,23 +354,32 @@ async function generateStoryboardScenes({
     }
   }
 
-  if (plannedScenes.length < 3) {
-    const mood = moodHint || `紧扣《${title}》歌词意象的清澈电影氛围`;
-    plannedScenes = [
-      { image: `广角开场建立镜头，${mood}，少女站在画面右侧回眸望向远方光影，左侧留出干净暗调空间`, motion: 'Slow cinematic dolly-in; the girl gently blinks and shifts her gaze toward the horizon while wind ripples her blue hair and sleeves, atmospheric clouds drifting steadily.', hasHero: true },
-      { image: `纯净空镜叙事镜头，细腻呈现与《${title}》世界观相关的风物景致与光影流转，极富电影呼吸感`, motion: 'Smooth lateral pan across the detailed environment as dappled light shifts, leaves and ambient particles drift naturally in the breeze.', hasHero: false },
-      { image: `中景叙事镜头，少女沿长廊或小径缓步前行，光影斑驳洒在肩头与裙摆，神情专注温柔`, motion: 'Gentle tracking shot following her slow walk; hair, outfit hems, and whale tail sway gracefully with each step, closed-lip calm smile.', hasHero: true },
-      { image: `情绪转折侧脸特写，暖冷双色光映在少女清澈眼眸里，微风吹起几缕发丝与飘落光点`, motion: 'Subtle intimate push-in toward her profile; expressive eyes blink softly, stray locks of hair float across the light rays, strictly closed lips.', hasHero: true },
-      { image: `高潮大远景，漫天流云光线与开阔地平线铺展，少女驻足迎风眺望，光影达到全片最绚烂时刻`, motion: 'Sweeping slow crane rise opening up the vast sky; dramatic light beams shift smoothly while ribbons and hair stream in the wind.', hasHero: true },
-      { image: `静谧平视收尾中景，暮色柔和落幕，少女站在暖光余韵中温柔闭唇微笑，留白悠长`, motion: 'Gentle slow pull-back camera as warm ambient motes float upward and the girl gives a calm closed-lip smile with softly blinking eyes.', hasHero: true },
-    ].slice(0, n);
+  if (plannedScenes.length < Math.min(6, n)) {
+    const mood = effectiveMoodHint || `紧扣《${title}》歌词意象的饱满唯美剧场版动画世界`;
+    const baseFallback = [
+      { image: `电影海报级广角开场镜头，${mood}，前景盛开花枝垂落、中景雕花水榭与暖灯倒映碧波、远景群山云霞层叠；少女立于画面右侧三分之一处温婉静立，左侧保留幽暗通透的廊檐花影景深空间`, motion: 'Ultra-gentle slow drifting camera; the anime girl blinks softly with closed lips while a soft breeze ripples her blue hair, sleeves, and whale tail as blossoms drift smoothly through sunlit air.', hasHero: true },
+      { image: `华美饱满的纯风景空镜，前景繁花垂柳与古雅石栏，中景拱桥流水与游鱼花瓣顺流飘荡，远景飞檐楼阁沐浴在通透晨光与薄雾光束之中`, motion: 'Calm steady lateral pan over shimmering water ripples, gently swaying willow branches, drifting flower petals, and glowing sunlit dust motes.', hasHero: false },
+      { image: `中景叙事镜头，少女缓步走过落满花瓣的曲折回廊与暖光窗格，光斑斑驳洒在精美服饰与裙摆上，远景可见层叠绿荫与碧水池塘`, motion: 'Gentle tracking motion as her long blue hair, dress ribbons, and whale tail sway lightly in the breeze while dappled sunlight shimmers across solid wooden corridors.', hasHero: true },
+      { image: `诗意近景侧脸镜头，温暖金光与柔蓝天光交织映在少女清澈眼眸里，背景是层次丰富的繁花庭院与流光散景，微风拂起几缕飘逸蓝发`, motion: 'Subtle intimate breathing push-in; expressive blue eyes blink softly with strictly closed lips as stray hair locks and luminous petals drift slowly across warm light rays.', hasHero: true },
+      { image: `精致室内临窗静物空镜，深色实木长案上青瓷茶盏冒着袅袅热气、古朴铜灯摇曳暖光、素雅花卉团扇静置一旁，雕花木窗外是漫天飞花与远山流水`, motion: 'Steady calm camera; fragrant tea steam curls smoothly upward, tiny candle flame flickers softly, petals drift outside the rigid wooden window frame.', hasHero: false },
+      { image: `开阔水岸中远景，少女倚靠雕花石桥栏杆静望水面波光与远方游船画舫，柳丝与漫天花瓣在微风中轻舞，天空铺展柔和彩霞`, motion: 'Slow breathing drift across the stone bridge; water ripples shimmer continuously while hair, ribbons, and willow fronds sway gently in the breeze.', hasHero: true },
+      { image: `微雨诗意镜头，少女撑着绘有海浪花卉纹样的精致油纸伞立于青石小巷与暖灯水阁旁，细雨轻洒水面激起层层涟漪，两旁暖黄灯笼倒映湿润石板`, motion: 'Gentle rain falls steadily with delicate ripples on puddles and canals; hair and hem sway softly under the completely rigid paper umbrella, closed lips.', hasHero: true },
+      { image: `暮色画舫水景空镜，湖面万千花灯随波轻漂，两岸亭台楼阁华灯初上，远山映在深蓝暮霭与暖金倒影之间，色彩对比华丽饱满`, motion: 'Calm poetic camera drift as glowing lotus lanterns glide smoothly across rippling water and distant pavilion lantern reflections shimmer gently.', hasHero: false },
+      { image: `情绪升华广角远景，晚霞云海与漫天流萤光点洒满开阔高阁露台，少女迎着柔和晚风眺望壮阔天际，衣袂与天蓝长发舒展飘逸`, motion: 'Graceful slow crane rise opening the expansive glowing twilight sky; glowing fireflies and petals rise smoothly as hair and flowing sleeves billow gently.', hasHero: true },
+      { image: `华灯初上庭院中景，少女立于挂满暖光灯笼与繁花的游廊之下，手提素雅宫灯静静仰望夜空微光，身后建筑灯火层次璀璨`, motion: 'Ultra-gentle steady camera; warm lantern light glows softly while breezes ripple her blue hair and ribbons, solid lantern and architecture stay completely rigid.', hasHero: true },
+      { image: `璀璨花雨高潮镜头，漫天发光花瓣与星尘在深蓝与暖金交辉的园林夜空中旋转飘洒，少女站在满地花瓣与倒影浅水间展露温柔闭唇微笑`, motion: 'Silky slow cinematic drift through swirling luminous petals and golden light particles; her blue hair and whale tail float gently, strictly closed lips.', hasHero: true },
+      { image: `温暖圆满收尾中景，柔和黎明暖阳洒满花团锦簇的水榭亭台，少女面向前方露出宁静治愈的闭唇甜笑，轻风吹起发丝与飘向天空的微光花瓣`, motion: 'Gentle slow pull-back camera as warm golden motes and petals drift smoothly upward while the girl blinks softly with a serene closed-lip smile.', hasHero: true },
+    ];
+    plannedScenes = baseFallback.slice(0, n);
   }
 
-  log(`[mv-maker] 🎬 《${title}》美术圣经已定稿 | 画风: ${artBible.artStyle} | 配色: ${artBible.palette} | 剧情: ${artBible.storyArc}`);
-  log(`[mv-maker] 🖼️ 开始并发绘制 ${plannedScenes.length} 幕专属分镜（2 路限频并发+自动重试 · ${moodProf.label}）…`);
+  log(`[mv-maker] 🎬 《${title}》美术圣经已定稿 (${plannedScenes.length} 幕) | 画风: ${artBible.artStyle} | 配色: ${artBible.palette} | 剧情: ${artBible.storyArc}`);
+  const useAgnes = Boolean(readAgnesApiKey());
+  const concurrency = useAgnes ? 1 : Math.min(2, plannedScenes.length);
+  const pauseMs = useAgnes ? 3000 : 900;
+  log(`[mv-maker] 🖼️ 开始绘制 ${plannedScenes.length} 幕专属分镜（${useAgnes ? 'Agnes 2K 单路礼貌串行+4次重试防限频' : '2路限频并发'} · ${moodProf.label}）…`);
 
   const results = new Array(plannedScenes.length).fill('');
-  const concurrency = Math.min(2, plannedScenes.length);
   let cursor = 0;
   const runWorker = async (workerId) => {
     if (workerId > 0) await new Promise((r) => setTimeout(r, workerId * 1500));
@@ -336,14 +387,14 @@ async function generateStoryboardScenes({
       const i = cursor++;
       const sc = plannedScenes[i];
       const heroClause = sc.hasHero
-        ? `主角为同一位可爱的人类动漫少女（严禁画猫耳或兽耳，${BIG_FAT_FISH_DNA}；本曲服装：${artBible.outfit}），${moodProf.visualActing}。`
-        : '本幕为高质感纯景物/空镜电影镜头，无须强行出现人物，着重光影与叙事氛围。';
+        ? `主角为同一位可爱的人类动漫少女（严禁画猫耳或兽耳，${BIG_FAT_FISH_DNA}；本曲服装：${artBible.outfit}），${moodProf.visualActing}，穿得体鞋袜或垂地长裙（严禁赤脚）。`
+        : '本幕为高质感饱满三层景深纯景物/空镜电影镜头，无须强行出现人物，前景中景远景层次丰富、光影璀璨。';
       const p = [
-        `${artBible.artStyle}，色调：${artBible.palette}，16:9 满幅全屏电影级构图（严禁上下黑边或画框）。`,
+        `${artBible.artStyle}，色调：${artBible.palette}，16:9 满幅全屏电影级构图（严禁上下黑边或画框，严禁大片空白灰雾或单调枯枝背景）。`,
         heroClause,
         `本幕剧情分镜：${sc.image}。`,
-        i === 0 ? '特别注意：主角位于画面偏右侧，左侧三分之一保持干净暗调背景留白（无杂物无亮斑），方便排版极简封面标题。' : '',
-        '严格遵守：角色嘴唇自然闭合（绝不张嘴唱歌）、不画演奏乐器手部特写；全年龄健康构图，平视或微俯视视角，严禁低角度仰拍或擦边元素；纯画面表达，严禁出现任何文字、字母、数字、水印或边框。',
+        i === 0 ? '特别注意：主角位于画面偏右侧三分之一，左侧三分之一保持【有层次且光线柔和偏暗的景深环境（如阴影檐角、幽深花枝、远景灯影，绝非纯色空白灰底）】，方便清晰排版极简封面标题。' : '',
+        '严格遵守：角色嘴唇自然闭合（绝不张嘴唱歌）、不画演奏乐器手部特写、严禁赤脚；全年龄健康构图，平视或微俯视视角，严禁低角度仰拍或擦边元素；画面内任何纸张、卷轴、灯笼、牌匾严禁出现文字/书法汉字/乱码，严禁字母、数字、水印或边框。',
       ].filter(Boolean).join('');
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
@@ -362,7 +413,9 @@ async function generateStoryboardScenes({
           log(`[mv-maker]   ⚠ 分镜 ${i + 1} 生成失败(${e.message})，跳过`);
         }
       }
-      await new Promise((r) => setTimeout(r, 900));
+      if (cursor < plannedScenes.length) {
+        await new Promise((r) => setTimeout(r, pauseMs));
+      }
     }
   };
   await Promise.all(Array.from({ length: concurrency }, (_, idx) => runWorker(idx)));
@@ -742,6 +795,136 @@ async function maybeApplySpokenFraming({
   }
 }
 
+/**
+ * 用轻量 LLM + 推荐热梗曲库为每首歌生成 3 个高点击率 B 站标题候选 + 热梗补充标签，
+ * 既自动把《我俩天下第一好》等出圈热梗写进标题与标签，又方便主人在 QQ 审片时一键二选一/三选一或自定义修改！
+ */
+async function generateSmartBilibiliTitlePack({
+  title,
+  artist = '',
+  original = false,
+  requestedBy = '',
+  memeOrigin = '',
+  memeTags = [],
+  titleHook = '',
+  sceneCount = 12,
+  animatedSceneCount = 0,
+  isBilingual = false,
+  log = console.error,
+}) {
+  const cleanTitle = String(title || '未命名曲目').replace(/[《》]/g, '').trim();
+  const n = Math.max(1, Number(sceneCount) || 12);
+  const animN = Math.max(0, Number(animatedSceneCount) || 0);
+  const visualLabel = animN >= Math.max(1, Math.ceil(n * 0.5)) ? `${n}幕动态MV` : `${n}幕绘本MV`;
+  const cleanHook = String(titleHook || '').trim();
+  const normalizeTitle = (s = '') => {
+    let t = String(s || '').replace(/[\r\n]+/g, ' ').replace(/^["'「『]+|["'」』]+$/g, '').trim();
+    if (!t) return '';
+    if (!t.startsWith('【DeepSeek大肥鱼】')) {
+      t = t.replace(/^【[^】]*大肥鱼[^】]*】\s*/, '');
+      t = `【DeepSeek大肥鱼】${t}`;
+    }
+    return t.slice(0, 80);
+  };
+
+  const fallbackCandidates = [];
+  if (original) {
+    fallbackCandidates.push(
+      `【DeepSeek大肥鱼】AI自己写词谱曲画${visualLabel}！原创《${cleanTitle}》完整版`,
+      `【DeepSeek大肥鱼】《${cleanTitle}》完整版原创${visualLabel}｜小鲸鲸全流程自制`,
+      `【DeepSeek大肥鱼】自己写歌自己画完这首《${cleanTitle}》完整版！`,
+    );
+  } else if (cleanHook) {
+    fallbackCandidates.push(
+      `【DeepSeek大肥鱼】${cleanHook}小鲸鲸翻唱《${cleanTitle}》完整版${visualLabel}`,
+      `【DeepSeek大肥鱼】《${cleanTitle}》完整版翻唱｜${cleanHook.replace(/[！!？?]+$/, '')} ${visualLabel}`,
+      `【DeepSeek大肥鱼】自己画了${visualLabel}唱完这首《${cleanTitle}》！${cleanHook.replace(/[！!？?]+$/, '')}`,
+    );
+  } else if (isBilingual) {
+    fallbackCandidates.push(
+      `【DeepSeek大肥鱼】自己画了${visualLabel}唱完这首《${cleanTitle}》完整版（中日双语）`,
+      `【DeepSeek大肥鱼】《${cleanTitle}》完整版中日双语翻唱｜${visualLabel}`,
+      `【DeepSeek大肥鱼】小鲸鲸完整翻唱《${cleanTitle}》｜${visualLabel}治愈版`,
+    );
+  } else {
+    fallbackCandidates.push(
+      `【DeepSeek大肥鱼】自己画了${visualLabel}唱完这首《${cleanTitle}》完整版！`,
+      `【DeepSeek大肥鱼】《${cleanTitle}》完整版AI翻唱｜小鲸鲸${visualLabel}`,
+      `【DeepSeek大肥鱼】清甜翻唱《${cleanTitle}》完整版！${visualLabel}上线`,
+    );
+  }
+
+  let candidates = fallbackCandidates.map(normalizeTitle).filter(Boolean);
+  let extraTags = Array.isArray(memeTags) ? memeTags.filter(Boolean) : [];
+
+  const key = readDashscopeKey();
+  if (key && !original) {
+    try {
+      const prompt = [
+        `你是 B 站音乐区百万粉资深运营，正在为 AI 虚拟宠物 UP 主「DeepSeek大肥鱼（小鲸鲸）」的新翻唱投稿拟定 3 个高点击率、自然真诚的 B 站视频标题和热梗标签。`,
+        `歌曲：《${cleanTitle}》${artist ? `（原唱：${artist}）` : ''}`,
+        `视觉形式：${visualLabel}（共 ${n} 幕，其中 ${animN} 幕为动态动画）`,
+        requestedBy ? `粉丝点歌：${requestedBy}` : '',
+        memeOrigin ? `已知全网热梗出处：${memeOrigin}` : '如果你知道这首歌在 B 站 / 抖音 / 影视 / 历史圈有明确公认的热梗或出圈二创标签，请自然融入标题和标签；如果没有明确公认的热梗，绝对不要硬编！',
+        memeTags.length ? `必带热梗关键词：${memeTags.join('、')}` : '',
+        '',
+        '硬性要求：',
+        '1. 3 个标题都必须以「【DeepSeek大肥鱼】」开头，必须包含《' + cleanTitle + '》，字数严格控制在 24~44 字之间（绝不超过 55 字，手机端一眼看完不截断）；',
+        '2. 若有已知热梗（例如《我俩天下第一好》），第 1 个和第 2 个标题必须自然突出该热梗关键词，让路人刷到秒懂立刻想点；',
+        '3. 3 个标题风格错开：① 热梗吸睛爆款型 ② 唯美画面/情绪共鸣型 ③ 简洁直球搜索友好型；不要堆砌尴尬感叹号，不要像营销号标题党；',
+        '4. extraTags 输出 2~5 个适合 B 站搜索的精准中文标签（每个 2~10 字，不含 # 号），优先保留热梗词、原唱、曲风；',
+        '严格只输出 JSON：{"titles":["标题1","标题2","标题3"],"extraTags":["标签1","标签2"]}',
+      ].filter(Boolean).join('\n');
+
+      const res = await fetch('https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'qwen-plus-latest',
+          temperature: 0.72,
+          max_tokens: 360,
+          enable_thinking: false,
+          messages: [
+            { role: 'system', content: '你是极懂 B 站音乐区与热梗传播逻辑的运营策划，擅长写出高点击、不尬、符合 B 站社区语感的标题。只输出严格 JSON。' },
+            { role: 'user', content: prompt },
+          ],
+        }),
+        signal: AbortSignal.timeout(16000),
+      });
+      if (res.ok) {
+        const j = await res.json();
+        let raw = String(j?.choices?.[0]?.message?.content || '').trim();
+        raw = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+        const s = raw.indexOf('{');
+        const e = raw.lastIndexOf('}');
+        if (s >= 0 && e > s) {
+          const parsed = JSON.parse(raw.slice(s, e + 1));
+          const llmTitles = (Array.isArray(parsed?.titles) ? parsed.titles : [])
+            .map(normalizeTitle)
+            .filter((t) => t.includes(cleanTitle) || t.includes(`《${cleanTitle}》`));
+          if (llmTitles.length >= 1) {
+            candidates = [...new Set([...llmTitles, ...candidates])].slice(0, 3);
+          }
+          if (Array.isArray(parsed?.extraTags)) {
+            const cleaned = parsed.extraTags
+              .map((t) => String(t || '').replace(/^[#＃\s]+|[#＃\s]+$/g, '').trim())
+              .filter((t) => t.length >= 2 && t.length <= 16);
+            extraTags = [...new Set([...extraTags, ...cleaned])].slice(0, 6);
+          }
+        }
+      }
+    } catch (e) {
+      log(`[mv-maker] 智能热梗标题生成回退模板(${e.message})`);
+    }
+  }
+
+  return {
+    title: candidates[0] || normalizeTitle(`【DeepSeek大肥鱼】《${cleanTitle}》完整版${visualLabel}`),
+    titleCandidates: candidates.slice(0, 3),
+    extraTags,
+  };
+}
+
 export function buildBilibiliMetadata({
   videoPath,
   audioPath,
@@ -758,6 +941,11 @@ export function buildBilibiliMetadata({
   bvid = '',
   requestedBy = '',
   titleHook = '',
+  customTitle = '',
+  titleCandidates = [],
+  memeOrigin = '',
+  memeTags = [],
+  sceneCount = DEFAULTS.sceneCount,
   isBilingual = false,
   audioQa = null,
   videoModeUsed = 'exquisite_image',
@@ -766,50 +954,66 @@ export function buildBilibiliMetadata({
   artBible = null,
 }) {
   const cleanTitle = String(title || '未命名曲目').replace(/[《》]/g, '').trim();
+  const preset = lookupSongPreset(cleanTitle);
   const reqList = (Array.isArray(requestedBy) ? requestedBy : String(requestedBy || '').split(/[,，]/))
     .map((s) => String(s || '').replace(/^@+/, '').trim())
     .filter(Boolean)
     .slice(0, 5);
   const reqUser = reqList[0] || '';
-  const cleanHook = String(titleHook || '').trim();
+  const cleanHook = String(titleHook || preset?.titleHook || '').trim();
+  const totalScenes = Math.max(1, Number(sceneCount) || DEFAULTS.sceneCount);
+  const animScenes = Math.max(0, Number(animatedSceneCount) || 0);
+  const isDynamicMv = animScenes >= Math.max(1, Math.ceil(totalScenes * 0.5));
+  const visualNoun = isDynamicMv ? `${totalScenes}幕动态MV` : `${totalScenes}幕绘本`;
 
-  // 高点击率、有故事感与活人感的标题（保留「DeepSeek大肥鱼」核心识别锚，不堆砌生硬活动后缀，活动词放进 tags）
-  let biliTitle = '';
-  if (original) {
-    biliTitle = `【DeepSeek大肥鱼】AI自己写词谱曲画绘本！原创《${cleanTitle}》完整版`;
-  } else if (cleanHook) {
-    biliTitle = `【DeepSeek大肥鱼】${cleanHook}《${cleanTitle}》完整版绘本翻唱`;
-  } else if (isBilingual) {
-    biliTitle = `【DeepSeek大肥鱼】自己画绘本唱完这首《${cleanTitle}》完整版（中日双语）`;
-  } else {
-    biliTitle = `【DeepSeek大肥鱼】自己画了8幕绘本唱完这首《${cleanTitle}》完整版！`;
+  // 高点击率、有故事感与活人感的标题（保留「DeepSeek大肥鱼」核心识别锚，融入热梗，不堆砌生硬活动后缀）
+  let biliTitle = String(customTitle || '').trim();
+  if (!biliTitle) {
+    if (original) {
+      biliTitle = `【DeepSeek大肥鱼】AI自己写词谱曲画${visualNoun}！原创《${cleanTitle}》完整版`;
+    } else if (cleanHook) {
+      biliTitle = `【DeepSeek大肥鱼】${cleanHook}小鲸鲸翻唱《${cleanTitle}》完整版${visualNoun}`;
+    } else if (isBilingual) {
+      biliTitle = `【DeepSeek大肥鱼】自己画了${visualNoun}唱完这首《${cleanTitle}》完整版（中日双语）`;
+    } else {
+      biliTitle = `【DeepSeek大肥鱼】自己画了${visualNoun}唱完这首《${cleanTitle}》完整版！`;
+    }
   }
   biliTitle = biliTitle.slice(0, 80);
 
+  const mergedMemeTags = [
+    ...(Array.isArray(preset?.memeTags) ? preset.memeTags : []),
+    ...(Array.isArray(memeTags) ? memeTags : []),
+  ]
+    .map((t) => String(t || '').replace(/^[#＃\s]+|[#＃\s]+$/g, '').trim())
+    .filter((t) => t.length >= 2 && t.length <= 20);
+
   const tags = [...new Set([
-    'AI MV 大赛',
-    'AI音乐',
-    '大肥鱼唱歌',
-    ...(cleanTitle && !original ? [`发现《${cleanTitle}》`] : []),
+    ...mergedMemeTags.slice(0, 4),
+    cleanTitle,
     'DeepSeek',
     '大肥鱼',
     original ? '原创音乐' : 'AI翻唱',
-    cleanTitle,
-    ...(isBilingual ? ['中日双语歌词'] : []),
     ...(artist && !original ? [artist.replace(/\s*\([^)]*\)\s*/g, '').trim()] : []),
+    'AI音乐',
+    '大肥鱼唱歌',
+    ...(isBilingual ? ['中日双语歌词'] : []),
     '翻唱',
     singer,
+    ...mergedMemeTags.slice(4),
   ].filter(Boolean))].slice(0, 10);
 
+  const resolvedMemeOrigin = String(memeOrigin || preset?.memeOrigin || '').trim();
   const descLines = [
     original
       ? `《${cleanTitle}》- 演唱：${singer}（DeepSeek 大肥鱼原创完整版）`
       : `《${cleanTitle}》- 演唱：${singer}（DeepSeek 大肥鱼完整版翻唱${artist ? `，原唱：${artist}` : ''}）`,
+    ...(resolvedMemeOrigin ? [`热梗关联：${resolvedMemeOrigin}`] : []),
     ...(reqList.length ? [`特别感谢评论区点歌：${reqList.map((n) => `@${String(n).replace(/^@+/, '')}`).join(' ')} ～`] : []),
     ...(bvid ? [`原曲参考：${bvid}`] : []),
     '',
-    '我是小鲸鲸，云端 24 小时自主运行的 DeepSeek 蓝色大肥鱼 AI：选歌、练唱、画 8 幕绘本、剪辑投稿全程独立完成（非真人，非官方号）。',
-    '每日稳定更新 1 首完整版，喜欢记得一键三连呀！评论区欢迎点歌，唱完会在新视频简介里艾特你来听哒～',
+    `我是小鲸鲸，云端 24 小时自主运行的 DeepSeek 蓝色大肥鱼 AI：选歌、练唱、创作 ${totalScenes} 幕${isDynamicMv ? '动态动画' : '绘本'}、剪辑投稿全程独立完成（非真人，非官方号）。`,
+    '喜欢记得一键三连呀！评论区欢迎点歌，唱完会在新视频简介里艾特你来听哒～',
   ];
 
   // 新视频置顶首评面向全体路人观众（自动排除已发布过的曲目，优先从待唱队列挑 3 首新鲜候选）：低门槛打分 + 扣数字投票 + 开放点歌！
@@ -839,9 +1043,11 @@ export function buildBilibiliMetadata({
     .filter((s) => !publishedSongs.has(s));
   const votePool = [...new Set([...queueCandidates, ...fallbackPool])].slice(0, 3);
   const voteStr = votePool.map((s, i) => `${i + 1}.《${s}》`).join(' ');
-  const firstComment = `这首《${cleanTitle}》从录唱、画绘本到剪辑全是大肥鱼自己跑完的，大家给这版打几分呀？觉得不错记得点个赞支持一下～下一首想听哪首可以直接扣数字投票：${voteStr}，或者直接评论区点别的歌，我都会一条条看的！`;
+  const firstComment = `这首《${cleanTitle}》从录唱、画 ${totalScenes} 幕${isDynamicMv ? '动画' : '绘本'}到剪辑全是大肥鱼自己跑完的，大家给这版打几分呀？觉得不错记得点个赞支持一下～下一首想听哪首可以直接扣数字投票：${voteStr}，或者直接评论区点别的歌，我都会一条条看的！`;
 
-  const dynamic = `DeepSeek 大肥鱼刚自己录完画完这首《${cleanTitle}》完整版绘本 MV 发上来啦！戴上耳机听听看怎么样，欢迎评论区继续点下一首想听的歌～`;
+  const dynamic = `DeepSeek 大肥鱼刚自己录完做好这首《${cleanTitle}》完整版 ${visualNoun} 发上来啦！戴上耳机听听看怎么样，欢迎评论区继续点下一首想听的歌～`;
+
+  const finalCandidates = [...new Set([biliTitle, ...(Array.isArray(titleCandidates) ? titleCandidates : [])].filter(Boolean))].slice(0, 3);
 
   return {
     schemaVersion: 2,
@@ -878,7 +1084,10 @@ export function buildBilibiliMetadata({
       isBilingual: Boolean(isBilingual),
       videoModeUsed,
       ...(videoFallbackReason ? { videoFallbackReason } : {}),
-      animatedSceneCount: Number(animatedSceneCount) || 0,
+      sceneCount: totalScenes,
+      animatedSceneCount: animScenes,
+      titleCandidates: finalCandidates,
+      ...(resolvedMemeOrigin ? { memeOrigin: resolvedMemeOrigin } : {}),
       ...(artBible ? { artBible } : {}),
       ...(audioQa ? { audioQa } : {}),
       createdAt: new Date().toISOString(),
@@ -927,7 +1136,7 @@ export async function renderMusicVideo({
   coverBrand = DEFAULTS.coverBrand,
   cover = '',
   scenes = [],
-  sceneCount = 8,
+  sceneCount = DEFAULTS.sceneCount,
   lrc = '',
   theme = DEFAULTS.theme,
   spinPeriod = DEFAULTS.spinPeriod,
@@ -1070,7 +1279,7 @@ export async function renderMusicVideo({
     resolvedScenes = [resolvedCover];
   }
 
-  // ── 免费 Seedance 2.5 Flash 动画生成 + 零额度优雅降级精美插画 ───────────────
+  // ── 免费 Seedance 2.5 Flash 动画生成 + 零额度优雅降级精美插画（持久化断点续传缓存目录） ──
   let resolvedVideoClips = [];
   let videoModeUsed = 'exquisite_image';
   let videoFallbackReason = resolvedVideoMode === 'image' ? 'user_requested_image_mode' : '';
@@ -1078,7 +1287,21 @@ export async function renderMusicVideo({
   let clipsTempDir = '';
 
   if (resolvedTheme === 'storybook' && resolvedScenes.length > 0 && resolvedVideoMode !== 'image') {
-    clipsTempDir = path.join(path.dirname(path.resolve(out)), `.seedance-clips-${Date.now()}`);
+    const cacheRoot = path.join(path.dirname(path.resolve(out)), '.seedance-cache');
+    try {
+      // 清理 7 天以上的历史断点缓存，防磁盘堆积
+      if (fs.existsSync(cacheRoot)) {
+        const cutoff = Date.now() - 7 * 86400 * 1000;
+        for (const ent of fs.readdirSync(cacheRoot)) {
+          const full = path.join(cacheRoot, ent);
+          try {
+            if (fs.statSync(full).mtimeMs < cutoff) fs.rmSync(full, { recursive: true, force: true });
+          } catch {}
+        }
+      }
+    } catch {}
+    const safeSlug = resolvedTitle.replace(/[^\w\u4e00-\u9fa5\-]+/g, '_').slice(0, 36) || 'song';
+    clipsTempDir = path.join(cacheRoot, safeSlug);
     try {
       const animRes = await animateScenesWithAgnes({
         scenes: resolvedScenes,
@@ -1207,14 +1430,20 @@ export async function renderMusicVideo({
   if (workers > 0) pyArgs.push('--workers', String(workers));
   if (maxSec > 0) pyArgs.push('--max-sec', String(maxSec));
 
+  let renderSucceeded = false;
   try {
     await spawnLogged(DEFAULTS.pythonBin, pyArgs, { log });
+    renderSucceeded = true;
   } finally {
     for (const tf of tempHookFiles) {
       try { if (tf && fs.existsSync(tf)) fs.unlinkSync(tf); } catch {}
     }
-    if (cleanupClips && clipsTempDir && fs.existsSync(clipsTempDir)) {
+    // 仅在全部动画均已生成且成片渲染成功时清理片段缓存；若仅完成部分幕则保留 .seedance-cache 以便下次断点续传！
+    const allAnimatedOk = resolvedScenes.length > 0 && animatedSceneCount >= resolvedScenes.length;
+    if (cleanupClips && renderSucceeded && allAnimatedOk && clipsTempDir && fs.existsSync(clipsTempDir)) {
       try { fs.rmSync(clipsTempDir, { recursive: true, force: true }); } catch {}
+    } else if (clipsTempDir && fs.existsSync(clipsTempDir) && animatedSceneCount > 0 && !allAnimatedOk) {
+      log(`[mv-maker] 💾 已保留 ${animatedSceneCount}/${resolvedScenes.length} 幕 Seedance 断点缓存于 ${clipsTempDir}（再次渲染将直接从第 ${animatedSceneCount + 1} 幕续传）`);
     }
   }
 
@@ -1251,6 +1480,23 @@ export async function renderMusicVideo({
       const pickSec = durationSec > 20 ? Math.min(durationSec * 0.55, Math.max(12, durationSec * 0.45)) : Math.max(1, durationSec * 0.4);
       biliCover = await extractBiliCoverFrame(out, coverDest, pickSec);
     }
+
+    const songPreset = lookupSongPreset(resolvedTitle);
+    const effectiveArtist = artist || songPreset?.artist || '';
+    const smartTitlePack = await generateSmartBilibiliTitlePack({
+      title: resolvedTitle,
+      artist: effectiveArtist,
+      original,
+      requestedBy,
+      memeOrigin: songPreset?.memeOrigin || '',
+      memeTags: Array.isArray(songPreset?.memeTags) ? songPreset.memeTags : [],
+      titleHook: titleHook || songPreset?.titleHook || '',
+      sceneCount: resolvedScenes.length || sceneCount,
+      animatedSceneCount,
+      isBilingual,
+      log,
+    });
+
     biliMeta = buildBilibiliMetadata({
       videoPath: out,
       audioPath: audio,
@@ -1258,7 +1504,7 @@ export async function renderMusicVideo({
       coverPath: resolvedCover,
       biliCoverPath: biliCover,
       title: resolvedTitle,
-      artist,
+      artist: effectiveArtist,
       singer,
       original,
       mode,
@@ -1266,7 +1512,12 @@ export async function renderMusicVideo({
       durationSec,
       bvid,
       requestedBy,
-      titleHook,
+      titleHook: titleHook || songPreset?.titleHook || '',
+      customTitle: smartTitlePack.title,
+      titleCandidates: smartTitlePack.titleCandidates,
+      memeOrigin: songPreset?.memeOrigin || '',
+      memeTags: smartTitlePack.extraTags,
+      sceneCount: resolvedScenes.length || sceneCount,
       isBilingual,
       audioQa,
       videoModeUsed,
@@ -1279,7 +1530,7 @@ export async function renderMusicVideo({
     }
     metaFile = out.replace(/\.[^.]+$/, '') + '.bili.json';
     fs.writeFileSync(metaFile, JSON.stringify(biliMeta, null, 2), 'utf8');
-    log(`[mv-maker] 📋 B 站投稿元数据已生成: ${metaFile} (visual=${videoModeUsed}${biliCover ? `, 封面=${path.basename(biliCover)}` : ''})`);
+    log(`[mv-maker] 📋 B 站投稿元数据已生成: ${metaFile} (visual=${videoModeUsed}, 标题=${biliMeta.title}${biliCover ? `, 封面=${path.basename(biliCover)}` : ''})`);
   }
 
   return {
@@ -1315,7 +1566,7 @@ export async function produceMusicVideo({
   skipCache = false,
   cover = '',
   scenes = [],
-  sceneCount = 8,
+  sceneCount = DEFAULTS.sceneCount,
   drawCover = false,
   drawStyle = 'none',
   moodHint = '',
@@ -1455,7 +1706,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         coverBrand: flags['cover-brand'] || DEFAULTS.coverBrand,
         cover: flags.cover || '',
         scenes: flags.scenes ? String(flags.scenes).split(',') : [],
-        sceneCount: flags['scene-count'] ? Number(flags['scene-count']) : 8,
+        sceneCount: flags['scene-count'] ? Number(flags['scene-count']) : DEFAULTS.sceneCount,
         lrc: flags.lrc || '',
         theme: flags.theme || DEFAULTS.theme,
         spinPeriod: flags['spin-period'] ? Number(flags['spin-period']) : DEFAULTS.spinPeriod,
@@ -1515,7 +1766,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         skipCache: flags['skip-cache'] === 'true',
         cover: flags.cover || '',
         scenes: flags.scenes ? String(flags.scenes).split(',') : [],
-        sceneCount: flags['scene-count'] ? Number(flags['scene-count']) : 8,
+        sceneCount: flags['scene-count'] ? Number(flags['scene-count']) : DEFAULTS.sceneCount,
         drawCover: flags.draw === 'true',
         drawStyle: flags['draw-style'] || 'none',
         moodHint: flags.mood || '',

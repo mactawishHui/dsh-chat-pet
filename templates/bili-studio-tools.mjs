@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, execFile, execFileSync } from 'node:child_process';
+import { generateImageWithAgnes } from './agnes-video-client.mjs';
 
 let _cachedX264Ffmpeg = '';
 function resolveX264Ffmpeg(pythonBin = '/opt/qq-cover/venv/bin/python') {
@@ -302,7 +303,7 @@ im.save(${JSON.stringify(covOut)}, quality=84)
       }
     }
 
-    // 4) 8 幕分镜 4x2 拼图
+    // 4) 多幕分镜拼图（>=9 幕采用 3 列网格如 3×4，清晰易读）
     if (wants.has('collage')) {
       const scenes = getDraftScenes(draft);
       if (scenes.length) {
@@ -311,7 +312,7 @@ im.save(${JSON.stringify(covOut)}, quality=84)
 import math
 from PIL import Image, ImageDraw
 imgs = ${JSON.stringify(scenes)}
-cols = 2 if len(imgs) > 1 else 1
+cols = 3 if len(imgs) >= 9 else (2 if len(imgs) > 1 else 1)
 rows = math.ceil(len(imgs) / cols)
 W, H = 480, 270
 sheet = Image.new("RGB", (W * cols, H * rows), (15, 23, 42))
@@ -320,9 +321,9 @@ for i, p in enumerate(imgs):
   im = Image.open(p).convert("RGB").resize((W, H), Image.LANCZOS)
   x, y = (i % cols) * W, (i // cols) * H
   sheet.paste(im, (x, y))
-  draw.rectangle([x + 8, y + 8, x + 46, y + 36], fill=(0, 0, 0))
-  draw.text((x + 18, y + 14), f"#{i+1}", fill=(255, 255, 255))
-sheet.save(${JSON.stringify(colOut)}, quality=82)
+  draw.rectangle([x + 8, y + 8, x + 52, y + 36], fill=(0, 0, 0))
+  draw.text((x + 16, y + 14), f"#{i+1}", fill=(255, 255, 255))
+sheet.save(${JSON.stringify(colOut)}, quality=84)
 `], { timeout: 30000 });
         if (fs.existsSync(colOut)) {
           out.files.collage = colOut;
@@ -533,8 +534,8 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
           const cleanTitle = String(info.song || cleanName).replace(/[《》]/g, '').trim();
           const hook = String(titleHook || '').trim();
           const biliTitle = hook
-            ? `【DeepSeek大肥鱼】${hook}《${cleanTitle}》完整版绘本翻唱`
-            : `【DeepSeek大肥鱼】自己画了8幕绘本唱完这首《${cleanTitle}》完整版！`;
+            ? `【DeepSeek大肥鱼】${hook}《${cleanTitle}》完整版动态MV`
+            : `【DeepSeek大肥鱼】自己画了12幕动态MV唱完这首《${cleanTitle}》完整版！`;
           draft = {
             id: draftId,
             status: 'audio_review',
@@ -574,6 +575,7 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
               moodHint: String(moodHint || '').trim(),
               titleHook: String(titleHook || '').trim(),
               coverHook: String(coverHook || '').trim(),
+              titleIsAutoPlaceholder: true,
               requestedBy: String(requestedBy || '').trim(),
               queueItemId: String(queueItemId || ''),
               audioQa: info.audioQa || null,
@@ -636,11 +638,12 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
   }
 
   /**
-   * Stage 2（主人确认音频通过后启动）：复用已过审的 WAV + LRC（及已有分镜图或自动画 8 幕）渲染 1080p MV，
-   * 完成后把草稿升级为 pending_review 并推送预览视频 + 8 幕拼图到主人 QQ！
+   * Stage 2（主人确认音频通过后启动）：复用已过审的 WAV + LRC（及已有分镜图或自动画 12 幕）渲染 1080p MV，
+   * 完成后把草稿升级为 pending_review 并推送预览视频 + 12 幕拼图 + 拟定标题候选/标签到主人 QQ 审核！
    */
   function startVideoRenderForDraft(draftId, {
     drawNewScenes = false,
+    sceneCount = 12,
     introTalk = '',
     outroTalk = '',
     videoMode = '',
@@ -659,6 +662,7 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
     }
     const lrcPath = resolveDraftLrcPath(found);
     const existingScenes = drawNewScenes ? [] : getDraftScenes(found);
+    const targetSceneCount = Math.max(3, Math.min(12, Number(sceneCount) || 12));
     const song = String(found.meta?.song || found.title || found.id).replace(/[《》]/g, '').trim();
     const theme = found.meta?.theme || 'storybook';
     const resolvedVideoMode = ['auto', 'video', 'image'].includes(String(videoMode || '').toLowerCase())
@@ -697,6 +701,7 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
       '--theme', theme,
       '--mode', found.meta?.mode || 'studio_mv',
       '--video-mode', resolvedVideoMode,
+      '--scene-count', String(targetSceneCount),
       '--threads', String(Math.max(2, Number(cfg.renderThreads) || 3)),
     ];
     if (resolvedStyleMode) args.push('--video-style', resolvedStyleMode);
@@ -715,7 +720,7 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
     if (introTalk) args.push('--intro-talk', introTalk);
     if (outroTalk) args.push('--outro-talk', outroTalk);
 
-    log(`[render-video] 启动 1080p 渲染 ${jobId}: 草稿 ${found.id} 《${song}》(videoMode=${resolvedVideoMode}, scenes=${existingScenes.length || 'auto-draw'})`);
+    log(`[render-video] 启动 1080p 渲染 ${jobId}: 草稿 ${found.id} 《${song}》(videoMode=${resolvedVideoMode}, scenes=${existingScenes.length || `auto-draw-${targetSceneCount}`})`);
     const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     const pushLog = (line) => {
       const s = String(line || '').trim();
@@ -753,16 +758,21 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
           fs.writeFileSync(metaFile, JSON.stringify(meta, null, 2) + '\n', 'utf8');
         }
 
+        const isDefaultPlaceholderTitle = (t = '') => !String(t || '').trim()
+          || /^【DeepSeek大肥鱼】自己画了\d+幕(?:绘本|动态MV)/.test(String(t || '').trim());
+
         const drafts = loadDrafts();
         const cur = drafts.find((d) => d.id === found.id);
         if (cur) {
           cur.status = 'pending_review';
           cur.updatedAt = job.finishedAt;
-          if (!cur.desc && meta.desc) cur.desc = meta.desc;
-          if (!cur.dynamic && meta.dynamic) cur.dynamic = meta.dynamic;
-          if (!cur.firstComment && meta.firstComment) cur.firstComment = meta.firstComment;
-          if ((!cur.tags || !cur.tags.length) && Array.isArray(meta.tags)) cur.tags = meta.tags;
-          if (!cur.title && meta.title) cur.title = meta.title;
+          const canRefreshMeta = !cur.meta?.titleLockedByOwner
+            && (cur.meta?.titleIsAutoPlaceholder || isDefaultPlaceholderTitle(cur.title) || drawNewScenes);
+          if ((canRefreshMeta || !cur.title) && meta.title) cur.title = meta.title;
+          if ((canRefreshMeta || !cur.desc) && meta.desc) cur.desc = meta.desc;
+          if ((canRefreshMeta || !cur.dynamic) && meta.dynamic) cur.dynamic = meta.dynamic;
+          if ((canRefreshMeta || !cur.firstComment) && meta.firstComment) cur.firstComment = meta.firstComment;
+          if ((canRefreshMeta || !cur.tags || !cur.tags.length) && Array.isArray(meta.tags) && meta.tags.length) cur.tags = meta.tags;
           cur.assets = {
             ...(cur.assets || {}),
             video: path.resolve(outMp4),
@@ -776,6 +786,11 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
           cur.meta = {
             ...(cur.meta || {}),
             ...(meta.meta || {}),
+            sceneCount: cur.assets.scenes.length || Number(meta.meta?.sceneCount) || targetSceneCount,
+            titleCandidates: Array.isArray(meta.meta?.titleCandidates) && meta.meta.titleCandidates.length
+              ? meta.meta.titleCandidates
+              : (cur.meta?.titleCandidates || []),
+            titleIsAutoPlaceholder: false,
             audioQa: cur.meta?.audioQa || meta.meta?.audioQa || null,
           };
           cur.error = '';
@@ -795,16 +810,19 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
           kind: 'draft_ready',
           draftId: found.id,
           song,
-          artist: found.meta?.artist || '',
+          artist: cur?.meta?.artist || found.meta?.artist || '',
           title: (cur?.title || meta.title || song),
+          titleCandidates: cur?.meta?.titleCandidates || meta.meta?.titleCandidates || [],
+          tags: cur?.tags || meta.tags || [],
           durationSec: meta.meta?.durationSec || 0,
           requestedBy: found.requestedBy || '',
           audioQa: cur?.meta?.audioQa || null,
           qaFailed: Boolean(cur?.meta?.audioQa && cur.meta.audioQa.passed === false),
           videoModeUsed: meta.meta?.videoModeUsed || 'exquisite_image',
           videoFallbackReason: meta.meta?.videoFallbackReason || '',
+          sceneCount: (cur?.assets?.scenes || []).length || Number(meta.meta?.sceneCount) || targetSceneCount,
           animatedSceneCount: Number(meta.meta?.animatedSceneCount) || 0,
-          note: note || '视频已按过审音频渲染完毕，请终审确认发布',
+          note: note || '视频已按过审音频渲染完毕，请终审标题、标签与画面后确认发布',
           reserveCount: countReadyStorybookReserve(),
           targetReserveCount: Number(qSnap.targetReserveCount) || 3,
         });
@@ -817,7 +835,7 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
     return job;
   }
 
-  /** 指定重画第 1..8 幕中的某几张分镜（强禁上下黑边与猫耳/兽耳） */
+  /** 指定重画某几幕分镜（优先免费 Agnes 2K 锁脸画风保持一致，失败无缝回退 /draw） */
   async function redrawDraftScenes(draftId, { indices = [], extraPrompt = '', rerender = false } = {}) {
     const drafts = loadDrafts();
     const found = findDraft(draftId);
@@ -831,32 +849,59 @@ sheet.save(${JSON.stringify(colOut)}, quality=82)
 
     const song = String(draft.meta?.song || draft.title || '').replace(/[《》]/g, '').trim();
     const moodHint = String(draft.meta?.moodHint || '').trim();
-    const neg = '黑边, 上下黑边, 宽银幕黑框, 画幅边框, 猫耳, 狐狸耳, 兽耳, 尖耳朵, 文字, 汉字, 日文, 英文, 水印, 签名, 畸形手, 多余肢体, 低画质, 模糊, 低角度仰拍, 仰视裙底, 裙底, 走光, 内衣, 内裤, 胖次, 暴露, 性感, 擦边, 色情引导, 赤脚, 裸足, 盘腿坐, 抱膝坐, 秋千, 坐姿抬腿, NSFW, upskirt, panty shot, low angle from below, underwear, lingerie, barefoot, knees up, sitting on swing';
+    const artStyle = String(draft.meta?.artBible?.artStyle || '精致剧场版2D动漫电影画风，京阿尼与新海诚通透光影').trim();
+    const outfit = String(draft.meta?.artBible?.outfit || '契合本曲氛围的精致主题服饰').trim();
+    const refLead = process.env.MV_REF_LEAD_IMAGE || '/opt/qq-cover/ref_xiaojingjing_face.jpg';
+    const imageOutDir = process.env.MV_IMAGE_OUT_DIR || '/opt/qq-bridge/audio/images';
+    const neg = '黑边, 上下黑边, 宽银幕黑框, 画幅边框, 大片空白灰雾, 枯树枝, 猫耳, 狐狸耳, 兽耳, 尖耳朵, 文字, 汉字, 书法字, 日文, 英文, 水印, 签名, 畸形手, 多余肢体, 低画质, 模糊, 低角度仰拍, 仰视裙底, 裙底, 走光, 内衣, 内裤, 胖次, 暴露, 性感, 擦边, 色情引导, 赤脚, 裸足, 盘腿坐, 抱膝坐, 秋千, 坐姿抬腿, NSFW, upskirt, panty shot, low angle from below, underwear, lingerie, barefoot, knees up, sitting on swing';
     const updated = [];
 
     for (const idx of idxList) {
       const prompt = [
-        '精致日系动漫水彩厚涂电影级插画，16:9满幅全屏构图（严禁上下黑边或电影黑框），新海诚与京阿尼风格通透光影。',
-        `主角为同一位可爱的人类动漫少女（严禁画猫耳或兽耳）：${BIG_FAT_FISH_DNA}。`,
-        `契合歌曲《${song}》${moodHint ? `（${moodHint}）` : ''}的第 ${idx} 幕唯美分镜。`,
+        `${artStyle}，16:9满幅全屏电影级构图（三层饱满景深，严禁空白灰底或黑框）。`,
+        `主角为同一位可爱的人类动漫少女（严禁画猫耳或兽耳，海蓝渐变长发、蔚蓝大眼、蓝色小鲸鱼耳饰与天蓝色大鲸尾；服饰：${outfit}，穿得体鞋袜，严禁赤脚，嘴唇自然轻闭不张嘴唱歌）。`,
+        `契合歌曲《${song}》${moodHint ? `（${moodHint}）` : ''}的第 ${idx} 幕饱满唯美分镜。`,
         extraPrompt ? `特别修正要求：${String(extraPrompt).trim()}。` : '',
-        idx === 1 ? '主角位于画面偏右侧，左上角留干净暗调天空留白。' : '',
-        '全年龄清新健康绘本构图，平视或微俯视视角，连衣裙自然端庄垂落，严禁低角度仰拍、仰视裙底、裙底走光或任何擦边元素，严禁出现任何黑边、边框、文字、水印或猫耳兽耳。',
+        idx === 1 ? '主角位于画面偏右侧，左侧保留柔和偏暗但细节丰富的环境景深便于排版极简封面歌名。' : '',
+        '全年龄清新健康绘本构图，平视或微俯视视角，严禁出现任何文字、书法字、水印或黑边。',
       ].filter(Boolean).join('');
 
-      const res = await fetch(`${DRAW_BASE_URL}/draw`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ prompt: prompt.slice(0, 780), style: 'none', size: '1280*720', negative: neg }),
-        signal: AbortSignal.timeout(150000),
-      });
-      const d = await res.json().catch(() => ({}));
-      if (!res.ok || !d?.ok || !d?.file || !fs.existsSync(d.file)) {
-        throw new Error(`重画第 ${idx} 幕失败: ${d?.error || `HTTP ${res.status}`}`);
+      let newFile = '';
+      try {
+        fs.mkdirSync(imageOutDir, { recursive: true });
+        const agnesOut = path.join(imageOutDir, `agnes-redraw-${Date.now()}-${idx}.jpg`);
+        const agnesPrompt = [
+          '2D theatrical anime film still, thin crisp dark ink contour lines, luminous cel shading, lush 3-layer background depth, full-bleed 16:9.',
+          fs.existsSync(refLead) ? 'INHERIT FROM Image 1 ONLY the anime girl face shape, sapphire-blue eyes, sky-blue gradient hair, light-blue whale-fin ears, and crisp 2D cel style (DO NOT inherit Image 1 clothes or background).' : '',
+          prompt,
+          'STRICT EXCLUSION: NOT photorealistic, NOT 3D CG, strictly CLOSED LIPS, NO barefoot, NO text/letters/calligraphy/watermarks/borders.',
+        ].filter(Boolean).join(' ');
+        newFile = await generateImageWithAgnes({
+          prompt: agnesPrompt,
+          outPath: agnesOut,
+          refImagePath: fs.existsSync(refLead) ? refLead : '',
+          size: '2K',
+          ratio: '16:9',
+          log,
+        });
+      } catch {}
+
+      if (!newFile) {
+        const res = await fetch(`${DRAW_BASE_URL}/draw`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ prompt: prompt.slice(0, 780), style: 'none', size: '1280*720', negative: neg }),
+          signal: AbortSignal.timeout(150000),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || !d?.ok || !d?.file || !fs.existsSync(d.file)) {
+          throw new Error(`重画第 ${idx} 幕失败: ${d?.error || `HTTP ${res.status}`}`);
+        }
+        newFile = d.file;
       }
-      scenes[idx - 1] = d.file;
-      updated.push({ index: idx, file: d.file });
-      log(`[redraw] 草稿 ${draft.id} 第 ${idx} 幕已重画 -> ${path.basename(d.file)}`);
+      scenes[idx - 1] = newFile;
+      updated.push({ index: idx, file: newFile });
+      log(`[redraw] 草稿 ${draft.id} 第 ${idx} 幕已重画 -> ${path.basename(newFile)}`);
     }
 
     draft.assets = draft.assets || {};

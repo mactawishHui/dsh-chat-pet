@@ -54,11 +54,13 @@ function qaBadge(qa) {
   return `✅PASS(${qa.octave_glitch_pct ?? 0}%/${qa.excess_jump_pct ?? 0}%)`;
 }
 
-function visualModeBadge(mode, animCount = 0, reason = '') {
-  if (mode === 'seedance_video') return `🎬 Seedance 动画(${animCount || '全'}幕)`;
-  if (mode === 'hybrid_video_image') return `🎬 动静混排(${animCount}幕动画+精美插画兜底)`;
-  if (reason && reason !== 'user_requested_image_mode') return `🖼️ 精美插画模式(视频无额度自动降级)`;
-  return '🖼️ 精美插画模式';
+function visualModeBadge(mode, animCount = 0, reason = '', totalScenes = 0) {
+  const tot = Number(totalScenes) || 0;
+  const ratio = tot > 0 ? `${animCount}/${tot}幕` : `${animCount || '全'}幕`;
+  if (mode === 'seedance_video') return `🎬 Seedance 全动态 (${ratio})`;
+  if (mode === 'hybrid_video_image') return `🎬 动静混排 (${ratio}动画 + 精美插画兜底)`;
+  if (reason && reason !== 'user_requested_image_mode') return `🖼️ 精美插画模式 (${tot || 12}幕 · 视频无额度自动降级)`;
+  return `🖼️ 精美插画模式 (${tot || 12}幕)`;
 }
 
 export function createQqBiliAdmin(deps) {
@@ -254,8 +256,10 @@ export function createQqBiliAdmin(deps) {
       '/bili audio <歌名> — 发完整 MP3 审音频',
       '/bili clip <歌名> 1:40 25 — 切局部语音条秒听',
       '/bili lrc <歌名> — 查看带行号歌词',
-      '/bili render <歌名> [ambient|classic|narrative|image] — 音频通过，按指定风格渲 1080p MV',
-      '/bili preview <歌名> — 发封面+分镜拼图+预览视频',
+      '/bili render <歌名> [redraw] [ambient|classic|narrative|image] — 音频通过，渲 12 幕 1080p MV（加 redraw 重画全套分镜）',
+      '/bili title <歌名> [序号|新标题] — 查看/审核/切换拟定标题',
+      '/bili tags <歌名> [标签1,标签2 或 +追加标签] — 查看/修改 B 站标签',
+      '/bili preview <歌名> — 发封面+12幕分镜拼图+预览视频',
       '/bili pub <歌名> [now|schedule] — 投稿（需二次确认）',
       '/bili run — 按队列制作下一首（先出音频推 QQ）',
       '💡 也可以直接私聊自然语言吩咐小鲸鲸（如“推荐几首有梗的歌”“帮我做一首《兰亭序》”“0:16-0:33还原原曲”）！'
@@ -594,9 +598,71 @@ export function createQqBiliAdmin(deps) {
           tags: params.tags,
         },
       });
-      const text = `✅ 已更新草稿《${draft.meta?.song || draft.id}》元数据：\n标题：${r.draft?.title}`;
+      const tagsLine = Array.isArray(r.draft?.tags) && r.draft.tags.length
+        ? `\n标签：${r.draft.tags.map((t) => `#${t}`).join(' ')}`
+        : '';
+      const text = `✅ 已更新草稿《${draft.meta?.song || draft.id}》投稿信息：\n标题：${r.draft?.title}${tagsLine}`;
       if (directSendToQQ) await sendOwnerText(text);
       return { ok: true, draft: r.draft, text };
+    }
+
+    if (act === 'review_title') {
+      const draft = await resolveDraftRef(params.draft || params.song || params.id);
+      if (!draft) throw new Error(`找不到对应草稿: ${params.draft || params.song || ''}`);
+      const songName = draft.meta?.song || draft.id;
+      const cands = Array.isArray(draft.meta?.titleCandidates) ? draft.meta.titleCandidates : [];
+      const rawVal = String(params.title || '').trim();
+      if (!rawVal) {
+        const lines = [
+          `📝 《${songName}》投稿标题与标签审核（${draft.id}）`,
+          `当前标题：${draft.title || '（空）'}`,
+          ...(cands.length ? ['', '备选标题（发 /bili title ' + songName + ' 序号 一键切换）：', ...cands.map((t, i) => `${i + 1}. ${t}`)] : []),
+          ...(Array.isArray(draft.tags) && draft.tags.length ? ['', `当前标签：${draft.tags.map((t) => `#${t}`).join(' ')}`] : []),
+          '',
+          `👉 自定义标题：/bili title ${songName} 你的新标题`,
+          `👉 修改/追加标签：/bili tags ${songName} +热梗词`,
+        ];
+        const text = lines.join('\n');
+        if (directSendToQQ) await sendOwnerText(text);
+        return { ok: true, draft, text };
+      }
+      let nextTitle = rawVal;
+      if (/^[1-9]$/.test(rawVal)) {
+        const pick = cands[Number(rawVal) - 1];
+        if (!pick) throw new Error(`没有第 ${rawVal} 个备选标题（当前共 ${cands.length} 个备选）`);
+        nextTitle = pick;
+      }
+      return await handleAgentAction(key, 'edit_meta', { id: draft.id, title: nextTitle }, { directSendToQQ });
+    }
+
+    if (act === 'review_tags') {
+      const draft = await resolveDraftRef(params.draft || params.song || params.id);
+      if (!draft) throw new Error(`找不到对应草稿: ${params.draft || params.song || ''}`);
+      const songName = draft.meta?.song || draft.id;
+      const rawVal = String(params.tags || '').trim();
+      if (!rawVal) {
+        const curTags = Array.isArray(draft.tags) ? draft.tags : [];
+        const text = [
+          `🏷️ 《${songName}》当前 B 站标签（${curTags.length}/10）：`,
+          curTags.length ? curTags.map((t) => `#${t}`).join(' ') : '（暂无标签）',
+          '',
+          `👉 替换标签：/bili tags ${songName} 我俩天下第一好,咏春,七朵组合,AI翻唱,DeepSeek,大肥鱼`,
+          `👉 追加标签：/bili tags ${songName} +我俩天下第一好,北魏牵手女俑`,
+        ].join('\n');
+        if (directSendToQQ) await sendOwnerText(text);
+        return { ok: true, draft, text };
+      }
+      const isAppend = rawVal.startsWith('+') || rawVal.startsWith('＋');
+      const parsed = rawVal
+        .replace(/^[+＋]+/, '')
+        .split(/[,，、\s]+/)
+        .map((t) => t.replace(/^[#＃]+|[#＃]+$/g, '').trim())
+        .filter(Boolean);
+      const nextTags = isAppend
+        ? [...new Set([...parsed, ...(Array.isArray(draft.tags) ? draft.tags : [])])].slice(0, 10)
+        : [...new Set(parsed)].slice(0, 10);
+      if (!nextTags.length) throw new Error('请提供至少一个有效标签');
+      return await handleAgentAction(key, 'edit_meta', { id: draft.id, tags: nextTags }, { directSendToQQ });
     }
 
     if (act === 'queue') {
@@ -714,6 +780,7 @@ export function createQqBiliAdmin(deps) {
         `⚠️ 【投稿二次确认】`,
         `动作：${mode === 'now' ? '🚀 立即投稿到 B 站' : `🕒 定时发布（${slotTime}）`}`,
         `标题：${draft.title}`,
+        Array.isArray(draft.tags) && draft.tags.length ? `标签：${draft.tags.map((t) => `#${t}`).join(' ')}` : '',
         `草稿：${draft.id} | 时长：${fmtDur(draft.meta?.durationSec)} | 音质：${qaBadge(draft.meta?.audioQa)}`,
         draft.requestedBy ? `点歌致谢：${draft.requestedBy}` : '',
         '',
@@ -849,9 +916,12 @@ export function createQqBiliAdmin(deps) {
       } else if (sub === 'render' || sub === 'ok') {
         let videoMode = '';
         let videoStyleMode = '';
+        let drawNewScenes = false;
         for (const tk of args.slice(1)) {
           const low = String(tk || '').toLowerCase();
-          if (['classic', 'legacy', 'old', '经典', '原版', '老风格'].includes(low)) {
+          if (['redraw', '重画', '新分镜', 'fresh'].includes(low)) {
+            drawNewScenes = true;
+          } else if (['classic', 'legacy', 'old', '经典', '原版', '老风格'].includes(low)) {
             videoStyleMode = 'classic';
             if (!videoMode) videoMode = 'image';
           } else if (['narrative', 'drama', '剧情', '运镜'].includes(low)) {
@@ -866,8 +936,19 @@ export function createQqBiliAdmin(deps) {
         }
         await handleAgentAction(key, 'render', {
           draft: args[0] || '',
+          drawNewScenes,
           videoMode: videoMode || 'auto',
           videoStyleMode,
+        }, { directSendToQQ: true });
+      } else if (sub === 'title' || sub === '标题') {
+        await handleAgentAction(key, 'review_title', {
+          draft: args[0] || '',
+          title: args.slice(1).join(' ').trim(),
+        }, { directSendToQQ: true });
+      } else if (sub === 'tags' || sub === 'tag' || sub === '标签') {
+        await handleAgentAction(key, 'review_tags', {
+          draft: args[0] || '',
+          tags: args.slice(1).join(' ').trim(),
         }, { directSendToQQ: true });
       } else if (sub === 'queue' || sub === 'q') {
         await handleAgentAction(key, 'queue', {}, { directSendToQQ: true });
@@ -952,18 +1033,24 @@ export function createQqBiliAdmin(deps) {
 
     if (kind === 'draft_ready') {
       const qaStr = qaBadge(event.audioQa);
-      const visStr = visualModeBadge(event.videoModeUsed, event.animatedSceneCount, event.videoFallbackReason);
+      const visStr = visualModeBadge(event.videoModeUsed, event.animatedSceneCount, event.videoFallbackReason, event.sceneCount);
+      const cands = Array.isArray(event.titleCandidates) ? event.titleCandidates.filter(Boolean) : [];
+      const tags = Array.isArray(event.tags) ? event.tags.filter(Boolean) : [];
       const lines = [
-        event.qaFailed ? `⚠️ 【视频成片 · 音质告警】《${event.song}》` : `🎬 【1080p MV 渲染完成！】《${event.song}》`,
-        `标题：${event.title || event.song}`,
-        `时长：${fmtDur(event.durationSec)} | 音质：${qaStr} | 草稿：${event.draftId}`,
-        `视觉模式：${visStr}`,
+        event.qaFailed ? `⚠️ 【视频成片 · 音质告警】《${event.song}》` : `🎬 【1080p MV 渲染完成，请终审标题与画面！】《${event.song}》`,
+        `📝 拟定标题：${event.title || event.song}`,
+        ...(cands.length > 1 ? ['💡 备选标题（发 /bili title ' + event.song + ' 序号 一键切换）：', ...cands.map((t, i) => `   ${i + 1}. ${t}`)] : []),
+        tags.length ? `🏷️ 标签：${tags.map((t) => `#${t}`).join(' ')}` : '',
+        `⏱️ 时长：${fmtDur(event.durationSec)} | 音质：${qaStr} | 草稿：${event.draftId}`,
+        `🎞️ 视觉模式：${visStr}`,
         event.requestedBy ? `粉丝点歌：${event.requestedBy}` : '',
         event.autoScheduledInfo ? `🕒 已自动排入定时发布：${event.autoScheduledInfo}` : '',
         event.note ? `备注：${event.note}` : '',
         event.reserveCount !== undefined ? `常备库存：${event.reserveCount}/${event.targetReserveCount || 3} 首` : '',
         '',
-        `👉 审核确认发布：`,
+        `👉 审核与修改：`,
+        `• 改标题/选备选：/bili title ${event.song} 2（或直接跟新标题）`,
+        `• 改/加标签：/bili tags ${event.song} +热梗标签`,
         `• 排明天 18:00 定时发：/bili pub ${event.song} schedule`,
         `• 立刻发布：/bili pub ${event.song} now`,
       ].filter(Boolean).join('\n');

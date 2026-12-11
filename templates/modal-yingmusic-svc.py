@@ -242,6 +242,133 @@ def _despike_octave_glitches(idx, midi_raw):
     return m
 
 
+def _spectral_harmony_continuity_fix(y_16k, f0_100hz):
+    """
+    STFT Spectral Harmony-Continuity Guard:
+    When a 2-part harmony chorus briefly lures monophonic RMVPE away from the continuous main melody
+    (e.g., jumping +5st from D4=293Hz onto an upper 4th harmony G4=392Hz for 200-500ms while left & right
+    neighbors stay on D4=293Hz), verify via STFT whether the neighbor melody fundamental + harmonics
+    are STILL strongly co-occurring in the audio (ratio >= 0.35 vs ~0.01 for real solo melody jumps).
+    If confirmed polyphonic, snap the excursion back to the continuous melody bridge!
+    """
+    import numpy as np
+
+    out = f0_100hz.astype(np.float64).copy()
+    idx = np.where(out > 20.0)[0]
+    if len(idx) < 25:
+        return f0_100hz, 0
+
+    midi = 69.0 + 12.0 * np.log2(out[idx] / 440.0)
+    n_fft = 4096
+    hop = 160
+    win_len = 1280
+    win = np.hanning(win_len)
+    y_pad = np.pad(y_16k.astype(np.float64), (win_len // 2, win_len // 2))
+    spec_cache = {}
+
+    def get_spec(t):
+        if t in spec_cache:
+            return spec_cache[t]
+        c = int(t) * hop
+        if c + win_len > len(y_pad):
+            return None
+        seg = y_pad[c : c + win_len]
+        if float(np.sqrt(np.mean(seg * seg))) < 0.008:
+            return None
+        sp = np.abs(np.fft.rfft(seg * win, n=n_fft))
+        spec_cache[t] = sp
+        return sp
+
+    def pk(spec, fc):
+        i0 = max(0, int(np.floor(fc * 0.955 * n_fft / 16000.0)))
+        i1 = min(len(spec), int(np.ceil(fc * 1.045 * n_fft / 16000.0)) + 1)
+        return float(spec[i0:i1].max()) if i1 > i0 else 0.0
+
+    n_fixed = 0
+    # Split into musical phrases separated by >300ms silence
+    phrase_splits = np.where(np.diff(idx) > 30)[0] + 1
+    for p_isl in np.split(np.arange(len(idx)), phrase_splits):
+        L = len(p_isl)
+        if L < 15:
+            continue
+        p_idx = idx[p_isl]
+        p_m = midi[p_isl].copy()
+
+        # Segment into note-level runs (break on >=2.6st jump or >50ms consonant gap)
+        breaks = np.where((np.abs(np.diff(p_m)) >= 2.6) | (np.diff(p_idx) > 5))[0] + 1
+        raw_runs = [r for r in np.split(np.arange(L), breaks) if len(r) > 0]
+        if len(raw_runs) < 3:
+            continue
+
+        # Merge adjacent runs that stay at essentially the same pitch (<=1.8st) across short <=180ms gaps
+        runs = [raw_runs[0]]
+        for r in raw_runs[1:]:
+            prev = runs[-1]
+            gap = p_idx[r[0]] - p_idx[prev[-1]]
+            if gap <= 18 and abs(float(np.median(p_m[r])) - float(np.median(p_m[prev]))) <= 1.8:
+                runs[-1] = np.concatenate([prev, r])
+            else:
+                runs.append(r)
+
+        if len(runs) < 3:
+            continue
+
+        changed = False
+        for r_i in range(1, len(runs) - 1):
+            run = runs[r_i]
+            dur_frames = int(p_idx[run[-1]] - p_idx[run[0]] + 1)
+            if dur_frames > 65 or len(run) < 3:
+                continue
+            l_run = runs[r_i - 1]
+            r_run = runs[r_i + 1]
+            gap_l = int(p_idx[run[0]] - p_idx[l_run[-1]])
+            gap_r = int(p_idx[r_run[0]] - p_idx[run[-1]])
+            if gap_l > 25 or gap_r > 25:
+                continue
+
+            lmed = float(np.median(p_m[l_run[-min(18, len(l_run)) :]]))
+            rmed_r = float(np.median(p_m[r_run[: min(18, len(r_run))]]))
+            if abs(lmed - rmed_r) > 2.5:
+                continue
+
+            target = 0.5 * (lmed + rmed_r)
+            rmed = float(np.median(p_m[run]))
+            delta = abs(rmed - target)
+            if not (2.8 <= delta <= 9.5):
+                continue
+
+            f_nbr = 440.0 * (2.0 ** ((target - 69.0) / 12.0))
+            if f_nbr < 150.0:
+                continue
+
+            r_f1_list = []
+            r_h_list = []
+            for k in run:
+                t = p_idx[k]
+                f_cur = 440.0 * (2.0 ** ((p_m[k] - 69.0) / 12.0))
+                sp = get_spec(t)
+                if sp is None:
+                    continue
+                e_n = pk(sp, f_nbr)
+                e_c = pk(sp, f_cur)
+                h_n = e_n + 0.6 * pk(sp, 2.0 * f_nbr) + 0.35 * pk(sp, 3.0 * f_nbr)
+                h_c = e_c + 0.6 * pk(sp, 2.0 * f_cur) + 0.35 * pk(sp, 3.0 * f_cur)
+                r_f1_list.append(e_n / (e_c + 1e-6))
+                r_h_list.append(h_n / (h_c + 1e-6))
+
+            if len(r_f1_list) >= 3 and float(np.median(r_f1_list)) >= 0.35 and float(np.median(r_h_list)) >= 0.38:
+                bridge = np.linspace(lmed, rmed_r, len(run))
+                micro = np.clip(p_m[run] - rmed, -0.8, 0.8) * 0.25
+                p_m[run] = bridge + micro
+                n_fixed += len(run)
+                changed = True
+
+        if changed:
+            out[p_idx] = 440.0 * (2.0 ** ((p_m - 69.0) / 12.0))
+
+    return out.astype(f0_100hz.dtype), int(n_fixed)
+
+
 def _piecewise_jump_cost(diff, thresh, k_quad, cap_leap):
     import numpy as np
 
@@ -594,7 +721,7 @@ class YingMusicSvcService:
             f0_ref = orig_f0_fn(y_ref_16k, thred=0.03)
             f0_raw = orig_f0_fn(y_src_16k, thred=0.03)
 
-            # 1) Always run STFT sub-harmonic octave guard + isolated despiker
+            # 1) Always run STFT sub-harmonic octave guard + isolated despiker + spectral harmony continuity guard
             f0_proc, n_spec_fix = _spectral_octave_fix(y_src_16k, f0_raw)
             duet_stats["spectral_octave_fix_sec"] = round(n_spec_fix / 100.0, 2)
             v_idx = np.where(f0_proc > 1.0)[0]
@@ -602,6 +729,8 @@ class YingMusicSvcService:
                 m_raw = 69.0 + 12.0 * np.log2(f0_proc[v_idx].astype(np.float64) / 440.0)
                 m_cln = _despike_octave_glitches(v_idx, m_raw)
                 f0_proc[v_idx] = (440.0 * (2.0 ** ((m_cln - 69.0) / 12.0))).astype(f0_proc.dtype)
+            f0_proc, n_harm_fix = _spectral_harmony_continuity_fix(y_src_16k, f0_proc)
+            duet_stats["harmony_fix_sec"] = round(n_harm_fix / 100.0, 2)
 
             # 2) Optional Up-Only Female-Register Duet Unifier (for genuine male/female duets)
             if auto_duet_octave:

@@ -135,12 +135,12 @@ function loadConfig() {
 
 const DEFAULT_SETTINGS = {
   autoPublish: false,
-  commentMode: 'review', // 'off' | 'review' | 'auto'（默认 review：只点赞+收集点歌，不自动发评论防阿瓦隆风控）
+  commentMode: 'auto', // 'off' | 'review' | 'auto'（能公开评论直接回复不点赞；不能评论/被吞评则改点赞+私信兜底）
   dmMode: 'review',      // 'off' | 'review' | 'auto'
   autoQueueRequests: true,
-  autoPinFirstComment: false,       // 暂停自动发置顶首评（养号期零自动发评）
-  autoLikeComments: true,           // 自动给自有视频下正常观众评论点 UP 主红心赞
-  replyToRequesterComments: false,  // 关闭跨视频旧评论回访
+  autoPinFirstComment: false,       // 暂停自动发置顶首评（避免不必要风控）
+  autoLikeComments: false,          // 能回复评论时不自动点赞；仅在无法公开回复时触发兜底点赞
+  replyToRequesterComments: false,  // 永久关闭跨视频旧评论回访/评论区艾特回来看（防风控）
   autoDynamicMentionRequesters: true, // 点歌新视频放出后自动发 1 条带官方 type=2 蓝字真 @ 的动态通知点歌人
   pollIntervalMin: 30,
   maxCommentsPerDay: 12,
@@ -1874,18 +1874,18 @@ async function pollCommunityOnce() {
         };
 
         if (checkIn.safe && perUserVideoCount < 2) {
-          try {
-            // 自动给自有视频下安全合规的观众评论点一个「UP主觉得很赞」红心（不发评论，零阿瓦隆风险）
-            if (settings.autoLikeComments !== false) {
-              try {
-                await bili.likeComment({ oid: v.aid, rpid: r.rpid, allowedOids: ownAids });
-                item.liked = true;
-                item.likedAt = new Date().toISOString();
-                log(`[poll] ❤️ 已点赞自有视频 ${v.bvid} 下 ${r.uname} 的评论 rpid=${r.rpid}`);
-              } catch (le) {
-                log(`[poll] 点赞评论跳过(${r.rpid}): ${le.message}`);
-              }
+          const tryFallbackLike = async (reason = '') => {
+            if (item.liked) return;
+            try {
+              await bili.likeComment({ oid: v.aid, rpid: r.rpid, allowedOids: ownAids });
+              item.liked = true;
+              item.likedAt = new Date().toISOString();
+              log(`[poll] ❤️ 无法公开评论(${reason || 'fallback'})，已改为给 ${r.uname} 点红心赞 (rpid=${r.rpid})`);
+            } catch (le) {
+              log(`[poll] 兜底点赞跳过(${r.rpid}): ${le.message}`);
             }
+          };
+          try {
             // 评论区自动识别观众点歌/投票选歌 -> 自动排入优先歌单，并把真实入队结果告知回复生成器
             let extraContext = '';
             if (settings.autoQueueRequests !== false && shouldCheckSongRequest(checkIn.sanitizedText, v.firstComment || '')) {
@@ -1910,11 +1910,11 @@ async function pollCommunityOnce() {
                   rank: enq.rank || 0,
                 };
                 if (enq.boosted) {
-                  extraContext = `【系统真实状态】这首《${enq.item.song}》之前也有小伙伴点过，你刚刚把这位观众也记进了点歌单并提高了排期热度（目前排在第 ${enq.rank || 1} 位）。注意：每天只发 1 首歌，绝不要承诺“明天就唱”，只说已记进点歌单加了热度、唱完发出来会回你这条评论通知你！`;
+                  extraContext = `【系统真实状态】这首《${enq.item.song}》之前也有小伙伴点过，你刚刚把这位观众也记进了点歌单并提高了排期热度（目前排在第 ${enq.rank || 1} 位）。注意：每天只发 1 首歌，绝不要承诺“明天就唱”，也不要说会在评论区 @ 艾特或回原评论通知，只开心说已记进点歌单加了热度、做好发在主页欢迎常来看看！`;
                 } else if (enq.queued) {
-                  extraContext = `【系统真实状态】你刚刚把观众点的《${enq.item.song}》自动排进了粉丝点歌单（目前排在第 ${enq.rank || 1} 位，按先后顺序和点赞互动热度排期）。注意：每天只发 1 首歌，绝不要承诺“明天就唱”或“明天凌晨唱”，开心回复对方说已记进点歌单、做好发出来会回你这条评论通知你回来看！`;
+                  extraContext = `【系统真实状态】你刚刚把观众点的《${enq.item.song}》自动排进了粉丝点歌单（目前排在第 ${enq.rank || 1} 位，按先后顺序和点赞互动热度排期）。注意：每天只发 1 首歌，绝不要承诺“明天就唱”或“明天凌晨唱”，也不要说会在评论区 @ 艾特或回原评论通知，开心回复已记进点歌单、做好发在主页欢迎常来看看！`;
                 } else if (enq.reason === 'already_queued') {
-                  extraContext = `【系统真实状态】《${enq.existing?.song || reqDet.song}》已经在点歌单里啦，每天更一首会陆续学完做好并在原评论通知回来看（不要承诺明天一定发）。`;
+                  extraContext = `【系统真实状态】《${enq.existing?.song || reqDet.song}》已经在点歌单里啦，每天更一首会陆续学完做好发在主页欢迎常来看看（不要承诺明天一定发，也不要说会在评论区 @ 艾特）。`;
                 } else if (enq.reason === 'already_published') {
                   extraContext = `【系统真实状态】《${reqDet.song}》你之前已经唱过发在主页啦，可以开心地让对方去主页翻看～`;
                 }
@@ -1945,7 +1945,7 @@ async function pollCommunityOnce() {
             const audit = auditPublicText(draftReply, { kind: 'comment', privateBlocklist: settings.privateBlocklist });
             if (audit.ok) {
               item.draftReply = audit.text;
-              // 若开启自动回复且未超日配额，强制携带 ownAids 白名单 + 拟人随机延迟发出
+              // 能公开评论就直接回复（不点赞）；不能评论（模式非 auto / 配额满 / 被吞评转私信）时改为点红心赞兜底
               const q = loadQuota();
               if (settings.commentMode === 'auto' && q.comments < settings.maxCommentsPerDay) {
                 if (sent > 0) await sleepMs(3500 + Math.floor(Math.random() * 4500));
@@ -1961,17 +1961,24 @@ async function pollCommunityOnce() {
                 bumpQuota(repRes.dmFallback ? 'dm' : 'comment', repRes.dmFallback ? r.mid : perUserVideoKey);
                 item.status = 'sent';
                 item.deliveryChannel = repRes.channel;
-                if (repRes.dmFallback) item.dmFallbackReason = repRes.reason || 'comment_shadow_hidden';
+                if (repRes.dmFallback) {
+                  item.dmFallbackReason = repRes.reason || 'comment_shadow_hidden';
+                  await tryFallbackLike(item.dmFallbackReason);
+                }
                 item.sentAt = new Date().toISOString();
                 sent += 1;
+              } else {
+                await tryFallbackLike(settings.commentMode !== 'auto' ? `mode_${settings.commentMode}` : 'daily_comment_quota_full');
               }
             } else {
               item.draftReply = draftReply;
               item.status = 'blocked';
               item.error = `出站防火墙拦截: ${audit.reasons.join('、')}`;
+              await tryFallbackLike('reply_audit_blocked');
             }
           } catch (e) {
             item.error = `拟稿/回复失败: ${e.message}`;
+            await tryFallbackLike('reply_exception');
           }
         } else if (perUserVideoCount >= 2) {
           item.status = 'skipped';

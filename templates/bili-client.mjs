@@ -900,6 +900,148 @@ export class BiliClient {
     return { ok: true, rpid: String(res?.data?.rpid_str || res?.data?.rpid || '') };
   }
 
+  /**
+   * 未登录匿名校验刚发布的评论/楼中楼回复是否「公开可见」（专门检测 B 站阿瓦隆吞评 / 仅自己可见 shadow-hide）：
+   * - 严禁携带 Cookie（带 Cookie 时 B 站会对自己展示“仅自己可见”的评论，造成假阳性）；
+   * - 楼中楼按时间正序分页，若子回复 >20 条会自动翻到最后一页核验目标 rpid。
+   */
+  async checkReplyPublicVisibility({ oid, root = '', rpid, waitMs = 4500 } = {}) {
+    const targetRpid = String(rpid || '').trim();
+    if (!oid || !targetRpid) return { checked: false, visible: null, reason: 'missing_oid_or_rpid' };
+    if (waitMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+    const anonHeaders = {
+      'user-agent': DEFAULT_UA,
+      referer: `https://www.bilibili.com/video/av${oid}`,
+      origin: 'https://www.bilibili.com',
+    };
+    const fetchAnonJson = async (url) => {
+      const res = await fetch(url, { headers: anonHeaders, signal: AbortSignal.timeout(12000) });
+      return res.json();
+    };
+    const hasTarget = (list) => Array.isArray(list) && list.some((x) => {
+      const id = String(x?.rpid_str || x?.rpid || '');
+      if (id === targetRpid) return true;
+      return Array.isArray(x?.replies) && x.replies.some((sub) => String(sub?.rpid_str || sub?.rpid || '') === targetRpid);
+    });
+
+    const safeRoot = String(root || '').trim();
+    if (safeRoot && safeRoot !== '0' && safeRoot !== targetRpid) {
+      try {
+        const j1 = await fetchAnonJson(
+          `https://api.bilibili.com/x/v2/reply/reply?type=1&oid=${encodeURIComponent(oid)}&root=${encodeURIComponent(safeRoot)}&ps=20&pn=1`
+        );
+        if (j1?.code === 0) {
+          if (hasTarget(j1?.data?.replies)) {
+            return { checked: true, visible: true, status: 'public_visible', source: 'reply_reply_p1' };
+          }
+          const count = Number(j1?.data?.page?.count || 0);
+          if (count > 20) {
+            const lastPn = Math.ceil(count / 20);
+            const jLast = await fetchAnonJson(
+              `https://api.bilibili.com/x/v2/reply/reply?type=1&oid=${encodeURIComponent(oid)}&root=${encodeURIComponent(safeRoot)}&ps=20&pn=${lastPn}`
+            );
+            if (jLast?.code === 0) {
+              const foundLast = hasTarget(jLast?.data?.replies);
+              return {
+                checked: true,
+                visible: foundLast,
+                status: foundLast ? 'public_visible' : 'shadow_hidden',
+                source: `reply_reply_p${lastPn}`,
+              };
+            }
+          }
+          return { checked: true, visible: false, status: 'shadow_hidden', source: 'reply_reply_p1' };
+        }
+      } catch {}
+    }
+
+    // 兜底：未登录拉取主评论列表（兼容一级评论或 /reply/reply 临时限流）
+    try {
+      const jMain = await fetchAnonJson(
+        `https://api.bilibili.com/x/v2/reply?type=1&oid=${encodeURIComponent(oid)}&pn=1&ps=20&sort=0`
+      );
+      if (jMain?.code === 0) {
+        const found = hasTarget(jMain?.data?.replies) || hasTarget(jMain?.data?.hots);
+        return {
+          checked: true,
+          visible: found,
+          status: found ? 'public_visible' : 'shadow_hidden',
+          source: 'reply_main_anon',
+        };
+      }
+      return { checked: false, visible: null, reason: `anon_api_code_${jMain?.code ?? 'err'}` };
+    } catch (e) {
+      return { checked: false, visible: null, reason: String(e?.message || e) };
+    }
+  }
+
+  /**
+   * 观众反馈必达机制：回复自有视频评论 + 公开可见性校验，若发不出评论或发完被吞/仅自己可见，自动补发 B 站私信回应！
+   * 保证每一条认真提建议/点歌的观众都能切实收到小鲸鲸的回应，而不是被阿瓦隆静默吞评。
+   */
+  async replyCommentWithDmFallback({
+    oid,
+    root,
+    parent,
+    message,
+    receiverId = '',
+    dmText = '',
+    allowedOids = null,
+    verifyWaitMs = 4500,
+    fallbackIfUnverified = false,
+  }) {
+    const safeRoot = (root && String(root) !== '0') ? String(root) : String(parent || '');
+    const myMid = String(this.readCookies().mid || '');
+    const cleanReceiver = String(receiverId || '').trim();
+    const canDm = /^\d+$/.test(cleanReceiver) && cleanReceiver !== myMid;
+
+    let commentErr = '';
+    let rpid = '';
+    let vis = null;
+
+    try {
+      const posted = await this.replyComment({ oid, root, parent, message, allowedOids });
+      rpid = String(posted?.rpid || '');
+      vis = await this.checkReplyPublicVisibility({ oid, root: safeRoot, rpid, waitMs: verifyWaitMs });
+      if (vis.checked && vis.visible === true) {
+        this.log(`[bili-client] ✅ 评论回复已公开发布且匿名可见 (oid=${oid}, rpid=${rpid})`);
+        return { ok: true, channel: 'comment', rpid, visible: true, dmFallback: false, visibility: vis };
+      }
+      if (!vis.checked && !fallbackIfUnverified) {
+        this.log(`[bili-client] ℹ️ 评论已提交 rpid=${rpid}（匿名接口未完成复核: ${vis.reason || 'unknown'}）`);
+        return { ok: true, channel: 'comment_unverified', rpid, visible: null, dmFallback: false, visibility: vis };
+      }
+      commentErr = vis.checked ? 'comment_shadow_hidden' : `comment_unverified:${vis.reason || 'unknown'}`;
+      this.log(`[bili-client] ⚠️ 评论回复 rpid=${rpid} 公开不可见(${commentErr})，准备自动切私信回应 uid=${cleanReceiver || '无'}`);
+    } catch (e) {
+      commentErr = String(e?.message || e);
+      this.log(`[bili-client] ⚠️ 评论回复发送失败(${commentErr})，准备自动切私信回应 uid=${cleanReceiver || '无'}`);
+    }
+
+    if (!canDm) {
+      if (rpid) {
+        return { ok: true, channel: 'comment_hidden_no_uid', rpid, visible: false, dmFallback: false, reason: commentErr, visibility: vis };
+      }
+      throw new Error(`评论回复失败且无可用私信 UID 兜底: ${commentErr}`);
+    }
+
+    const finalDm = String(dmText || message || '').trim();
+    const dmRes = await this.sendDm({ receiverId: cleanReceiver, text: finalDm });
+    this.log(`[bili-client] 💌 已自动切换私信送达 uid=${cleanReceiver} (msgKey=${dmRes.msgKey}, 触发原因=${commentErr})`);
+    return {
+      ok: true,
+      channel: 'dm_fallback',
+      rpid,
+      visible: false,
+      dmFallback: true,
+      dmMsgKey: dmRes.msgKey,
+      reason: commentErr,
+      visibility: vis,
+    };
+  }
+
   /** 在自己的已发布视频下发布一级首评（强制校验 allowedOids 归属白名单，绝不允许触碰他人视频） */
   async postTopLevelComment({ oid, message, allowedOids = null }) {
     if (!allowedOids || !allowedOids.has(Number(oid))) {

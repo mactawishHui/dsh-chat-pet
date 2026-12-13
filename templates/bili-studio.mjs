@@ -712,9 +712,17 @@ async function notifySelectedSongRequester(item) {
   const audit = auditPublicText(msg, { kind: 'comment', privateBlocklist: settings.privateBlocklist });
   if (!audit.ok) return;
   try {
-    await bili.replyComment({ oid, root: rpid, parent: rpid, message: audit.text, allowedOids: ownAids });
+    const res = await bili.replyCommentWithDmFallback({
+      oid,
+      root: rpid,
+      parent: rpid,
+      message: audit.text,
+      receiverId: String(firstReq?.uid || item.requestedByUid || ''),
+      dmText: `哈喽呀！小鲸鲸看到你点的《${item.song}》啦，已经排到下一首开唱了，录完画完发出来再来通知你听～（评论区好像被吞啦，特意私信跟你说一声！）`,
+      allowedOids: ownAids,
+    });
     updateQueueItem(item.id, { selectedNotifiedAt: new Date().toISOString() });
-    log(`[queue] 📣 已在自有视频 oid=${oid} 原点歌评论下回复预告：下一首就唱《${item.song}》`);
+    log(`[queue] 📣 已通过 ${res.channel} 通知点歌观众：下一首就唱《${item.song}》 (oid=${oid})`);
   } catch (e) {
     log(`[queue] 预告回复跳过(${e.message})`);
   }
@@ -1350,9 +1358,17 @@ async function notifyDeliveredSongRequesters(bvid) {
     if (!(oid > 0) || !rpid || !ownAids.has(oid)) continue;
     try {
       if (sent > 0) await sleepMs(3500);
-      await bili.replyComment({ oid, root: rpid, parent: rpid, message: audit.text, allowedOids: ownAids });
+      const res = await bili.replyCommentWithDmFallback({
+        oid,
+        root: rpid,
+        parent: rpid,
+        message: audit.text,
+        receiverId: String(org.uid || ''),
+        dmText: `来交作业啦～你之前点的《${songName}》小鲸鲸已经唱完并做好 MV 发出来咯，欢迎去主页听听看这版怎么样呀！（评论区回复可能被吞，特意私信通知你一声～）`,
+        allowedOids: ownAids,
+      });
       sent += 1;
-      log(`[delivery-notify] 📣 已在旧视频 oid=${oid} 原点歌评论 rpid=${rpid} 下通知交作业: 《${songName}》`);
+      log(`[delivery-notify] 📣 已通过 ${res.channel} 通知交作业: 《${songName}》 (oid=${oid}, rpid=${rpid})`);
     } catch (e) {
       log(`[delivery-notify] 通知跳过(oid=${oid}, rpid=${rpid}): ${e.message}`);
     }
@@ -1933,15 +1949,19 @@ async function pollCommunityOnce() {
               const q = loadQuota();
               if (settings.commentMode === 'auto' && q.comments < settings.maxCommentsPerDay) {
                 if (sent > 0) await sleepMs(3500 + Math.floor(Math.random() * 4500));
-                await bili.replyComment({
+                const repRes = await bili.replyCommentWithDmFallback({
                   oid: v.aid,
                   root: r.root,
                   parent: r.rpid,
                   message: audit.text,
+                  receiverId: r.mid,
+                  dmText: `哈喽呀～看到你在《${v.title}》下的评论啦！因为评论区回复好像没显示出来，小鲸鲸特意私信来认真回复你：${audit.text}`,
                   allowedOids: ownAids,
                 });
-                bumpQuota('comment', perUserVideoKey);
+                bumpQuota(repRes.dmFallback ? 'dm' : 'comment', repRes.dmFallback ? r.mid : perUserVideoKey);
                 item.status = 'sent';
+                item.deliveryChannel = repRes.channel;
+                if (repRes.dmFallback) item.dmFallbackReason = repRes.reason || 'comment_shadow_hidden';
                 item.sentAt = new Date().toISOString();
                 sent += 1;
               }
@@ -2063,14 +2083,19 @@ async function approveInboxReply(itemId, overrideText = '') {
   if (kind === 'comment') {
     const prof = await getAccountCached();
     const ownAids = getOwnVideoAidSet(String(prof?.mid || ''));
-    await bili.replyComment({
+    const videoHint = item.videoTitle ? `《${item.videoTitle}》` : '视频';
+    const repRes = await bili.replyCommentWithDmFallback({
       oid: item.target.oid,
       root: item.target.root,
       parent: item.target.parent,
       message: audit.text,
+      receiverId: String(item.senderUid || ''),
+      dmText: `哈喽呀～看到你在${videoHint}下的留言啦！评论区回复好像没成功显示出来，小鲸鲸特意私信来回复你：${audit.text}`,
       allowedOids: ownAids,
     });
-    bumpQuota('comment', `${item.senderUid}@${item.target.oid}`);
+    item.deliveryChannel = repRes.channel;
+    if (repRes.dmFallback) item.dmFallbackReason = repRes.reason || 'comment_shadow_hidden';
+    bumpQuota(repRes.dmFallback ? 'dm' : 'comment', repRes.dmFallback ? String(item.senderUid || '') : `${item.senderUid}@${item.target.oid}`);
   } else {
     await bili.sendDm({ receiverId: item.target.receiverId, text: audit.text });
     if (item.target?.ackSeqno) await bili.ackDmSession({ talkerId: item.target.receiverId, ackSeqno: item.target.ackSeqno });

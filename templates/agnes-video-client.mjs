@@ -317,6 +317,30 @@ export const buildGentleMotionPrompt = buildCinematicMotionPrompt;
  * - 缓存文件名按分镜内容哈希命名（act01_<sha8>_10s.mp4），支持断点续传、重画单幕自动失效；
  * - 若无 Key 或触发免费额度耗尽，自动干净熔断并返回 `{ fallbackToImage: true }` 供无缝回退精美插画模式。
  */
+function parseBeijingRetryDelayMs(msg) {
+  const m = String(msg || '').match(/(\d{1,2}):(\d{2}):(\d{2})/);
+  if (!m) return 0;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  const ss = Number(m[3]);
+  if (hh > 23 || mm > 59 || ss > 59) return 0;
+  // 按东八区（UTC+8）换算至毫秒，安全处理跨午夜场景
+  const nowMs = Date.now();
+  const cstNow = new Date(nowMs + 8 * 3600 * 1000);
+  const targetCst = Date.UTC(
+    cstNow.getUTCFullYear(),
+    cstNow.getUTCMonth(),
+    cstNow.getUTCDate(),
+    hh,
+    mm,
+    ss,
+  ) - 8 * 3600 * 1000;
+  let delta = targetCst - nowMs;
+  if (delta < -12 * 3600 * 1000) delta += 24 * 3600 * 1000;
+  if (delta < 0 || delta > 45 * 60 * 1000) return 0;
+  return delta + 12 * 1000;
+}
+
 export async function animateScenesWithAgnes({
   scenes = [],
   sceneDescriptions = [],
@@ -329,9 +353,10 @@ export async function animateScenesWithAgnes({
   seconds = 10,
   size = '720P',
   model = DEFAULT_MODEL,
-  maxConc = 2,
+  maxConc = Number(process.env.AGNES_VIDEO_MAX_CONC || 1),
   submitCooldownMs = 15000,
-  maxTotalWaitMs = 70 * 60 * 1000,
+  maxTotalWaitMs = 150 * 60 * 1000,
+  maxThrottleWaits = Number(process.env.AGNES_MAX_THROTTLE_WAITS ?? 2),
   log = console.error,
 } = {}) {
   const apiKey = readAgnesApiKey();
@@ -376,16 +401,21 @@ export async function animateScenesWithAgnes({
 
   const active = new Map(); // idx -> { tid, outPath, submittedAt }
   const tStart = Date.now();
+  let effectiveDeadline = tStart + maxTotalWaitMs;
   let nextSubmitAt = 0;
   let lastSubmitOkAt = 0;
-  let zeroActive429Streak = 0;
+  let zeroActiveRpm429Streak = 0;
+  let newlyGeneratedCount = 0;
+  let throttleWaitsUsed = 0;
+  let dailyQuotaHit = false;
+  let retryAfterText = '';
   let quotaExhausted = false;
   let stopReason = '';
   const dataUriCache = new Map(); // idx -> 720p JPEG data URI
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  while ((active.size > 0 || queue.length > 0) && (Date.now() - tStart < maxTotalWaitMs)) {
+  while ((active.size > 0 || queue.length > 0) && (Date.now() < effectiveDeadline)) {
     // 1) 优先轮询活跃任务，完成后立刻释放并发槽
     for (const [idx, info] of [...active.entries()]) {
       if (Date.now() - info.submittedAt > 12 * 60 * 1000) {
@@ -402,12 +432,13 @@ export async function animateScenesWithAgnes({
           await downloadFileCurl(url, info.outPath);
           clips[idx] = info.outPath;
           completedCount += 1;
+          newlyGeneratedCount += 1;
           active.delete(idx);
           dataUriCache.delete(idx);
-          zeroActive429Streak = 0;
+          zeroActiveRpm429Streak = 0;
           nextSubmitAt = Math.min(nextSubmitAt, Date.now() + 2000);
           const mb = (fs.statSync(info.outPath).size / 1048576).toFixed(2);
-          log(`[agnes-video] ✅ 第 ${idx + 1}/${scenes.length} 幕完成 (${mb} MB) | 累计 ${completedCount}/${scenes.length}`);
+          log(`[agnes-video] ✅ 第 ${idx + 1}/${scenes.length} 幕完成 (${mb} MB) | 累计 ${completedCount}/${scenes.length} (本次新生成 ${newlyGeneratedCount})`);
         } else if (['failed', 'error', 'cancelled'].includes(st)) {
           log(`[agnes-video] ⚠️ 第 ${idx + 1} 幕生成失败(${st})，该幕自动保留精美插画兜底`);
           active.delete(idx);
@@ -461,7 +492,7 @@ export async function animateScenesWithAgnes({
           queue.shift();
           lastSubmitOkAt = Date.now();
           nextSubmitAt = lastSubmitOkAt + submitCooldownMs;
-          zeroActive429Streak = 0;
+          zeroActiveRpm429Streak = 0;
           log(`[agnes-video] 🚀 提交第 ${job.idx + 1}/${scenes.length} 幕 -> ${tid} (active=${active.size}, queued=${queue.length})`);
         } catch (e) {
           const status = Number(e?.status) || 0;
@@ -473,22 +504,43 @@ export async function animateScenesWithAgnes({
             log('[agnes-video] 🛑 检测到视频额度/鉴权不可用，停止提交剩余视频任务，优雅降级为精美插画模式！');
             queue.length = 0;
           } else if (status === 429) {
-            if (active.size > 0) {
-              nextSubmitAt = Date.now() + 25000;
-            } else {
-              zeroActive429Streak += 1;
-              if (zeroActive429Streak >= 3) {
+            const isDailyQuota = /今日.*额度.*用完|限速模式|每\s*\d+\s*分钟|请于\s*\d{1,2}:\d{2}/.test(msg);
+            if (isDailyQuota) {
+              dailyQuotaHit = true;
+              const tm = msg.match(/\d{1,2}:\d{2}:\d{2}/);
+              if (tm) retryAfterText = tm[0];
+              const waitBudget = parseBeijingRetryDelayMs(msg) || (30 * 60 * 1000 + 15000);
+              // 仅当尾声只剩 1~2 幕（且允许限速补尾）时，礼貌等待 1 次 30 分钟窗口补齐 12/12 满幕；
+              // 若整首还剩 >= 3 幕则立刻干净熔断，避免空耗数小时并完整保留已缓存片段！
+              if (active.size === 0 && maxThrottleWaits > 0 && queue.length <= maxThrottleWaits && throttleWaitsUsed < maxThrottleWaits) {
+                throttleWaitsUsed += 1;
+                nextSubmitAt = Date.now() + waitBudget;
+                effectiveDeadline = Math.max(effectiveDeadline, nextSubmitAt + 20 * 60 * 1000);
+                log(`[agnes-video] ⏳ 今日极速免费额度已用完（本次已新生成 ${newlyGeneratedCount} 条），仅剩最后 ${queue.length} 幕，按 Agnes 限速提示礼貌等待 ${Math.ceil(waitBudget / 60000)} 分钟（至 ${retryAfterText || '冷却结束'}）补齐满幕…`);
+              } else {
                 quotaExhausted = true;
-                stopReason = 'free_quota_exhausted_429';
-                log('[agnes-video] 🛑 无活跃任务下连续 3 次触发 429（免费视频额度已耗尽），自动降级为精美插画模式！');
+                stopReason = 'daily_free_quota_exhausted_429';
+                log(`[agnes-video] 🛑 今日极速免费生视频额度已用完（本次累计新生成 ${newlyGeneratedCount} 条，还剩 ${queue.length} 幕，下次限速放行 ${retryAfterText || '30min后'}），保留全部断点缓存并优雅结束！`);
+                queue.length = 0;
+              }
+            } else if (active.size > 0) {
+              nextSubmitAt = Date.now() + 30000;
+            } else {
+              // 短时 RPM 速率限制（非每日总额度耗尽）：温和退避重试，绝不误判为当日额度用尽！
+              zeroActiveRpm429Streak += 1;
+              if (zeroActiveRpm429Streak >= 8) {
+                quotaExhausted = true;
+                stopReason = 'free_rpm_rate_limit_429';
+                log('[agnes-video] 🛑 连续 8 次触发短时 API 速率限制（无活跃任务），保留断点缓存并优雅降级！');
                 queue.length = 0;
               } else {
-                nextSubmitAt = Date.now() + 35000;
+                const backoffSec = Math.min(65, 25 + zeroActiveRpm429Streak * 10);
+                nextSubmitAt = Date.now() + backoffSec * 1000;
               }
             }
           } else if ([500, 502, 503, 504].includes(status)) {
-            // 高峰期常见 503 video_queue_full（不扣额度）：每 6s 礼貌快试抢空槽
-            nextSubmitAt = Date.now() + 6000;
+            // 高峰期常见 503 video_queue_full（不扣额度）：每 10s 礼貌快试抢空槽（避免触发短时 RPM）
+            nextSubmitAt = Date.now() + 10000;
           } else if (status === 0 && job.netRetries < 3) {
             job.netRetries += 1;
             nextSubmitAt = Date.now() + 8000;
@@ -504,7 +556,7 @@ export async function animateScenesWithAgnes({
     if (active.size > 0 || queue.length > 0) {
       let waitMs = 10000;
       if (!quotaExhausted && queue.length > 0 && active.size < maxConc) {
-        waitMs = Math.max(1500, Math.min(6000, nextSubmitAt - Date.now()));
+        waitMs = Math.max(1500, Math.min(15000, nextSubmitAt - Date.now()));
       }
       await sleep(waitMs);
     }
@@ -517,6 +569,9 @@ export async function animateScenesWithAgnes({
   return {
     ok: completedCount > 0,
     quotaExhausted,
+    dailyQuotaHit,
+    retryAfterText,
+    newlyGeneratedCount,
     fallbackToImage,
     allAnimated,
     reason: stopReason || 'ok',

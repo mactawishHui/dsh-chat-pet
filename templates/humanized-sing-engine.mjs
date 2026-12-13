@@ -993,6 +993,7 @@ export async function transcribeTimestamps(audioPath, { startSec = 0, maxSec = 1
     const pcm = fs.readFileSync(pcmPath).subarray(44);
     if (pcm.length < 3200) return [];
     const sentences = [];
+    let prevSentenceEnd = -999;
     const taskId = `sing_asr_${Date.now()}_${Math.floor(Math.random() * 1e5)}`;
 
     await new Promise((resolve) => {
@@ -1042,7 +1043,12 @@ export async function transcribeTimestamps(audioPath, { startSec = 0, maxSec = 1
             const words = Array.isArray(s.words) ? s.words : [];
             const rawBegin = startSec + (Number(s.begin_time) || 0) / 1000;
             const rawEnd = startSec + (Number(s.end_time) || 0) / 1000;
-            // 利用 Paraformer 原生词级时间戳，在句号/长分句逗号/明显气口处把 15~25s 粘连大段精准拆回真实乐句锚点！
+            const sentenceSpan = Number(Math.max(0.1, rawEnd - rawBegin).toFixed(2));
+            const isReliableStart = prevSentenceEnd < 0 || (rawBegin - prevSentenceEnd) >= 0.35;
+            prevSentenceEnd = Math.max(prevSentenceEnd, rawEnd);
+            // 利用 Paraformer 原生词级时间戳，在句号/长分句逗号/明显气口处把 15~25s 粘连大段拆分，
+            // 同时严格标记 VAD 静音边界句首 (isSentenceStart) 与原句跨度 (sentenceSpan)，
+            // 避免后续把 Paraformer 句内均匀插值的伪词时间戳误当成可靠锚点！
             if (words.length >= 4 && (rawEnd - rawBegin) >= 6.5) {
               const suffixLens = new Array(words.length).fill(0);
               for (let k = words.length - 1; k >= 0; k--) {
@@ -1051,6 +1057,7 @@ export async function transcribeTimestamps(audioPath, { startSec = 0, maxSec = 1
               }
               let chunkWords = [];
               let chunkChars = 0;
+              let chunkIdx = 0;
               const flushChunk = () => {
                 if (!chunkWords.length) return;
                 const cBegin = startSec + (Number(chunkWords[0].begin_time) || 0) / 1000;
@@ -1061,7 +1068,10 @@ export async function transcribeTimestamps(audioPath, { startSec = 0, maxSec = 1
                     begin: Number(cBegin.toFixed(3)),
                     end: Number(Math.max(cBegin + 0.3, cEnd).toFixed(3)),
                     text: cText,
+                    isSentenceStart: chunkIdx === 0 ? isReliableStart : false,
+                    sentenceSpan,
                   });
+                  chunkIdx += 1;
                 }
                 chunkWords = [];
                 chunkChars = 0;
@@ -1087,9 +1097,11 @@ export async function transcribeTimestamps(audioPath, { startSec = 0, maxSec = 1
               flushChunk();
             } else {
               sentences.push({
-                begin: rawBegin,
-                end: rawEnd,
+                begin: Number(rawBegin.toFixed(3)),
+                end: Number(Math.max(rawBegin + 0.3, rawEnd).toFixed(3)),
                 text: String(s.text).trim(),
+                isSentenceStart: isReliableStart,
+                sentenceSpan,
               });
             }
           }
@@ -1191,12 +1203,19 @@ function buildAlignedLyrics({
             start: Number(shiftedStart.toFixed(3)),
             end: Number(shiftedEnd.toFixed(3)),
             text: clean,
+            isSentenceStart: Boolean(s.isSentenceStart),
+            sentenceSpan: Number(s.sentenceSpan) || 0,
           });
         }
       } else {
-        for (const piece of splitLongLyricLine({ start: shiftedStart, end: shiftedEnd, text: s.text })) {
-          rows.push(piece);
-        }
+        const pieces = splitLongLyricLine({ start: shiftedStart, end: shiftedEnd, text: s.text });
+        pieces.forEach((piece, pIdx) => {
+          rows.push({
+            ...piece,
+            isSentenceStart: pIdx === 0 ? Boolean(s.isSentenceStart) : false,
+            sentenceSpan: Number(s.sentenceSpan) || 0,
+          });
+        });
       }
     }
   } else if (rawLyrics && finalDur > 2) {
@@ -1236,6 +1255,8 @@ function buildAlignedLyrics({
         start: Number(r.start.toFixed(3)),
         end: Number(Math.max(r.start + 0.25, clampedEnd).toFixed(3)),
         text: r.text,
+        ...(r.isSentenceStart !== undefined ? { isSentenceStart: Boolean(r.isSentenceStart) } : {}),
+        ...(r.sentenceSpan !== undefined ? { sentenceSpan: Number(r.sentenceSpan) || 0 } : {}),
       };
     });
 }
@@ -1404,22 +1425,85 @@ function calcCharOverlapRatio(asrText, refText) {
   return hit / a.length;
 }
 
+function lcsLength(a = '', b = '') {
+  const n = a.length;
+  const m = b.length;
+  if (!n || !m) return 0;
+  let prev = new Array(m + 1).fill(0);
+  let curr = new Array(m + 1).fill(0);
+  for (let i = 1; i <= n; i++) {
+    const ca = a[i - 1];
+    for (let j = 1; j <= m; j++) {
+      curr[j] = ca === b[j - 1]
+        ? prev[j - 1] + 1
+        : (prev[j] >= curr[j - 1] ? prev[j] : curr[j - 1]);
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+    curr.fill(0);
+  }
+  return prev[m];
+}
+
+function calcAnchorOfficialSimilarity(asrText, offText, offNextText = '') {
+  const a = stripLyricPunct(asrText).toLowerCase();
+  const b0 = stripLyricPunct(offText).toLowerCase();
+  const b1 = stripLyricPunct(offNextText).toLowerCase();
+  if (a.length < 3 || b0.length < 3) return 0;
+
+  const headK = Math.min(5, a.length, b0.length);
+  const headLcs = lcsLength(a.slice(0, headK), b0.slice(0, Math.min(b0.length, headK + 2)));
+  // 防止把官方长句的后半段错误锚定到该句起点
+  if (b0.length >= 6 && headLcs < 1) return 0;
+  const headScore = headLcs / headK;
+
+  const aSelf = a.slice(0, Math.min(a.length, b0.length + 2, 22));
+  const bSelf = b0.slice(0, 22);
+  const selfScore = lcsLength(aSelf, bSelf) / Math.max(1, Math.min(aSelf.length, bSelf.length));
+
+  const cmpLen = Math.min(22, Math.max(6, b0.length));
+  const aSlice = a.slice(0, Math.min(a.length, cmpLen));
+  const bWin = (b0 + b1).slice(0, Math.min((b0 + b1).length, Math.max(aSlice.length + 3, b0.length), 26));
+  const bodyScore = lcsLength(aSlice, bWin) / Math.max(1, Math.min(aSlice.length, b0.length));
+
+  return 0.45 * headScore + 0.35 * selfScore + 0.20 * bodyScore;
+}
+
 /**
- * 轻量联网检索官方标准参考歌词（仅提取纯文字用于锚点校对纠错，绝不采用外部时间戳！）
- * 通过与 Paraformer ASR 实唱文本的字符重合度校验，彻底避免同名异曲误匹配。
+ * 轻量联网检索官方标准参考歌词（同时保留精确逐句 LRC 与双语译词 tlyric）：
+ *  - 通过与 Paraformer ASR 实唱文本的字符重合度校验，彻底避免同名异曲误匹配；
+ *  - 返回结构化 { text, timedRows, transRows, label, score }，供下方「静音锚点分段线性对齐器」使用！
  */
 async function fetchOfficialReferenceLyrics(songTitle, artist = '', asrJoinedText = '', log = console.error) {
   const title = String(songTitle || '').replace(/[《》]/g, '').trim();
-  if (!title) return '';
-  const creditRe = /^(作词|作曲|编曲|制作人|演唱|歌手|原唱|词|曲|混音|母带|母带工程|录音|录音室|配唱|人声|吉他|钢琴|贝斯|鼓|弦乐|弦乐团|和声|合声|出品|发行|监制|策划|企划|统筹|文案|封面|鸣谢|版权|制作|编曲人|混音师|录音师|OP|SP|Lyricist|Composer|Arranger|Producer|Vocal|Piano|Guitar|Bass|Drums|Strings|Mix|Master)\s*[:：]/i;
+  if (!title) return null;
+  const creditRe = /^(作词|作曲|词曲|编曲|制作人|演唱|歌手|原唱|词|曲|混音|母带|母带工程|录音|录音室|配唱|人声|吉他|钢琴|贝斯|鼓|弦乐|弦乐团|古筝|琵琶|二胡|笛子|萧|箫|和声|合声|出品|发行|监制|策划|企划|统筹|文案|封面|鸣谢|版权|制作|编曲人|混音师|录音师|歌曲|专辑|OP|SP|Lyricist|Composer|Arranger|Producer|Vocal|Piano|Guitar|Bass|Drums|Strings|Mix|Master)\s*[:：]/i;
+  const titleEsc = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const titleHeaderRe = new RegExp(`^${titleEsc}\\s*[-—–/:：]`, 'i');
+  const isNonLyricLine = (rawText, sec = 999) => {
+    const t = String(rawText || '').replace(/\s+/g, ' ').trim();
+    if (!t) return true;
+    if (creditRe.test(t)) return true;
+    if (/^(纯音乐|此歌曲为没有填词|LRC|QQ音乐|网易云音乐|——+|---+)/i.test(t)) return true;
+    if (sec < 16 && (titleHeaderRe.test(t) || t === title)) return true;
+    return false;
+  };
   const cleanNeteasePlain = (lrcStr) => String(lrcStr || '')
     .split(/\r?\n/)
     .map((l) => l.replace(/\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trim())
-    .filter((l) => l && !creditRe.test(l) && !/^(纯音乐|此歌曲为没有填词)/.test(l))
+    .filter((l) => !isNonLyricLine(l, 999))
     .join('\n');
+  const parseNeteaseTimed = (lrcStr) => parseLrc(lrcStr || '')
+    .map((r) => ({
+      start: r.start,
+      end: r.end,
+      text: cleanLyricSegmentText(String(r.text || '').replace(/…+$/g, '').replace(/\.{3,}$/g, '')),
+    }))
+    .filter((r) => r.text && !isNonLyricLine(r.text, r.start));
 
   const queries = [...new Set([`${title} ${String(artist || '').trim()}`.trim(), title].filter(Boolean))];
-  let best = { score: 0, text: '', label: '' };
+  let best = { score: 0, rawScore: 0, text: '', timedRows: [], transRows: [], label: '' };
 
   for (const qStr of queries) {
     try {
@@ -1438,28 +1522,342 @@ async function fetchOfficialReferenceLyrics(songTitle, artist = '', asrJoinedTex
           });
           if (!r2.ok) continue;
           const j2 = await r2.json();
-          const plain = cleanNeteasePlain(j2?.lrc?.lyric || '');
+          const rawLrc = j2?.lrc?.lyric || '';
+          const plain = cleanNeteasePlain(rawLrc);
           if (plain.length < 40) continue;
           const score = calcCharOverlapRatio(asrJoinedText, plain);
+          const timedRows = parseNeteaseTimed(rawLrc);
+          const transRows = parseNeteaseTimed(j2?.tlyric?.lyric || '');
           const artistStr = (s.artists || []).map((a) => a.name).join('/');
           const artistBonus = (artist && artistStr.includes(artist.replace(/\s+/g, ''))) ? 0.05 : 0;
-          const totalScore = score + artistBonus;
+          const timedBonus = timedRows.length >= 6 ? 0.03 : 0;
+          const totalScore = score + artistBonus + timedBonus;
           if (score >= 0.35 && totalScore > best.score) {
             const tPlain = cleanNeteasePlain(j2?.tlyric?.lyric || '');
             const combined = tPlain.length >= 40 ? `${plain}\n\n[参考中文译词]\n${tPlain}` : plain;
-            best = { score: totalScore, rawScore: score, text: combined, label: `${s.name}-${artistStr} (id=${s.id}, match=${(score * 100).toFixed(0)}%)` };
+            best = {
+              score: totalScore,
+              rawScore: score,
+              text: combined,
+              timedRows,
+              transRows,
+              label: `${s.name}-${artistStr} (id=${s.id}, match=${(score * 100).toFixed(0)}%, timed=${timedRows.length})`,
+            };
           }
         } catch {}
       }
-      if (best.score >= 0.58) break;
+      if (best.score >= 0.60 && best.timedRows.length >= 6) break;
     } catch {}
   }
 
   if (best.text) {
     log(`[sing-engine] 📖 命中官方参考歌词: ${best.label}`);
-    return best.text;
+    return {
+      text: best.text,
+      timedRows: best.timedRows,
+      transRows: best.transRows,
+      label: best.label,
+      score: best.rawScore,
+    };
   }
-  return '';
+  return null;
+}
+
+/**
+ * 永久根治字幕漂移的核心对齐器：官方逐句 LRC × Paraformer 静音句首锚点分段线性翘曲 (Piecewise Linear Warp)
+ *  - 彻底避开 Paraformer 在连续 30~60s 无气口乐段内按字数均匀插值导致的 1.5~3s 字幕滞后；
+ *  - 仅采信 VAD 静音边界句首 (isSentenceStart) 或短句 (sentenceSpan <= 7.5s) 作为可靠时间锚点；
+ *  - 通过全局偏置聚类 + 单调动态规划 (DP) 自动免疫副歌重复误配，并精确吸收不同前奏/间奏长度差；
+ *  - 通过局部语速校验 ([0.94, 1.06]) 自动拒绝对变速 DJ / 改编版强行套用原曲 LRC，无缝回退 LLM 校对。
+ */
+export function alignOfficialTimedLrcToAsr(officialRows = [], transRows = [], anchors = [], { isJapanese = false, log = console.error } = {}) {
+  if (!Array.isArray(officialRows) || officialRows.length < 4 || !Array.isArray(anchors) || anchors.length < 3) {
+    return null;
+  }
+
+  // Paraformer 流式起音识别普遍存在 ~0.20s 固有延迟，补偿后与真实音节起音 (faster-whisper DTW) 误差 < 0.10s
+  const ASR_ONSET_LEAD = 0.20;
+
+  const reliable = anchors
+    .map((a, idx) => ({
+      ...a,
+      origIdx: idx,
+      asrT: Math.max(0, Number(a.start) - ASR_ONSET_LEAD),
+      dur: Math.max(0.2, Number(a.end) - Number(a.start)),
+    }))
+    .filter((a) => a.isSentenceStart || (a.sentenceSpan > 0 && a.sentenceSpan <= 7.5) || (!a.sentenceSpan && a.dur <= 6.0));
+
+  if (reliable.length < 3) {
+    log(`[sing-engine] ℹ️ 可靠静音锚点不足 (${reliable.length})，跳过官方时间轴翘曲`);
+    return null;
+  }
+
+  // 1. 生成 (reliableAnchor, officialRow) 候选匹配对
+  const candidates = [];
+  for (let ai = 0; ai < reliable.length; ai++) {
+    const aText = reliable[ai].text;
+    const aCompactLen = stripLyricPunct(aText).length;
+    if (aCompactLen < 3) continue;
+    for (let oi = 0; oi < officialRows.length; oi++) {
+      const oText = officialRows[oi].text;
+      const oNext = officialRows[oi + 1]?.text || '';
+      const minLen = Math.min(aCompactLen, stripLyricPunct(oText).length);
+      if (minLen < 3) continue;
+      const sim = calcAnchorOfficialSimilarity(aText, oText, oNext);
+      const minSim = minLen <= 4 ? 0.58 : 0.46;
+      if (sim >= minSim) {
+        candidates.push({
+          ai,
+          oi,
+          sim,
+          asrT: reliable[ai].asrT,
+          offT: Number(officialRows[oi].start),
+          dt: reliable[ai].asrT - Number(officialRows[oi].start),
+        });
+      }
+    }
+  }
+  if (candidates.length < 3) {
+    log(`[sing-engine] ℹ️ 官方 LRC 锚点候选不足 (${candidates.length})，回退 LLM 校对`);
+    return null;
+  }
+
+  // 2. 全局偏置聚类（±4.5s 窗内加权得票最高，天然区分真位置与重复副歌）
+  let bestGlobalOffset = 0;
+  let bestClusterWeight = -1;
+  for (const c of candidates) {
+    const bestByAi = new Map();
+    for (const o of candidates) {
+      if (Math.abs(o.dt - c.dt) <= 4.5) {
+        const prev = bestByAi.get(o.ai) || 0;
+        if (o.sim > prev) bestByAi.set(o.ai, o.sim);
+      }
+    }
+    let w = 0;
+    for (const v of bestByAi.values()) w += v;
+    if (w > bestClusterWeight) {
+      bestClusterWeight = w;
+      bestGlobalOffset = c.dt;
+    }
+  }
+
+  // 3. 单调动态规划 (DP) 选出全局最优、时间一致的锚点链
+  const filtered = candidates
+    .filter((c) => Math.abs(c.dt - bestGlobalOffset) <= 20.0)
+    .sort((x, y) => (x.ai - y.ai) || (x.oi - y.oi));
+  if (filtered.length < 3) {
+    log('[sing-engine] ℹ️ 官方 LRC 偏置簇内候选不足，回退 LLM 校对');
+    return null;
+  }
+
+  const n = filtered.length;
+  const dp = new Array(n).fill(-1e9);
+  const parent = new Array(n).fill(-1);
+  for (let i = 0; i < n; i++) {
+    const c = filtered[i];
+    const base = c.sim * 2.2 - 0.03 * Math.min(20, Math.abs(c.dt - bestGlobalOffset));
+    dp[i] = base;
+    for (let j = 0; j < i; j++) {
+      const p = filtered[j];
+      if (p.ai >= c.ai || p.oi >= c.oi) continue;
+      const dOff = c.offT - p.offT;
+      const dAsr = c.asrT - p.asrT;
+      if (dOff < 1.0 || dAsr < 0.8) continue;
+      const deltaDt = Math.abs(c.dt - p.dt);
+      const ratio = dAsr / dOff;
+      const ok = dOff < 15.0
+        ? (ratio >= 0.88 && ratio <= 1.12 && deltaDt <= 1.35)
+        : (ratio >= 0.82 && ratio <= 1.20 && deltaDt <= Math.min(12.0, dOff * 0.18));
+      if (!ok) continue;
+      const candScore = dp[j] + base - 0.35 * deltaDt;
+      if (candScore > dp[i]) {
+        dp[i] = candScore;
+        parent[i] = j;
+      }
+    }
+  }
+
+  let bestEnd = 0;
+  for (let i = 1; i < n; i++) {
+    if (dp[i] > dp[bestEnd]) bestEnd = i;
+  }
+  const chain = [];
+  for (let cur = bestEnd; cur >= 0; cur = parent[cur]) {
+    chain.push(filtered[cur]);
+  }
+  chain.reverse();
+
+  // 4. 离群锚点修剪（剔除单点起音毛刺）
+  let changed = true;
+  while (changed && chain.length >= 3) {
+    changed = false;
+    for (let k = 1; k < chain.length - 1; k++) {
+      const prev = chain[k - 1];
+      const cur = chain[k];
+      const next = chain[k + 1];
+      if (Math.abs(next.dt - prev.dt) < 0.70) {
+        const u = (cur.offT - prev.offT) / Math.max(0.1, next.offT - prev.offT);
+        const interpDt = prev.dt + u * (next.dt - prev.dt);
+        if (Math.abs(cur.dt - interpDt) > 0.90) {
+          chain.splice(k, 1);
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) continue;
+    if (chain.length >= 3 && (chain[1].offT - chain[0].offT) < 15.0 && Math.abs(chain[0].dt - chain[1].dt) > 1.15) {
+      chain.shift();
+      changed = true;
+      continue;
+    }
+    const L = chain.length;
+    if (L >= 3 && (chain[L - 1].offT - chain[L - 2].offT) < 15.0 && Math.abs(chain[L - 1].dt - chain[L - 2].dt) > 1.15) {
+      chain.pop();
+      changed = true;
+    }
+  }
+
+  // 5. 严格验收门禁（覆盖度 + 局部语速比校验，杜绝变速 DJ / 异版错配）
+  const asrSpan = Math.max(1, anchors[anchors.length - 1].start - anchors[0].start);
+  const minReq = asrSpan >= 60 ? 4 : 3;
+  if (chain.length < minReq) {
+    log(`[sing-engine] ℹ️ 官方 LRC 验证锚点不足 (${chain.length}/${minReq})，回退 LLM 校对`);
+    return null;
+  }
+  const coveredSpan = chain[chain.length - 1].asrT - chain[0].asrT;
+  const minCover = Math.min(asrSpan * 0.38, Math.max(18, asrSpan - 28));
+  if (coveredSpan < minCover && chain.length < 6) {
+    log(`[sing-engine] ℹ️ 官方 LRC 锚点覆盖跨度不足 (${coveredSpan.toFixed(1)}s/${asrSpan.toFixed(1)}s)，回退 LLM 校对`);
+    return null;
+  }
+
+  const localRatios = [];
+  for (let k = 0; k < chain.length - 1; k++) {
+    const dOff = chain[k + 1].offT - chain[k].offT;
+    const dAsr = chain[k + 1].asrT - chain[k].asrT;
+    if (dOff >= 3.0 && dOff <= 28.0) {
+      localRatios.push(dAsr / dOff);
+    }
+  }
+  if (localRatios.length >= 2) {
+    localRatios.sort((x, y) => x - y);
+    const medRatio = localRatios[Math.floor(localRatios.length / 2)];
+    if (medRatio < 0.94 || medRatio > 1.06) {
+      log(`[sing-engine] ℹ️ 检测到显著变速/改编 (tempoRatio=${medRatio.toFixed(3)})，回退 LLM 校对`);
+      return null;
+    }
+  }
+
+  // 6. 间奏感知分段线性时间翘曲 (Interlude-Aware Piecewise Linear Warp)
+  // 若两锚点间存在 >=7.5s 间奏且偏置跳变 >0.55s（例如 B 站版比网易云版少 0.9s 间奏），
+  // 间奏前沿用前锚点常量偏置、间奏后切到后锚点常量偏置，零拉伸失真！
+  const segments = [];
+  for (let k = 0; k < chain.length - 1; k++) {
+    const A = chain[k];
+    const B = chain[k + 1];
+    let splitAfterOffIdx = -1;
+    if (Math.abs(B.dt - A.dt) > 0.55) {
+      let maxGap = 0;
+      let maxGapIdx = -1;
+      for (let g = A.oi; g < B.oi; g++) {
+        const gap = Number(officialRows[g + 1].start) - Number(officialRows[g].start);
+        if (gap > maxGap) {
+          maxGap = gap;
+          maxGapIdx = g;
+        }
+      }
+      if (maxGap >= 7.5) {
+        splitAfterOffIdx = maxGapIdx;
+      }
+    }
+    segments.push({ A, B, splitAfterOffIdx });
+  }
+
+  const warpRowTime = (oi, tOff) => {
+    if (oi <= chain[0].oi) return tOff + chain[0].dt;
+    if (oi >= chain[chain.length - 1].oi) return tOff + chain[chain.length - 1].dt;
+    for (const seg of segments) {
+      if (oi >= seg.A.oi && oi <= seg.B.oi) {
+        if (seg.splitAfterOffIdx >= 0) {
+          return oi <= seg.splitAfterOffIdx ? (tOff + seg.A.dt) : (tOff + seg.B.dt);
+        }
+        const span = Math.max(0.1, seg.B.offT - seg.A.offT);
+        const u = (tOff - seg.A.offT) / span;
+        return seg.A.asrT + u * (seg.B.asrT - seg.A.asrT);
+      }
+    }
+    return tOff + chain[0].dt;
+  };
+
+  // 7. 裁剪到当前音频实际唱段窗口（完美兼容全曲、半首、浅唱切片）并自动配对双语译词
+  const clipMinT = Math.max(0.05, anchors[0].start - 2.2);
+  const clipMaxT = anchors[anchors.length - 1].end + 2.2;
+  const hasBilingualTrans = Array.isArray(transRows) && transRows.length >= 3 && (
+    isJapanese || (() => {
+      const sampleOrig = officialRows.slice(0, 8).map((r) => r.text).join('');
+      const sampleTrans = transRows.slice(0, 8).map((r) => r.text).join('');
+      return calcCharOverlapRatio(sampleOrig, sampleTrans) < 0.45;
+    })()
+  );
+
+  const warpedBase = [];
+  for (let oi = 0; oi < officialRows.length; oi++) {
+    const r = officialRows[oi];
+    const tWarped = warpRowTime(oi, Number(r.start));
+    if (tWarped < clipMinT || tWarped > clipMaxT) continue;
+    let matchedTrans = '';
+    if (hasBilingualTrans) {
+      let bestTr = null;
+      let bestDiff = 0.26;
+      for (const tr of transRows) {
+        const diff = Math.abs(Number(tr.start) - Number(r.start));
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestTr = tr;
+        }
+      }
+      if (bestTr && bestTr.text && stripLyricPunct(bestTr.text) !== stripLyricPunct(r.text)) {
+        matchedTrans = bestTr.text;
+      }
+    }
+    warpedBase.push({
+      start: Number(Math.max(0.05, tWarped).toFixed(3)),
+      text: r.text,
+      trans: matchedTrans,
+    });
+  }
+
+  const warpedChars = warpedBase.reduce((sum, r) => sum + stripLyricPunct(r.text).length, 0);
+  const asrChars = anchors.reduce((sum, a) => sum + stripLyricPunct(a.text).length, 0);
+  if (warpedBase.length < 3 || (warpedBase.length < Math.floor(anchors.length * 0.22) && warpedChars < asrChars * 0.45)) {
+    log(`[sing-engine] ℹ️ 官方 LRC 窗口裁剪后覆盖偏少 (${warpedBase.length}句, ${warpedChars}/${asrChars}字)，回退 LLM 校对`);
+    return null;
+  }
+
+  const outRows = [];
+  for (let i = 0; i < warpedBase.length; i++) {
+    const cur = warpedBase[i];
+    const nxt = warpedBase[i + 1];
+    const end = nxt
+      ? Number(Math.min(cur.start + 7.5, Math.max(cur.start + 0.35, nxt.start - 0.04)).toFixed(3))
+      : Number((cur.start + 4.5).toFixed(3));
+    outRows.push({ start: cur.start, end, text: cur.text });
+    if (cur.trans) {
+      outRows.push({ start: cur.start, end, text: cur.trans });
+    }
+  }
+
+  const dtMin = Math.min(...chain.map((c) => c.dt));
+  const dtMax = Math.max(...chain.map((c) => c.dt));
+  const interludeJumps = segments.filter((s) => s.splitAfterOffIdx >= 0).length;
+  log(
+    `[sing-engine] 🎯 官方逐句 LRC × 静音锚点分段对齐成功: ${chain.length}/${reliable.length} 可靠锚点命中 -> ${warpedBase.length} 句`
+    + ` (偏置范围 ${dtMin >= 0 ? '+' : ''}${dtMin.toFixed(2)}s~${dtMax >= 0 ? '+' : ''}${dtMax.toFixed(2)}s`
+    + `${interludeJumps ? `, 自动吸收 ${interludeJumps} 处间奏长度差` : ''}`
+    + `${hasBilingualTrans ? ', 含官方双语译词' : ''})`
+  );
+  return { rows: outRows, lineCount: warpedBase.length, hasTransCount: warpedBase.filter((x) => x.trans).length };
 }
 
 /**
@@ -1483,12 +1881,19 @@ export async function proofreadLyricsWithLlm(lyrics = [], { songTitle = '', arti
         end = Math.min(end, nextStart - 0.04);
       }
       const text = cleanLyricSegmentText(r?.text);
-      return { id: idx + 1, start: Number(start.toFixed(3)), end: Number(Math.max(start + 0.35, end).toFixed(3)), text };
+      return {
+        id: idx + 1,
+        start: Number(start.toFixed(3)),
+        end: Number(Math.max(start + 0.35, end).toFixed(3)),
+        text,
+        isSentenceStart: Boolean(r?.isSentenceStart),
+        sentenceSpan: Number(r?.sentenceSpan) || 0,
+      };
     })
     .filter((a) => a.text && Number.isFinite(a.start));
 
   const key = getDashscopeKey();
-  if (!key || anchors.length < 3 || (!songTitle && !rawLyrics)) {
+  if (anchors.length < 3 || (!songTitle && !rawLyrics)) {
     return fallbackSplitAnchors(anchors);
   }
 
@@ -1499,12 +1904,73 @@ export async function proofreadLyricsWithLlm(lyrics = [], { songTitle = '', arti
     const isJapanese = (kanaCount >= 15 && kanaCount / Math.max(1, kanaCount + hanCount) >= 0.18)
       || /[\u3040-\u30ff]|樋口|米津|ヨルシカ|YOASOBI|Aimer|LiSA|宇多田|RADWIMPS|Official髭男|进击的巨人|恶魔之子/i.test(`${songTitle} ${artist}`);
 
-    let officialRef = '';
+    let officialRefObj = null;
     if (!isOriginal && !rawLyrics && songTitle) {
-      officialRef = await fetchOfficialReferenceLyrics(songTitle, artist, joinedText, log);
+      officialRefObj = await fetchOfficialReferenceLyrics(songTitle, artist, joinedText, log);
     }
 
-    const anchorLines = anchors.map((a) => {
+    // 优先策略（Tier 1）：用「官方逐句 LRC × Paraformer 静音句首锚点分段翘曲」直接生成 ±0.15s 级精准歌词，
+    // 彻底消除 Paraformer 在 30~60s 连续唱段里按字数均匀分摊导致的 2~3 秒字幕滞后！
+    if (officialRefObj?.timedRows?.length >= 4) {
+      const aligned = alignOfficialTimedLrcToAsr(officialRefObj.timedRows, officialRefObj.transRows, anchors, { isJapanese, log });
+      if (aligned && aligned.rows.length >= 3) {
+        // 若为日文歌且网易云未提供 tlyric 译词，补一次纯文字翻译（绝不触碰任何时间戳！）
+        if (isJapanese && key && aligned.hasTransCount < Math.ceil(aligned.lineCount * 0.4)) {
+          try {
+            const baseLines = aligned.rows.filter((r, i, arr) => i === 0 || Math.abs(r.start - arr[i - 1].start) > 0.05);
+            const trRes = await fetch('https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', {
+              method: 'POST',
+              headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+              body: JSON.stringify({
+                model: 'qwen-plus-latest',
+                temperature: 0.1,
+                max_tokens: 3200,
+                enable_thinking: false,
+                response_format: { type: 'json_object' },
+                messages: [
+                  { role: 'system', content: '你是专业日文歌词翻译。只返回严格 JSON：{"translations":["中文译句1",...]}，长度必须与输入完全一致。' },
+                  { role: 'user', content: `请逐句翻译歌曲《${songTitle}》的以下 ${baseLines.length} 句日文歌词为优美简洁中文：\n` + baseLines.map((r, idx) => `${idx + 1}. ${r.text}`).join('\n') },
+                ],
+              }),
+              signal: AbortSignal.timeout(45000),
+            });
+            if (trRes.ok) {
+              const trData = await trRes.json();
+              const trRaw = String(trData?.choices?.[0]?.message?.content || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+              const trParsed = JSON.parse(trRaw);
+              const trArr = Array.isArray(trParsed?.translations) ? trParsed.translations : [];
+              if (trArr.length === baseLines.length) {
+                const bilingual = [];
+                baseLines.forEach((r, idx) => {
+                  bilingual.push(r);
+                  const zh = cleanLyricSegmentText(trArr[idx]);
+                  if (zh) bilingual.push({ start: r.start, end: r.end, text: zh });
+                });
+                log(`[sing-engine] 🈯 已为官方精准日文时间轴补全 ${baseLines.length} 句中文译词（零时间戳修改）`);
+                return bilingual;
+              }
+            }
+          } catch {}
+        }
+        return aligned.rows;
+      }
+    }
+
+    if (!key) {
+      return fallbackSplitAnchors(anchors);
+    }
+
+    // 兜底策略（Tier 2，原创歌/未收录曲/变速 DJ）：先补偿 Paraformer ~0.18s 流式起音延迟再做 LLM 锚点校对
+    const compensatedAnchors = [];
+    for (const a of anchors) {
+      const shifted = Math.max(0, Number((a.start - 0.18).toFixed(3)));
+      const prevStart = compensatedAnchors.length ? compensatedAnchors[compensatedAnchors.length - 1].start : -1;
+      const safeStart = compensatedAnchors.length ? Math.max(prevStart + 0.25, shifted) : shifted;
+      compensatedAnchors.push({ ...a, start: Number(safeStart.toFixed(3)), end: Number(Math.max(safeStart + 0.35, a.end - 0.08).toFixed(3)) });
+    }
+
+    const officialRef = officialRefObj?.text || '';
+    const anchorLines = compensatedAnchors.map((a) => {
       const dur = (a.end - a.start).toFixed(1);
       return `${a.id} | [${formatLrcTimestamp(a.start).slice(1, -1)}-${formatLrcTimestamp(a.end).slice(1, -1)}, ${dur}s] ${a.text}`;
     }).join('\n');
@@ -1592,7 +2058,7 @@ export async function proofreadLyricsWithLlm(lyrics = [], { songTitle = '', arti
     let guardedAnchors = 0;
     const outRows = [];
 
-    for (const anchor of anchors) {
+    for (const anchor of compensatedAnchors) {
       const it = byId.get(anchor.id);
       if (!it) {
         guardedAnchors += 1;

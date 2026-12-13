@@ -286,7 +286,7 @@ export function buildCinematicMotionPrompt({
     PROFILE: 'Calm steady intimate camera as gentle breeze sweeps sunlit hair strands across the pure 90-degree side profile.',
     BACK: 'Smooth gentle trailing drift from behind as flowing hair, fabrics, and drifting petals move naturally in the breeze.',
     REFLECTION: 'Serene slow drift as mirror-like water ripples and glowing light reflections shimmer softly.',
-    SCENERY: 'Poetic slow cinematic drift across shifting light rays, drifting petals, curling tea steam, or glowing water ripples.',
+    SCENERY: 'Poetic slow cinematic drift across shifting light rays, swaying branches, drifting petals or clouds, wind chimes, or shimmering water ripples.',
     TWO_SHOT: 'Warm gentle camera drift capturing the two companions side-by-side as blossoms and soft breeze flow around them.',
   };
   const scaleKey = spec?.shotKey || '';
@@ -298,7 +298,7 @@ export function buildCinematicMotionPrompt({
     return `${descBit}${dirBit}${camBit}Warm poetic anime ending shot for "${songTitle}", ultra-gentle pull-back breathing camera. Soft breeze ripples blue hair and fabrics while warm light particles drift smoothly upward. ${safetyTail}`;
   }
   if (styleMode === 'ambient') {
-    return `${descBit}${dirBit}${camBit}Exquisite Kyoto Animation / Makoto Shinkai theatrical 2D anime film shot for "${songTitle}", ${moodTone}. Natural continuous atmospheric life: soft breeze rippling hair, flowing sleeves, and ribbons; drifting petals, rain, snow, clouds, shimmering water ripples, rising steam, or softly glowing lanterns. ${safetyTail}`;
+    return `${descBit}${dirBit}${camBit}Exquisite Kyoto Animation / Makoto Shinkai theatrical 2D anime film shot for "${songTitle}", ${moodTone}. Natural continuous atmospheric life matching the scene's own world: soft breeze rippling hair, flowing sleeves, ribbons, foliage, or clouds; gently drifting petals, rain, snow, shimmering water ripples, wind chimes, or ambient light particles. ${safetyTail}`;
   }
   const defaultMove = index % 3 === 0
     ? 'Smooth cinematic slow dolly-in camera tracking the scene depth; character moves naturally within the world as wind and light shift.'

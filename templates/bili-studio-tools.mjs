@@ -852,7 +852,10 @@ sheet.save(${JSON.stringify(colOut)}, quality=84)
     const moodHint = String(draft.meta?.moodHint || '').trim();
     const artStyle = String(draft.meta?.artBible?.artStyle || '精致剧场版2D动漫电影画风，京阿尼与新海诚通透光影').trim();
     const outfit = String(draft.meta?.artBible?.outfit || '契合本曲氛围的精致主题服饰').trim();
-    const refLead = process.env.MV_REF_LEAD_IMAGE || '/opt/qq-cover/ref_xiaojingjing_face.jpg';
+    const refLead = process.env.MV_REF_LEAD_IMAGE
+      || (fs.existsSync('/opt/qq-cover/ref_xiaojingjing_clean.jpg')
+        ? '/opt/qq-cover/ref_xiaojingjing_clean.jpg'
+        : '/opt/qq-cover/ref_xiaojingjing_face.jpg');
     const imageOutDir = process.env.MV_IMAGE_OUT_DIR || '/opt/qq-bridge/audio/images';
     const neg = '黑边, 上下黑边, 宽银幕黑框, 画幅边框, 大片空白灰雾, 枯树枝, 猫耳, 狐狸耳, 兽耳, 尖耳朵, 文字, 汉字, 书法字, 日文, 英文, 水印, 签名, 畸形手, 多余肢体, 低画质, 模糊, 低角度仰拍, 仰视裙底, 裙底, 走光, 内衣, 内裤, 胖次, 暴露, 性感, 擦边, 色情引导, 赤脚, 裸足, 盘腿坐, 抱膝坐, 秋千, 坐姿抬腿, NSFW, upskirt, panty shot, low angle from below, underwear, lingerie, barefoot, knees up, sitting on swing';
     const updated = [];

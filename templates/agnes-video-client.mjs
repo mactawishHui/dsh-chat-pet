@@ -249,41 +249,63 @@ async function agnesRequest(method, apiPath, apiKey, payload = null, timeoutMs =
 }
 
 /**
- * 按「《琵琶曲》黄金基准 + 零破绽动画铁律」构造 Seedance 2.5 Flash 运动提示词：
- *   - 默认 `styleMode: 'ambient'`（《琵琶曲》级轻柔唯美动态：发丝/衣袖/鲸尾轻拂、花瓣/雨雪/水波/茶香/烛火/灯笼/云雾柔和流动，画面鲜活但不剧烈抖动）
- *   - 可选 `styleMode: 'narrative'`（未来剧本短片实验用：镜头推拉与人物表演）
+ * 按「电影摄影运镜语法 × 《琵琶曲》零破绽平滑基准」构造 Seedance 2.5 Flash 运动提示词：
+ *   - 接收每幕专属 `shotSpec`（shotScale / cameraAngle / gazeMode / tailMode），让每一幕拥有截然不同的电影运镜与自然动作，
+ *     并在非直视镜头幕强制锁定「保持原构图视线与背影/侧颜，绝不突然转头盯镜头」！
  *   - 永远锁死：2D 剧场版赛璐璐画风（排除写实/3D）、严格闭唇不张嘴唱歌、不特写演奏乐器手部、实体建筑/道具不变形
  */
 export function buildCinematicMotionPrompt({
   sceneDesc = '',
   motionPrompt = '',
+  shotSpec = null,
   songTitle = '',
   mood = 'warm',
   styleMode = 'ambient',
   index = 0,
-  total = 8,
+  total = 12,
 } = {}) {
   const isOutro = index === total - 1 && total >= 6;
   const moodTone = mood === 'gentle'
     ? 'serene, melancholic, tender, calm'
     : (mood === 'bright' ? 'lively, radiant, warm, uplifting' : 'poetic, luminous, graceful, expressive');
   const descBit = sceneDesc ? `Scene context: ${sceneDesc}. ` : '';
-  const dirBit = motionPrompt ? `Subtle motion choreography: ${motionPrompt}. ` : '';
-  const safetyTail = 'Pure 2D theatrical anime film animation with thin crisp dark ink contour lines and luminous cel shading (NOT photorealistic, NOT 3D CG). Strict rules: any character keeps a natural poised CLOSED-LIP expression with soft natural eye blinking (strictly closed lips, never open mouth, never lip-sync singing, never playing instruments with hands). Solid architecture, instruments, furniture, and held props stay 100% rigid and completely undeformed. Gentle, slow, silky smooth 24fps continuous ambient motion, zero sudden cuts, zero camera shake, zero flicker, zero text or watermarks.';
+  const dirBit = motionPrompt ? `Shot choreography: ${motionPrompt}. ` : '';
+
+  const spec = shotSpec && typeof shotSpec === 'object' ? shotSpec : null;
+  const allowFrontGaze = spec ? Boolean(spec.allowFrontGaze) : (index === 0 || isOutro);
+  const gazeLock = allowFrontGaze
+    ? 'Keep a serene natural closed-lip expression with gentle eye blinking.'
+    : 'CRITICAL GAZE & POSE LOCK: preserve the exact camera angle and character orientation from the first frame — character NEVER turns head to stare at the camera; keep facing away / pure side profile / downward / toward companion / eyes gently closed exactly as composed.';
+
+  const cameraMoveByScale = {
+    EWS: 'Ultra-smooth wide panoramic aerial crane drift gliding slowly across the vast landscape.',
+    TOP_DOWN: 'Steady high overhead vertical drift floating gently above the symmetrical scene.',
+    INSERT: 'Subtle macro breathing camera with delicate shallow depth-of-field shimmer on petals and water ripples.',
+    OTS: 'Gentle forward push-in past the softly blurred foreground shoulder toward the luminous vista ahead.',
+    FRAME_IN_FRAME: 'Subtle horizontal parallax truck shot gliding smoothly past foreground frame pillars or willow branches.',
+    PROFILE: 'Calm steady intimate camera as gentle breeze sweeps sunlit hair strands across the pure 90-degree side profile.',
+    BACK: 'Smooth gentle trailing drift from behind as flowing hair, fabrics, and drifting petals move naturally in the breeze.',
+    REFLECTION: 'Serene slow drift as mirror-like water ripples and glowing light reflections shimmer softly.',
+    SCENERY: 'Poetic slow cinematic drift across shifting light rays, drifting petals, curling tea steam, or glowing water ripples.',
+    TWO_SHOT: 'Warm gentle camera drift capturing the two companions side-by-side as blossoms and soft breeze flow around them.',
+  };
+  const scaleKey = spec?.shotKey || '';
+  const camBit = cameraMoveByScale[scaleKey] ? `${cameraMoveByScale[scaleKey]} ` : '';
+
+  const safetyTail = `Pure 2D theatrical anime film animation with thin crisp dark ink contour lines and luminous cel shading (NOT photorealistic, NOT 3D CG). ${gazeLock} Strictly closed lips (never open mouth, never lip-sync singing, never playing instruments with hands). Solid architecture, umbrellas, furniture, and held props stay 100% rigid and completely undeformed. Gentle, silky smooth 24fps continuous motion, zero sudden cuts, zero camera shake, zero flicker, zero text or watermarks.`;
 
   if (isOutro) {
-    return `${descBit}${dirBit}Warm poetic anime ending shot for "${songTitle}", ultra-gentle steady breathing camera. The cute anime girl softly blinks with a serene closed-lip smile as her blue hair, sleeves, ribbons, and blue whale tail sway gently in the breeze while ambient light particles drift smoothly upward. ${safetyTail}`;
+    return `${descBit}${dirBit}${camBit}Warm poetic anime ending shot for "${songTitle}", ultra-gentle pull-back breathing camera. Soft breeze ripples blue hair and fabrics while warm light particles drift smoothly upward. ${safetyTail}`;
   }
   if (styleMode === 'ambient') {
-    return `${descBit}${dirBit}Exquisite Kyoto Animation / Makoto Shinkai theatrical 2D anime scene for "${songTitle}", ${moodTone}, calm steady or ultra-gentle slow drifting camera (no sudden moves or shaking). Ambient life flows continuously and softly: gentle breeze rippling long hair, flowing sleeves, ribbons, and whale tail; drifting petals, rain, snow, clouds, shimmering water ripples, rising tea steam, softly flickering candle flames, or gently rising lanterns. ${safetyTail}`;
+    return `${descBit}${dirBit}${camBit}Exquisite Kyoto Animation / Makoto Shinkai theatrical 2D anime film shot for "${songTitle}", ${moodTone}. Natural continuous atmospheric life: soft breeze rippling hair, flowing sleeves, and ribbons; drifting petals, rain, snow, clouds, shimmering water ripples, rising steam, or softly glowing lanterns. ${safetyTail}`;
   }
-  // narrative 模式（供未来剧情短片实验使用）
   const defaultMove = index % 3 === 0
-    ? 'Smooth cinematic slow dolly-in camera tracking the scene depth; character shifts gaze, turns shoulders gently, or walks slowly forward as hair, clothing, and background environment react naturally to wind and light.'
+    ? 'Smooth cinematic slow dolly-in camera tracking the scene depth; character moves naturally within the world as wind and light shift.'
     : (index % 3 === 1
-      ? 'Fluid lateral pan across the scene revealing rich world details; character performs natural subtle acting gestures while atmospheric elements move continuously.'
-      : 'Dynamic yet graceful slow crane/push camera move building emotional momentum; rich environmental motion with shifting light rays, drifting particles, and rippling fabrics.');
-  return `${descBit}${dirBit || `${defaultMove} `}High-budget theatrical anime film shot for "${songTitle}", ${moodTone}. ${safetyTail}`;
+      ? 'Fluid lateral parallax pan across the scene revealing rich spatial depth while atmospheric elements drift continuously.'
+      : 'Graceful slow crane move building emotional momentum; rich environmental motion with shifting light rays and rippling fabrics.');
+  return `${descBit}${dirBit || camBit || `${defaultMove} `}High-budget theatrical anime film shot for "${songTitle}", ${moodTone}. ${safetyTail}`;
 }
 
 export const buildGentleMotionPrompt = buildCinematicMotionPrompt;
@@ -298,6 +320,7 @@ export async function animateScenesWithAgnes({
   scenes = [],
   sceneDescriptions = [],
   sceneMotionPrompts = [],
+  sceneShotSpecs = [],
   outDir,
   songTitle = '',
   mood = 'warm',
@@ -415,6 +438,7 @@ export async function animateScenesWithAgnes({
         const prompt = buildCinematicMotionPrompt({
           sceneDesc: sceneDescriptions[job.idx] || '',
           motionPrompt: sceneMotionPrompts[job.idx] || '',
+          shotSpec: sceneShotSpecs[job.idx] || null,
           songTitle,
           mood,
           styleMode,

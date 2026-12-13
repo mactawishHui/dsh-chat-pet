@@ -319,7 +319,7 @@ const DEFAULTS = {
   videoMode: process.env.MV_VIDEO_MODE || 'auto', // auto(优先免费Agnes动画，无额度优雅降级精美插画) | video | image
   videoStyleMode: process.env.MV_VIDEO_STYLE || 'ambient', // 默认《琵琶曲》黄金基准：ambient(轻柔唯美微动态) | narrative(剧情短片实验)
   cleanCinema: process.env.MV_CLEAN_CINEMA !== 'false', // 默认开启纯净电影画幅（无红框/无128K黑条）
-  spokenFraming: process.env.MV_SPOKEN_FRAMING === 'true', // 默认关闭开头口播（紧跟《琵琶曲》基准：0秒直接进纯净音乐与画面，可按需开启）
+  spokenFraming: process.env.MV_SPOKEN_FRAMING !== 'false', // 默认开启同声纹开场打招呼 + 片尾一键三连/评论区点歌口播（利用歌曲自然前奏/尾奏空窗，不抢拍）
   coverLayout: process.env.MV_COVER_LAYOUT || 'minimal', // 默认极简电影海报封面
   sceneCount: Math.max(3, Math.min(12, Number(process.env.MV_SCENE_COUNT || 12))), // 对齐《琵琶曲》12幕旗舰基准
   recommendationsFile: process.env.SONG_RECOMMENDATIONS_FILE || path.join(__dirname, 'song-recommendations.json'),
@@ -1813,9 +1813,9 @@ export async function renderMusicVideo({
 
   const resolvedTheme = ['storybook', 'cassette', 'vinyl'].includes(theme) ? theme : DEFAULTS.theme;
   // 风格预设统一解析：
-  //   • ambient / pipaqu（默认《琵琶曲》黄金基准）：Clean Cinema 无红框无开头口播 + 极简海报封面 + 免费 2K 锁脸剧照 + 免费 Seedance 轻柔微动态
+  //   • ambient / pipaqu（默认黄金基准）：Clean Cinema 无红框纯净画幅 + 极简海报封面 + 同声纹开场打招呼/片尾一键三连口播 + 免费 2K 分镜 + 免费 Seedance 轻柔微动态
   //   • classic / legacy（保留原来的老风格）：2.23:1 宽银幕电影字幕台 + 128K HUD + 同声纹开场/片尾口播 + 经典钩子封面 + 静态精美绘本 Ken Burns
-  //   • narrative（剧情运镜实验版）：Clean Cinema + 极简封面 + Seedance 剧情运镜表演
+  //   • narrative（剧情运镜实验版）：Clean Cinema + 极简封面 + 口播 + Seedance 剧情运镜表演
   const styleKey = String(videoStyleMode || DEFAULTS.videoStyleMode || 'ambient').toLowerCase();
   const isClassicStyle = ['classic', 'legacy', 'old', '经典'].includes(styleKey);
   const resolvedMotionStyle = styleKey === 'narrative' ? 'narrative' : 'ambient';

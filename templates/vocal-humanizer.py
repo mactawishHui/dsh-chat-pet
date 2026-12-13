@@ -656,12 +656,15 @@ def run_f0_qa_gate(rvc_vocal_path, orig_vocal_path, pitch_shift=0, sr=44100, sta
                 continue
             p75_f = float(np.percentile(fr_sl[v_mask], 75))
             p90_f = float(np.percentile(fr_sl[v_mask], 90))
-            if p75_f < 445.0 or p90_f < 525.0:
-                continue
             poly_mean = float(np.mean(poly_50[sf_i:ef_i][v_mask])) if poly_50 is not None else 0.0
             valid_hnr = hnr_o[sf_i:ef_i][v_mask & (hnr_o[sf_i:ef_i] > -40.0)]
             med_hnr = float(np.median(valid_hnr)) if len(valid_hnr) >= 10 else 18.0
-            is_poly_high = (poly_mean >= 0.45) or (med_hnr < 13.8 and p90_f >= 550.0) or (p90_f >= 635.0)
+            is_poly_high = (
+                (poly_mean >= 0.55 and p75_f >= 395.0)
+                or (poly_mean >= 0.45 and p75_f >= 445.0 and p90_f >= 525.0)
+                or (med_hnr < 13.5 and p75_f >= 445.0 and p90_f >= 550.0)
+                or (p90_f >= 640.0)
+            )
             if is_poly_high:
                 s_sec = round(sf_i * 0.02, 2)
                 e_sec = round(ef_i * 0.02, 2)
@@ -1974,6 +1977,30 @@ def mix_mv_spoken_framing(song_path, out_path, intro_path='', outro_path='', fir
                             break
                 detected_tail_end = max(eff_last_sing, (last_vox_f + 1) * 0.10)
                 eff_last_sing = detected_tail_end
+            # 额外防截断护栏：若末句歌词之后还存在无字高音吟唱尾段（如《大鱼》3:34 唱完歌词后 4:06-4:35 还有30秒空灵吟唱），
+            # 扫描全曲剩余居中强人声连续段（>= 2.0s 且中频主唱能量显著高于侧声道），把片尾口播自动顺延到吟唱彻底结束之后！
+            late_start_f = min(n_fr, int(round((eff_last_sing + 2.0) / 0.10)))
+            late_end_f = max(late_start_f, int(round((cur_dur - 1.5) / 0.10)))
+            if late_end_f - late_start_f >= 25:
+                late_m_th = max(0.028, ref_m * 0.48)
+                run_len = 0
+                last_late_vox_f = -1
+                for idx_f in range(late_start_f, late_end_f):
+                    is_strong_vox = (m_env[idx_f] >= late_m_th) and (s_env[idx_f] < 1e-4 or m_env[idx_f] >= s_env[idx_f] * 1.25)
+                    if is_strong_vox:
+                        run_len += 1
+                        if run_len >= 18:  # 连续 >= 1.8s 真实居中强人声吟唱（排除孤立器乐脉冲）
+                            last_late_vox_f = idx_f
+                    else:
+                        if run_len >= 18:
+                            # 允许 <= 0.4s 气口后继续延展
+                            pass
+                        run_len = max(0, run_len - 4)
+                if last_late_vox_f > 0:
+                    late_tail_sec = (last_late_vox_f + 3) * 0.10
+                    if late_tail_sec > eff_last_sing:
+                        detected_tail_end = late_tail_sec
+                        eff_last_sing = late_tail_sec
     except Exception:
         pass
     # 强硬防漂移护栏：即便 LRC 末句时间戳异常超出歌曲总长，也绝不允许把片尾口播推到歌曲结束后产生十几秒黑静音！
@@ -2331,19 +2358,19 @@ def main():
                     w[-rn:] = c[::-1]
                 eth_env[i0:i1] = np.maximum(eth_env[i0:i1], w)
             if np.any(eth_env > 0.01):
-                # 柔化高频毛刺 (4.8kHz 温柔滚降) + 轻量立体声宽厅延迟反射，让超高音华彩自然飘浮于管弦乐之上
-                b_eth, a_eth = signal.butter(2, 4800.0 / (sr * 0.5), btype='low')
+                # 柔化高频毛刺 (4.4kHz 温柔滚降) + 立体声宽厅延迟反射，让超高音华彩自然飘浮于管弦乐之上
+                b_eth, a_eth = signal.butter(2, 4400.0 / (sr * 0.5), btype='low')
                 eth_soft = np.empty_like(vox_st)
                 for ch in range(2):
                     eth_soft[:, ch] = signal.lfilter(b_eth, a_eth, vox_st[:, ch])
-                # 轻柔立体声宽厅尾韵 (55ms/83ms/127ms 错开反射，无金属感)
+                # 轻柔立体声宽厅尾韵 (52ms/83ms/127ms/179ms 错开反射，无金属感)
                 wet = np.zeros_like(eth_soft)
-                for d_ms, g_l, g_r in [(52, 0.20, 0.12), (83, 0.11, 0.18), (127, 0.13, 0.09), (179, 0.07, 0.10)]:
+                for d_ms, g_l, g_r in [(52, 0.24, 0.14), (83, 0.13, 0.22), (127, 0.16, 0.11), (179, 0.09, 0.12)]:
                     d_n = int(round(d_ms * sr / 1000.0))
                     if d_n < n_vox:
                         wet[d_n:, 0] += eth_soft[:-d_n, 0] * g_l + eth_soft[:-d_n, 1] * (g_r * 0.35)
                         wet[d_n:, 1] += eth_soft[:-d_n, 1] * g_r + eth_soft[:-d_n, 0] * (g_l * 0.35)
-                eth_st = (eth_soft * 0.72 + wet * 0.55) * (10.0 ** (-3.0 / 20.0))
+                eth_st = (eth_soft * 0.68 + wet * 0.60) * (10.0 ** (-3.4 / 20.0))
                 vox_st = vox_st * (1.0 - eth_env[:, None]) + eth_st * eth_env[:, None]
         vox_mono = np.mean(vox_st, axis=1)
         vox_rms = calc_active_percentile_rms(vox_mono, sr, pct=75, win_ms=200)

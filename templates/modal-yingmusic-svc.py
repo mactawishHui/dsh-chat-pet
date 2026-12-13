@@ -371,12 +371,10 @@ def _spectral_harmony_continuity_fix(y_16k, f0_100hz):
 
 def _stabilize_polyphonic_high_vocalise(y_16k, f0_100hz):
     """
-    Universal Polyphonic High-Register Vocalise Stabilizer:
-    During dense overlapping high-register vocalises (e.g., 2-3 voice soprano/countertenor canons > 440Hz),
-    monophonic RMVPE can hop back and forth by 4-8 semitones between the upper lead melody and lower
-    counterpoint harmony mid-vowel (creating harsh pitch tearing). When STFT confirms BOTH pitches
-    co-occur and the phrase is sustained high-register (>= 420Hz), lock smoothly to the continuous contour
-    and apply extra edge-preserving smoothing to prevent squeaky high-register wobble.
+    Non-destructive High-Register Micro-Flutter Stabilizer:
+    NEVER pulls genuine downward melodic leaps up onto a rolling ceiling (which breaks solo lyrics like
+    《大鱼》 1:40 / 3:36!). Instead, gently tames rapid <=120ms shrill micro-flutter ONLY inside sustained
+    high-register notes (>= 455Hz / MIDI 69.5) while keeping 100% of true musical intervals intact.
     """
     import numpy as np
     from scipy.ndimage import median_filter
@@ -387,78 +385,23 @@ def _stabilize_polyphonic_high_vocalise(y_16k, f0_100hz):
         return f0_100hz, 0
 
     midi = 69.0 + 12.0 * np.log2(out[idx] / 440.0)
-    n_fft = 4096
-    hop = 160
-    win_len = 1280
-    win = np.hanning(win_len)
-    y_pad = np.pad(y_16k.astype(np.float64), (win_len // 2, win_len // 2))
-
-    def pk_at(t, fc):
-        c = int(t) * hop
-        if c + win_len > len(y_pad) or fc < 120.0:
-            return 0.0
-        seg = y_pad[c : c + win_len]
-        sp = np.abs(np.fft.rfft(seg * win, n=n_fft))
-        i0 = max(0, int(np.floor(fc * 0.955 * n_fft / 16000.0)))
-        i1 = min(len(sp), int(np.ceil(fc * 1.045 * n_fft / 16000.0)) + 1)
-        return float(sp[i0:i1].max()) if i1 > i0 else 0.0
-
     n_fixed = 0
-    # Split into continuous phrases (<= 450ms silence gap)
-    phrase_splits = np.where(np.diff(idx) > 45)[0] + 1
+    phrase_splits = np.where(np.diff(idx) > 15)[0] + 1
     for p_isl in np.split(np.arange(len(idx)), phrase_splits):
-        if len(p_isl) < 60:
+        if len(p_isl) < 35:
             continue
         p_idx = idx[p_isl]
         p_m = midi[p_isl].copy()
-        # Only engage on genuinely high-register sustained passages (p75 >= G#4=68 MIDI / 415Hz, p90 >= C5=72 MIDI / 523Hz)
-        if float(np.percentile(p_m, 75)) < 68.0 or float(np.percentile(p_m, 90)) < 72.0:
+        # Only smooth micro-flutter on high sustained vocalise frames (>= 455Hz / MIDI 69.5)
+        # where neighbors stay within <= 2.2 semitones (preserves every real melodic leap 100%!)
+        hi_mask = p_m >= 69.5
+        if int(np.sum(hi_mask)) < 20:
             continue
-
-        # 1) Catch sudden downward dips (> 3.2st below local 1.5s upper envelope) where the upper melody note
-        #    is STILL strongly present in the audio spectrum (classic 2-voice polyphonic canon takeover!).
-        hi_env = median_filter(p_m, size=min(len(p_m), 151))
-        # Use rolling 75th percentile over 2.0s window to track the lead soprano line across 0.4-1.4s dips
-        win_r = 90
-        upper_ref = np.empty_like(p_m)
-        for k in range(len(p_m)):
-            k0 = max(0, k - win_r)
-            k1 = min(len(p_m), k + win_r + 1)
-            upper_ref[k] = float(np.percentile(p_m[k0:k1], 75))
-
-        dip_mask = (upper_ref - p_m >= 3.2) & (upper_ref - p_m <= 10.5) & (upper_ref >= 70.0)
-        if np.any(dip_mask):
-            d_pos = np.where(dip_mask)[0]
-            for d_run in np.split(d_pos, np.where(np.diff(d_pos) > 4)[0] + 1):
-                if len(d_run) < 4 or len(d_run) > 160:
-                    continue
-                # Verify via STFT at up to 12 evenly spaced sample frames that the upper melody is co-occurring
-                sample_ks = d_run[np.linspace(0, len(d_run) - 1, min(12, len(d_run)), dtype=int)]
-                ratios = []
-                for sk in sample_ks:
-                    f_cur = 440.0 * (2.0 ** ((p_m[sk] - 69.0) / 12.0))
-                    f_up = 440.0 * (2.0 ** ((upper_ref[sk] - 69.0) / 12.0))
-                    e_cur = pk_at(p_idx[sk], f_cur) + 0.55 * pk_at(p_idx[sk], 2.0 * f_cur)
-                    e_up = pk_at(p_idx[sk], f_up) + 0.55 * pk_at(p_idx[sk], 2.0 * f_up)
-                    if e_cur > 1e-5:
-                        ratios.append(e_up / e_cur)
-                if len(ratios) >= 3 and float(np.median(ratios)) >= 0.30:
-                    # Smoothly bridge onto the upper melody line using neighbor endpoints when available
-                    left_val = p_m[max(0, d_run[0] - 1)] if d_run[0] > 0 else upper_ref[d_run[0]]
-                    right_val = p_m[min(len(p_m) - 1, d_run[-1] + 1)] if d_run[-1] < len(p_m) - 1 else upper_ref[d_run[-1]]
-                    if abs(left_val - upper_ref[d_run[0]]) > 3.0:
-                        left_val = upper_ref[d_run[0]]
-                    if abs(right_val - upper_ref[d_run[-1]]) > 3.0:
-                        right_val = upper_ref[d_run[-1]]
-                    p_m[d_run] = np.linspace(left_val, right_val, len(d_run))
-                    n_fixed += len(d_run)
-
-        # 2) Gently smooth micro-flutter on extreme high register (> 540Hz / MIDI 72.5) to prevent shrill wobble
-        if n_fixed > 0 or float(np.percentile(p_m, 90)) >= 73.5:
-            hi_frames = p_m >= 72.0
-            if int(np.sum(hi_frames)) >= 15:
-                sm = median_filter(p_m, size=7)
-                p_m[hi_frames] = 0.45 * p_m[hi_frames] + 0.55 * sm[hi_frames]
+        sm9 = median_filter(p_m, size=9)
+        safe_smooth = hi_mask & (np.abs(p_m - sm9) <= 2.2) & (np.abs(p_m - sm9) >= 0.18)
+        if np.any(safe_smooth):
+            p_m[safe_smooth] = 0.40 * p_m[safe_smooth] + 0.60 * sm9[safe_smooth]
+            n_fixed += int(np.sum(safe_smooth))
             out[p_idx] = 440.0 * (2.0 ** ((p_m - 69.0) / 12.0))
 
     return out.astype(f0_100hz.dtype), int(n_fixed)
@@ -703,7 +646,9 @@ def _deopera_f0_curve(f0_np, strength: float = 0.65):
             local = seg[j0:j1]
             dt_idx = np.arange(j0 - i + radius, j1 - i + radius)
             dp = local - seg[i]
-            w = w_t[dt_idx] * np.exp(-0.5 * (dp / sigma_p) ** 2)
+            # Extra-silky vibrato/wobble damping on high operatic register (>= 455Hz / MIDI 69.5) without crossing melody leaps (>= 2.5st)
+            sp = 1.15 if seg[i] >= 69.5 else sigma_p
+            w = w_t[dt_idx] * np.exp(-0.5 * (dp / sp) ** 2)
             smooth[i] = np.sum(w * local) / (np.sum(w) + 1e-12)
 
         grad = np.abs(np.gradient(smooth))

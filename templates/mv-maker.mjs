@@ -165,8 +165,8 @@ const CINEMA_SHOT_SLOTS_12 = [
     useFaceRef: false,
     allowFrontGaze: false,
     tailMode: 'natural_varied',
-    cnCameraRule: '情绪高潮 35mm 动态全景镜头！若有热梗/闺蜜/伙伴意象（如《咏春》×《我俩天下第一好》），拍主角与萌系小蓝鲸或闺蜜小伙伴在漫天光影/花雨中并肩手牵手欢快前行，彼此侧头相视露出温暖闭唇甜笑（只看彼此或看前方，绝不盯镜头！）；若为独唱抒情曲则拍主角迎风奔跑/衣袂翻飞仰望壮丽天际的动态侧背广角抓拍',
-    enCameraDirective: 'DYNAMIC EMOTIONAL CLIMAX WIDE SHOT (35mm lens, sweeping diagonal motion energy): candid natural mid-action moment at the emotional peak of this song (for friendship/duo themes, the sky-blue haired girl walking or skipping hand-in-hand side-by-side with a cute companion while looking warmly at EACH OTHER; otherwise striding joyfully glancing skyward), strictly NOT staring at camera.',
+    cnCameraRule: '情绪高潮 35mm 动态全景镜头！画面中【全片严格只有 1 位人类动漫少女主角】（绝不能出现两个长得一样的人类分身/双胞胎女孩！）；若有伙伴/治愈彩蛋，拍少女与一只圆滚滚软萌漂浮的Q版小蓝鲸动物萌宠在漫天光影/花雨中并肩同行（少女轻抚或轻挽小蓝鲸鱼鳍，绝不给小鲸鱼画人手、发卡或裙子！），彼此相视闭唇甜笑、绝不盯镜头；若为独唱抒情曲也可拍少女独自迎风奔跑/衣袂翻飞仰望壮丽天际的动态侧背广角抓拍',
+    enCameraDirective: 'DYNAMIC EMOTIONAL CLIMAX WIDE SHOT (35mm lens, sweeping diagonal motion energy): STRICTLY ONLY ONE HUMAN ANIME GIRL in the entire frame (NEVER two twin/cloned blue-haired girls!); candid joyful peak moment either striding happily alongside ONE small cute plump round floating sky-blue baby whale animal mascot (whale has flippers only, NO human arms/hair/clothes) smiling warmly at each other, or striding joyfully alone gazing skyward — strictly NOT staring at camera.',
   },
   {
     slot: 12,
@@ -219,7 +219,7 @@ const SONG_MOOD_PROFILES = {
 
 function inferSongMood({ title = '', artist = '', moodHint = '', lyricSnippet = '' } = {}) {
   const bag = `${title} ${artist} ${moodHint} ${lyricSnippet.slice(0, 320)}`;
-  if (/(海底|像鱼|雨爱|凄美地|大鱼|富士山下|十年|后来|消愁|体面|年少有为|说散就散|失恋|眼泪|孤独|深海|低沉|忧伤|哀伤|沉静|寂静|深夜|散落|遗憾|难过|哭|痛|悲|残酷|坠落|流浪|别离)/i.test(bag)) {
+  if (/(海底|像鱼|雨爱|凄美地|大鱼|富士山下|十年|后来|消愁|体面|年少有为|说散就散|失恋|眼泪|孤独|深海|低沉|忧伤|哀伤|沉静|寂静|深夜|散落|遗憾|难过|哭|痛|悲|残酷|坠落|流浪|别离|怀念|最后一页|追忆|回忆|放手|错过|雨夜|心碎|离别)/i.test(bag)) {
     return 'gentle';
   }
   if (/(元气|欢快|蹦跳|甜燃|派对|夏日|摇滚|蹦迪|开心|快乐|奔跑|青春冲|恋爱循环|极乐净土|小苹果|活力|雀跃)/i.test(bag)) {
@@ -427,7 +427,7 @@ async function generateAlbumCover({ title, artist = '', original = false, style 
 function buildHeroClauseForShot(slot, artBible, moodProf) {
   if (!slot.hasHero) {
     if (slot.shotKey === 'INSERT') {
-      return `本幕为 100mm 电影微距细节特写 INSERT（画面中严禁出现人物脸部与全身，严禁出现鲸鱼尾巴！），仅优雅展现少女一只纤细素手与本曲精致衣袖（${artBible.outfit}）和周围诗意物象的微距互动。`;
+      return '本幕为 100mm 电影微距细节特写 INSERT（画面中严禁出现人物脸部、鞋子、腿部、全身，严禁出现鲸鱼尾巴！），仅优雅展现少女一只纤细素手与契合本曲配色质感的精致衣袖和周围诗意物象的微距互动。';
     }
     return '本幕为高质感饱满三层景深纯景物/静物空镜电影镜头，画面中严禁出现任何人物与动物角色，专注空间光影与氛围叙事。';
   }
@@ -517,8 +517,8 @@ export async function generateStoryboardScenes({
         '【额外不可违背的铁律】',
         '1. 【一歌一世界 & 彻底反陈词滥调！】所有场景、建筑、植物、季节、道具、光影必须 100% 原创自本首歌！严禁再套用任何反复用烂的陈旧模板画面——尤其是绝对禁止画「从屋子里透过木格窗往外看，桌上放一杯冒热气的茶配台灯/蜡烛/折扇」，也禁止动不动就套用雪夜红梅/天空巨鲸！每幕必须写出清晰的前景、中景、远景空间关系与光源方向；',
         '2. 【杜绝重复表情与僵硬摆拍】严禁在非第1/第12幕写“看向镜头/面对镜头微笑”！每幕写出具体可观察的自然生活动作（如：背影远行、指尖触碰花瓣/水滴/风铃/车票、低头专注眼前风景、纯侧颜闭眼感受微风、过肩远眺地标、与小伙伴并肩手牵手彼此相视甜笑）；',
-        '3. 【《我俩天下第一好》等热梗融合】如果歌曲有明确双人/闺蜜/历史热梗（如《咏春》关联北魏牵手女俑《我俩天下第一好》），务必在第 11 幕自然安排双人/闺蜜/萌宠小蓝鲸并肩牵手的温暖高潮彩蛋镜头，绝不生硬；',
-        '4. 【零破绽安全铁律】严禁张嘴唱歌、严禁演奏乐器特写手、严禁赤脚/裸足、严禁在纸张/扇面/灯笼/牌匾上写任何汉字或乱码文字、严禁低角度擦边构图；',
+        '3. 【伙伴彩蛋防克隆铁律】第 11 幕全画面严格只有 1 位人类蓝发少女！若融入“小蓝鲸”萌宠伙伴（如《咏春》《我俩天下第一好》《大鱼》等），必须明确写成“一只圆滚滚、无手臂无衣服无头发的Q版小蓝鲸动物轻浮在少女身侧，少女轻碰其蓝白鱼鳍”，绝不能写成“两人手牵手/她们/戴同款发卡/裙摆”，否则生图模型会画出两个克隆分身女孩！',
+        '4. 【零破绽 & 绝对零文字铁律】严禁张嘴唱歌、严禁演奏乐器手部特写、严禁赤脚/裸足、严禁低角度擦边构图；并且绝对禁止在任何分镜描述中写入任何具体汉字、英文、日文、数字、歌名标题、手写灯牌、霓虹店名、印章或玻璃蚀刻字（哪怕是影院/便利店/书店/古街背景，也只准写“无字暖光灯箱/柔和霓虹光斑”，严禁出现任何引号内的文字字样！）；',
         '5. 【Seedance 10秒电影运镜英文 motion】每幕配 24~40 词英文 motion，贴合该幕机位（如 aerial drift / top-down float / macro focus shimmer / parallax truck past foreground / OTS push-in），且在非直视镜头幕明确强调 character never turns to look at camera, strictly closed lips, rigid undeformed props。',
         '',
         '严格输出完整合法 JSON（严禁 markdown 代码块以外解释）：',
@@ -558,9 +558,13 @@ export async function generateStoryboardScenes({
             const scrubLensStare = (txt) => String(txt || '')
               .replace(/(?:微笑着|温柔地|静静地|轻轻地|深情地)?(?:看向镜头|直视镜头|望着镜头|面向镜头|面对镜头|凝视镜头|对着镜头)/g, '望向远方景致')
               .trim();
+            const scrubBakedText = (txt) => String(txt || '')
+              .replace(/[，,、；;]*\s*(?:标题|歌名|字样|灯牌|霓虹招牌|招牌)[‘'“"《][^’'”"》]{1,20}[’'”"》][^，。；]*/g, '')
+              .replace(/[‘'“"《][^’'”"》]{1,12}[’'”"》](?:手写灯牌|灯牌|霓虹招牌|招牌|字样|二字|蚀刻字体)/g, '无字暖光灯箱')
+              .trim();
             plannedScenes = shotSlots.map((slot, idx) => {
               const item = parsed.scenes[idx] || {};
-              const rawImg = String(item?.image || item || '').trim();
+              const rawImg = scrubBakedText(String(item?.image || item || '').trim());
               return {
                 image: slot.allowFrontGaze ? rawImg : scrubLensStare(rawImg),
                 motion: String(item?.motion || '').trim(),

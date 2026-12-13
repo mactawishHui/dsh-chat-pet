@@ -1475,7 +1475,7 @@ function calcAnchorOfficialSimilarity(asrText, offText, offNextText = '') {
  *  - 通过与 Paraformer ASR 实唱文本的字符重合度校验，彻底避免同名异曲误匹配；
  *  - 返回结构化 { text, timedRows, transRows, label, score }，供下方「静音锚点分段线性对齐器」使用！
  */
-async function fetchOfficialReferenceLyrics(songTitle, artist = '', asrJoinedText = '', log = console.error) {
+async function fetchOfficialReferenceLyrics(songTitle, artist = '', asrJoinedText = '', log = console.error, expectedSpanSec = 0) {
   const title = String(songTitle || '').replace(/[《》]/g, '').trim();
   if (!title) return null;
   const creditRe = /^(作词|作曲|词曲|编曲|制作人|演唱|歌手|原唱|词|曲|混音|母带|母带工程|录音|录音室|配唱|人声|吉他|钢琴|贝斯|鼓|弦乐|弦乐团|古筝|琵琶|二胡|笛子|萧|箫|和声|合声|出品|发行|监制|策划|企划|统筹|文案|封面|鸣谢|版权|制作|编曲人|混音师|录音师|歌曲|专辑|OP|SP|Lyricist|Composer|Arranger|Producer|Vocal|Piano|Guitar|Bass|Drums|Strings|Mix|Master)\s*[:：]/i;
@@ -1514,7 +1514,7 @@ async function fetchOfficialReferenceLyrics(songTitle, artist = '', asrJoinedTex
       if (!r1.ok) continue;
       const j1 = await r1.json();
       const songs = (j1?.result?.songs || []).filter((s) => !/(伴奏|instrumental|karaoke|纯音乐|消音)/i.test(String(s?.name || '')));
-      for (const s of songs.slice(0, 4)) {
+      for (const s of songs.slice(0, 6)) {
         try {
           const r2 = await fetch(`https://music.163.com/api/song/lyric?id=${s.id}&lv=1&kv=1&tv=1`, {
             headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://music.163.com/' },
@@ -1526,12 +1526,24 @@ async function fetchOfficialReferenceLyrics(songTitle, artist = '', asrJoinedTex
           const plain = cleanNeteasePlain(rawLrc);
           if (plain.length < 40) continue;
           const score = calcCharOverlapRatio(asrJoinedText, plain);
+          const revScore = calcCharOverlapRatio(plain, asrJoinedText);
+          const f1Score = (score > 0 && revScore > 0) ? ((2 * score * revScore) / (score + revScore)) : score;
           const timedRows = parseNeteaseTimed(rawLrc);
           const transRows = parseNeteaseTimed(j2?.tlyric?.lyric || '');
           const artistStr = (s.artists || []).map((a) => a.name).join('/');
+          const songNameStr = String(s?.name || '');
+          const isLiveOrCut = /(\(|（)(?:live|现场|片段|剪辑|节选|纯享|铃声|dj|加速|降调)[^)）]*(\)|）)|\blive\b/i.test(songNameStr);
+          const candDurSec = Number(s?.duration || 0) / 1000;
+          const lastLyricTs = timedRows.length ? Number(timedRows[timedRows.length - 1].start || 0) : 0;
+          const effectiveCandSpan = Math.max(candDurSec, lastLyricTs);
+          const shortCutPenalty = (expectedSpanSec >= 90 && effectiveCandSpan > 0 && effectiveCandSpan < expectedSpanSec * 0.65)
+            ? -0.32
+            : 0;
+          const livePenalty = isLiveOrCut ? -0.08 : 0;
           const artistBonus = (artist && artistStr.includes(artist.replace(/\s+/g, ''))) ? 0.05 : 0;
           const timedBonus = timedRows.length >= 6 ? 0.03 : 0;
-          const totalScore = score + artistBonus + timedBonus;
+          const coverageBonus = Math.min(0.04, timedRows.length / 800);
+          const totalScore = f1Score + artistBonus + timedBonus + coverageBonus + livePenalty + shortCutPenalty;
           if (score >= 0.35 && totalScore > best.score) {
             const tPlain = cleanNeteasePlain(j2?.tlyric?.lyric || '');
             const combined = tPlain.length >= 40 ? `${plain}\n\n[参考中文译词]\n${tPlain}` : plain;
@@ -1541,12 +1553,12 @@ async function fetchOfficialReferenceLyrics(songTitle, artist = '', asrJoinedTex
               text: combined,
               timedRows,
               transRows,
-              label: `${s.name}-${artistStr} (id=${s.id}, match=${(score * 100).toFixed(0)}%, timed=${timedRows.length})`,
+              label: `${s.name}-${artistStr} (id=${s.id}, match=${(score * 100).toFixed(0)}%, f1=${(f1Score * 100).toFixed(0)}%, timed=${timedRows.length})`,
             };
           }
         } catch {}
       }
-      if (best.score >= 0.60 && best.timedRows.length >= 6) break;
+      if (best.score >= 0.78 && best.timedRows.length >= 10) break;
     } catch {}
   }
 
@@ -1905,8 +1917,11 @@ export async function proofreadLyricsWithLlm(lyrics = [], { songTitle = '', arti
       || /[\u3040-\u30ff]|樋口|米津|ヨルシカ|YOASOBI|Aimer|LiSA|宇多田|RADWIMPS|Official髭男|进击的巨人|恶魔之子/i.test(`${songTitle} ${artist}`);
 
     let officialRefObj = null;
+    const asrSpanSec = anchors.length
+      ? Math.max(0, ...anchors.map((a) => Number(a?.end || a?.start || 0)))
+      : 0;
     if (!isOriginal && !rawLyrics && songTitle) {
-      officialRefObj = await fetchOfficialReferenceLyrics(songTitle, artist, joinedText, log);
+      officialRefObj = await fetchOfficialReferenceLyrics(songTitle, artist, joinedText, log, asrSpanSec);
     }
 
     // 优先策略（Tier 1）：用「官方逐句 LRC × Paraformer 静音句首锚点分段翘曲」直接生成 ±0.15s 级精准歌词，

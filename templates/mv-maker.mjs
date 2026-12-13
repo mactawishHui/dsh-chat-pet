@@ -1415,6 +1415,7 @@ export async function renderMusicVideo({
   coverBrand = DEFAULTS.coverBrand,
   cover = '',
   scenes = [],
+  storyboardJson = '',
   sceneCount = DEFAULTS.sceneCount,
   lrc = '',
   theme = DEFAULTS.theme,
@@ -1522,6 +1523,25 @@ export async function renderMusicVideo({
   let sceneShotSpecs = [];
   let artBible = null;
   let inferredMood = inferSongMood({ title: resolvedTitle, artist, moodHint });
+
+  // 若传入预审分镜 JSON（--storyboard-json），精准恢复每幕的摄影合约(shotSpec)、运动提示词与美术圣经，保证后续动画 100% 锁定机位与视线！
+  if (storyboardJson && fs.existsSync(storyboardJson)) {
+    try {
+      const sbData = JSON.parse(fs.readFileSync(storyboardJson, 'utf8'));
+      if (resolvedScenes.length === 0 && Array.isArray(sbData.scenes)) {
+        resolvedScenes = sbData.scenes.map((p) => String(p || '').trim()).filter((p) => p && fs.existsSync(p));
+      }
+      if (Array.isArray(sbData.sceneDescriptions)) sceneDescriptions = sbData.sceneDescriptions;
+      if (Array.isArray(sbData.sceneMotionPrompts)) sceneMotionPrompts = sbData.sceneMotionPrompts;
+      if (Array.isArray(sbData.sceneShotSpecs)) sceneShotSpecs = sbData.sceneShotSpecs;
+      if (sbData.artBible) artBible = sbData.artBible;
+      if (sbData.moodKey) inferredMood = sbData.moodKey;
+      if (resolvedScenes.length > 0 && !resolvedCover) resolvedCover = resolvedScenes[0];
+      log(`[mv-maker] 🎞️ 已加载预审分镜合约: ${path.basename(storyboardJson)} (${resolvedScenes.length} 幕, shotSpecs=${sceneShotSpecs.length})`);
+    } catch (e) {
+      log(`[mv-maker] 预审分镜 JSON 读取跳过(${e.message})`);
+    }
+  }
 
   if (resolvedTheme === 'storybook' && resolvedScenes.length === 0 && drawCover) {
     try {
@@ -1848,6 +1868,7 @@ export async function produceMusicVideo({
   skipCache = false,
   cover = '',
   scenes = [],
+  storyboardJson = '',
   sceneCount = DEFAULTS.sceneCount,
   drawCover = false,
   drawStyle = 'none',
@@ -1988,6 +2009,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         coverBrand: flags['cover-brand'] || DEFAULTS.coverBrand,
         cover: flags.cover || '',
         scenes: flags.scenes ? String(flags.scenes).split(',') : [],
+        storyboardJson: flags['storyboard-json'] || '',
         sceneCount: flags['scene-count'] ? Number(flags['scene-count']) : DEFAULTS.sceneCount,
         lrc: flags.lrc || '',
         theme: flags.theme || DEFAULTS.theme,
@@ -2048,6 +2070,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         skipCache: flags['skip-cache'] === 'true',
         cover: flags.cover || '',
         scenes: flags.scenes ? String(flags.scenes).split(',') : [],
+        storyboardJson: flags['storyboard-json'] || '',
         sceneCount: flags['scene-count'] ? Number(flags['scene-count']) : DEFAULTS.sceneCount,
         drawCover: flags.draw === 'true',
         drawStyle: flags['draw-style'] || 'none',

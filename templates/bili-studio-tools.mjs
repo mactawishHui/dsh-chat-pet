@@ -714,6 +714,9 @@ sheet.save(${JSON.stringify(colOut)}, quality=84)
     if (found.meta?.coverHook) args.push('--cover-hook', found.meta.coverHook);
     if (existingScenes.length >= 3) {
       args.push('--cover', existingScenes[0], '--scenes', existingScenes.join(','));
+      if (found.assets?.storyboardJson && fs.existsSync(found.assets.storyboardJson)) {
+        args.push('--storyboard-json', found.assets.storyboardJson);
+      }
     } else {
       args.push('--draw');
     }

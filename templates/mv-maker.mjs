@@ -159,14 +159,14 @@ const CINEMA_SHOT_SLOTS_12 = [
   },
   {
     slot: 11,
-    shotKey: 'TWO_SHOT',
-    label: '第11幕·情绪高潮动态全景/双人热梗互动(35mm·看彼此不看镜头)',
+    shotKey: 'CLIMAX_WIDE',
+    label: '第11幕·情绪高潮动态全景·纯主角自由释放(35mm·绝不硬塞怪宠/分身)',
     hasHero: true,
     useFaceRef: false,
     allowFrontGaze: false,
     tailMode: 'natural_varied',
-    cnCameraRule: '情绪高潮 35mm 动态全景镜头！画面中【全片严格只有 1 位人类动漫少女主角】（绝不能出现两个长得一样的人类分身/双胞胎女孩！）；若有伙伴/治愈彩蛋，拍少女与一只圆滚滚软萌漂浮的Q版小蓝鲸动物萌宠在漫天光影/花雨中并肩同行（少女轻抚或轻挽小蓝鲸鱼鳍，绝不给小鲸鱼画人手、发卡或裙子！），彼此相视闭唇甜笑、绝不盯镜头；若为独唱抒情曲也可拍少女独自迎风奔跑/衣袂翻飞仰望壮丽天际的动态侧背广角抓拍',
-    enCameraDirective: 'DYNAMIC EMOTIONAL CLIMAX WIDE SHOT (35mm lens, sweeping diagonal motion energy): STRICTLY ONLY ONE HUMAN ANIME GIRL in the entire frame (NEVER two twin/cloned blue-haired girls!); candid joyful peak moment either striding happily alongside ONE small cute plump round floating sky-blue baby whale animal mascot (whale has flippers only, NO human arms/hair/clothes) smiling warmly at each other, or striding joyfully alone gazing skyward — strictly NOT staring at camera.',
+    cnCameraRule: '情绪高潮 35mm 动态全景镜头！默认【全画面严格只有主角 1 位少女】，在连续时空旅程的放晴/破晓/高潮终点自然奔跑、转身或迎风仰望壮阔光影与天际（衣袂与长发随风飞扬，侧颜/斜背自然舒展，绝不直视镜头！）。严禁硬塞鲸鱼在马路/桥面/陆地上跑，严禁画双脚站立像蓝精灵一样的蓝色人形小怪物，严禁出现两个克隆双胞胎女孩！（仅当曲目明确含《我俩天下第一好》等双人热梗时才可安排合理人物同框）',
+    enCameraDirective: 'DYNAMIC EMOTIONAL CLIMAX WIDE SHOT (35mm lens, sweeping diagonal joyful motion energy): STRICTLY ONLY ONE HUMAN ANIME GIRL in the entire frame (ZERO twin clones, ZERO bipedal blue Smurf/blob monsters, ZERO whales walking or floating on roads/land!); candid natural peak moment as she strides or turns freely in sweeping golden light, breeze, or swirling petals/sea-spray at the climax of her journey, gazing toward the horizon or sky — strictly NOT staring at camera.',
   },
   {
     slot: 12,
@@ -193,6 +193,79 @@ function getCinemaSlotsForCount(n) {
     ...CINEMA_SHOT_SLOTS_12[idx],
     slot: pos + 1,
   }));
+}
+
+// 6 套剧场级动态画风基调库（按每首歌歌词意象与热梗自动择风，彻底告别所有歌千篇一律套同一画风！）
+const STYLE_ARCHETYPES = {
+  chinese_ink_gongbi: {
+    id: 'chinese_ink_gongbi',
+    cnName: '中国古典工笔重彩×水墨青绿动画（大鱼海棠/东方神话美学）',
+    enStyleDirective: '2D Chinese mythic theatrical animation film still (inspired by Big Fish & Begonia and classical Chinese gongbi ink-wash & mineral pigments), delicate dark calligraphic ink contours, luminous mineral turquoise-indigo, warm cinnabar-crimson and gold washes, flowing cloud-sea mist, lush multi-layered painterly depth, full-bleed 16:9 widescreen.',
+  },
+  ghibli_watercolor: {
+    id: 'ghibli_watercolor',
+    cnName: '宫崎骏吉卜力手绘水彩动画（温暖水粉云海与治愈自然肌理）',
+    enStyleDirective: '2D hand-painted Studio Ghibli theatrical anime film still, lush traditional watercolor and gouache painted landscapes, warm natural sunlight filtering through leaves and billowing summer clouds, expressive thin ink linework with gentle painterly texture, rich 3-layer depth, full-bleed 16:9 widescreen.',
+  },
+  shinkai_cinema: {
+    id: 'shinkai_cinema',
+    cnName: '新海诚现代剧场版光影电影（都市雨夜、镜面水影与通透云霞）',
+    enStyleDirective: '2D modern theatrical Japanese anime film still (Makoto Shinkai cinematic lighting), crisp thin dark ink contours, luminous cel shading with translucent atmospheric light rays, glistening rain-slick reflections, rich blue-hour or golden-hour urban depth, full-bleed 16:9 widescreen.',
+  },
+  iwai_pastel_film: {
+    id: 'iwai_pastel_film',
+    cnName: '岩井俊二清新日系胶片手绘风（柔和低饱和暖阳与青春日常）',
+    enStyleDirective: '2D poetic Japanese pastel anime film still (Shunji Iwai nostalgic film photography palette), gentle desaturated warm sunlight, subtle 35mm film grain, delicate thin ink outlines, soft airy bokeh and intimate everyday atmosphere, full-bleed 16:9 widescreen.',
+  },
+  storybook_gouache: {
+    id: 'storybook_gouache',
+    cnName: '治愈系厚涂绘本水粉动画（细腻笔触、童话星夜与暖灯氛围）',
+    enStyleDirective: '2D luxury illustrated theatrical storybook gouache film still, soft tactile matte-painterly brushwork, warm glowing lanterns against deep velvet skies, refined delicate character lineart, rich poetic 3-layer depth, full-bleed 16:9 widescreen.',
+  },
+  wuxia_epic_cel: {
+    id: 'wuxia_epic_cel',
+    cnName: '东方史诗国漫剧场版（冷峻风雪山河与强戏剧明暗光影）',
+    enStyleDirective: '2D epic Chinese historical theatrical animation film still, crisp calligraphic ink lineart, dramatic high-contrast chiaroscuro lighting, sweeping snowy mountains or ancient palace silhouettes, rich crimson-gold and cold slate palette, full-bleed 16:9 widescreen.',
+  },
+};
+
+// 世界观物理常识合约（硬约束：杜绝鲸鱼在马路上走、蓝精灵怪宠等违背常识的 AI 幻觉！）
+const WORLD_PHYSICS_RULES = {
+  grounded_modern: {
+    id: 'grounded_modern',
+    cnRule: '现代写实物理常识：100% 遵守现实世界逻辑——严禁任何鲸鱼、海洋生物、发光精怪出现在马路、街道、桥面或半空漂浮！严禁画双脚站立的蓝色小怪物/蓝精灵！全画面严格只有主角 1 人，所有建筑、天气、道具完全贴合现代日常。',
+    enRule: 'STRICT GROUNDED REAL-WORLD PHYSICS: ZERO whales, marine animals, or floating fantasy creatures on roads, streets, bridges, or in mid-air! ZERO bipedal blue Smurf/blob creatures! Strictly ONE human anime girl only in a 100% physically plausible modern setting.',
+  },
+  poetic_ancient: {
+    id: 'poetic_ancient',
+    cnRule: '古典写实诗意常识：遵循古代真实空间与物理逻辑——鲸鱼绝不能走上陆地、石桥、街巷或庭院，也严禁画蓝色人形小怪物或克隆双胞胎；建筑、服饰、花木与天气自然统一。',
+    enRule: 'GROUNDED POETIC HISTORICAL WORLD PHYSICS: ZERO whales walking on land, stone bridges, streets, or courtyards! ZERO bipedal blue Smurf/blob monsters and ZERO twin clones! Coherent historical-poetic setting.',
+  },
+  dream_fantasy: {
+    id: 'dream_fantasy',
+    cnRule: '东方奇幻梦境常识（仅限海洋/云海/星梦题材）：允许海天倒流、云海行舟、优雅真实的巨型发光蓝鲸游弋于【深海水中或遥远辽阔云海天际】；但两条红线绝不可碰：① 鲸鱼永远只能游在水里或遥远天际云海中，严禁在陆地/桥面/路上行走或被人牵着跑！② 严禁画任何双脚站立/长着手臂像蓝精灵一样的蓝色人形怪宠，也严禁双胞胎分身！',
+    enRule: 'POETIC ORIENTAL DREAM-FANTASY PHYSICS: Real anatomical graceful giant whales are ONLY permitted swimming deep UNDERWATER or gliding FAR AWAY in vast sky-clouds — STRICTLY FORBIDDEN for any whale to walk/float on land, bridges, or roads or be led by hand! STRICTLY FORBIDDEN to draw any bipedal blue Smurf-like blob creature with arms/legs, and NEVER two twin anime girls!',
+  },
+};
+
+function inferDefaultWorldAndStyle({ title = '', artist = '', moodHint = '', lyricSnippet = '' } = {}) {
+  const bag = `${title} ${artist} ${moodHint} ${lyricSnippet.slice(0, 420)}`;
+  if (/(大鱼|海底|像鱼|深海|云海|星海|鲲|海棠|沉眠|天空的海底)/i.test(bag)) {
+    return { styleId: 'chinese_ink_gongbi', physicsId: 'dream_fantasy' };
+  }
+  if (/(大明|雍正|关山酒|春庭雪|赤伶|琵琶曲|长安|烽烟|边关|霜雪千年|牵丝戏)/i.test(bag)) {
+    return { styleId: 'wuxia_epic_cel', physicsId: 'poetic_ancient' };
+  }
+  if (/(咏春|锦鲤抄|吹梦到西洲|九张机|古风|国风|江南|汉服|油纸伞|青瓦)/i.test(bag)) {
+    return { styleId: 'chinese_ink_gongbi', physicsId: 'poetic_ancient' };
+  }
+  if (/(小手拉大手|宫崎骏|起风了|夏|风车|海滨|单车|绿光|草原|追光者)/i.test(bag)) {
+    return { styleId: 'ghibli_watercolor', physicsId: 'grounded_modern' };
+  }
+  if (/(最后一页|书店|校园|小幸运|旅行的意义|暖暖|红豆|胶片|日记|青春|慢慢喜欢你)/i.test(bag)) {
+    return { styleId: 'iwai_pastel_film', physicsId: 'grounded_modern' };
+  }
+  return { styleId: 'shinkai_cinema', physicsId: 'grounded_modern' };
 }
 
 // 「底色不变，戏路随歌」三档歌曲情绪演技与口播声线配置（严格闭唇，禁止画张嘴唱歌）
@@ -343,7 +416,15 @@ function spawnLogged(bin, args, { log = console.error } = {}) {
   });
 }
 
-async function callDraw16x9(prompt, { style = 'none', hasHero = false, shotSpec = null, log = console.error } = {}) {
+async function callDraw16x9(prompt, {
+  style = 'none',
+  hasHero = false,
+  shotSpec = null,
+  enStyleDirective = '',
+  enWorldPhysics = '',
+  fixDirective = '',
+  log = console.error,
+} = {}) {
   // 1) 优先尝试免费 Agnes `agnes-image-2.5-flash` 2K 16:9 剧场版二次元绘图
   // 关键防克隆策略：仅当 shotSpec.useFaceRef === true（清晰正面/近中景，全片仅 2 幕）时绑定纯净中性身份母图；
   // 背影/航拍/顶拍/过肩/纯侧颜/手部特写/倒影/空镜彻底解绑 I2I 脸部锁，100% 释放镜头语言与构图自由度！
@@ -359,16 +440,20 @@ async function callDraw16x9(prompt, { style = 'none', hasHero = false, shotSpec 
     const tailRule = shotSpec?.tailMode === 'none'
       ? 'NO whale tail visible anywhere in frame (tight/scenery/insert shot).'
       : '';
+    const styleLine = enStyleDirective
+      || STYLE_ARCHETYPES.shinkai_cinema.enStyleDirective;
     const agnesPrompt = [
+      fixDirective ? `CRITICAL FIX REQUIREMENT: ${fixDirective}` : '',
       camHead,
       antiStare,
-      '2D theatrical Japanese-Chinese anime film still (Kyoto Animation / Makoto Shinkai quality), thin crisp dark ink contour lines, 2-to-3-step luminous cel shading, rich poetic atmospheric lighting, dense lush 3-layer background depth (detailed foreground framing + rich midground architecture/foliage/props + atmospheric far distance), full-bleed 16:9 widescreen.',
+      styleLine,
+      enWorldPhysics || '',
       refImg
-        ? 'INHERIT FROM Image 1 ONLY the anime girl face shape, vivid sapphire-blue eyes, sky-blue gradient hair with wispy bangs, and light-blue scalloped whale-fin ears (STRICTLY DO NOT INHERIT Image 1 white shirt, neutral studio background, or stiff straight-ahead posture; adapt pose, head angle, and outfit 100% to the scene!).'
+        ? 'INHERIT FROM Image 1 ONLY the anime girl face shape, vivid sapphire-blue eyes, sky-blue gradient hair with wispy bangs, and light-blue scalloped whale-fin ears (STRICTLY DO NOT INHERIT Image 1 white shirt, neutral studio background, or stiff straight-ahead posture; adapt pose, head angle, art-style brushwork, and outfit 100% to the scene!).'
         : '',
-      String(prompt || '').slice(0, 1250),
+      String(prompt || '').slice(0, 1300),
       tailRule,
-      'STRICT EXCLUSION: NOT photorealistic, NOT live-action, NOT 3D plastic CG, NEVER empty blank gray/white fog background, NEVER lone dead twigs, strictly CLOSED LIPS (never open mouth singing), NO instrument-playing close-up hands, NO barefoot (always proper footwear or full-length skirt), NO written calligraphy/text/letters/numbers on paper, scrolls, lanterns, or signs, NO watermarks, NO borders, NO red boxes, wholesome all-ages respectful framing (strictly NO upskirt or suggestive angles).',
+      'STRICT EXCLUSION: NOT photorealistic, NOT live-action, NOT 3D plastic CG, NEVER empty blank gray/white fog background, NEVER lone dead twigs, strictly CLOSED LIPS (never open mouth singing), NO instrument-playing close-up hands, NO barefoot (always proper footwear or full-length skirt), NO bipedal blue Smurf/blob monsters, NO whales on land/roads/bridges, NO twin cloned anime girls, NO written calligraphy/text/letters/numbers/signs/titles anywhere, NO watermarks, NO borders, NO red boxes, wholesome all-ages respectful framing (strictly NO upskirt or suggestive angles).',
     ].filter(Boolean).join(' ');
     const got = await generateImageWithAgnes({
       prompt: agnesPrompt,
@@ -459,10 +544,107 @@ function buildHeroClauseForShot(slot, artBible, moodProf) {
 }
 
 /**
- * 「电影摄影语法 × 12 幕镜头强错位 × 反空洞三层景深 × 一歌一世界」歌曲专属美术圣经与分镜导演：
- * - 先按 CINEMA_SHOT_SLOTS_12 为每幕锁定互不重复的景别、机位俯仰、人物朝向、构图法则与参考图绑定策略；
- * - 再由 LLM 导演按每幕摄影要求量身填入紧扣本曲歌词与热梗的专属场景、动作、光影与 Seedance 运镜；
- * - 彻底消灭「9 幕全是正面平视盯镜头+同姿势同表情+尾巴全甩左边」的 AI 模板重复感！
+ * 全自动 VLM 视觉合理性与连贯性质检门禁（qwen3-omni-flash）：
+ * 把 12 幕拼成 3 张高清 2×2 审查图（每格 640×360，清晰可见全部细节与文字/人物异常），
+ * 逐幕校验：① 物理世界观常识（严禁鲸鱼上路/人形蓝精灵怪宠/悬浮断肢）；② 角色完整性（严禁双胞胎分身/张嘴唱歌/赤脚/换装漂移）；
+ * ③ 零多余文字与水印；④ 机位合约合规性；⑤ 严禁室内桌茶窗老套路；⑥ 画风与时空连贯性。
+ * 返回每幕 pass/score/issues/fixDirective，供调用方自动重画不合格单帧！
+ */
+async function auditBatchGridWithVlm(items, { title, artBible, worldPhysicsRule, log = console.error } = {}) {
+  const key = readDashscopeKey();
+  if (!key || !items.length) return [];
+  const tmpGrid = path.join(os.tmpdir(), `vlm-qa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.jpg`);
+  try {
+    const py = `
+import sys, json
+from PIL import Image, ImageDraw
+items = json.loads(sys.argv[1])
+out_p = sys.argv[2]
+tw, th = 640, 360
+cols = 2 if len(items) > 1 else 1
+rows = (len(items) + cols - 1) // cols
+canvas = Image.new("RGB", (tw * cols, th * rows), (14, 18, 26))
+draw = ImageDraw.Draw(canvas)
+for idx, it in enumerate(items):
+    r, c = divmod(idx, cols)
+    im = Image.open(it["path"]).convert("RGB").resize((tw, th), Image.Resampling.LANCZOS)
+    canvas.paste(im, (c * tw, r * th))
+    tag = f"#{it['slot']} {it['shotKey']}"
+    draw.rectangle([c * tw + 8, r * th + 8, c * tw + 8 + len(tag) * 8 + 14, r * th + 32], fill=(0, 0, 0))
+    draw.text((c * tw + 14, r * th + 13), tag, fill=(255, 255, 255))
+canvas.save(out_p, "JPEG", quality=86)
+`;
+    const gridPayload = items.map((it) => ({ slot: it.slot, shotKey: it.shotKey, path: it.path }));
+    await new Promise((resolve, reject) => {
+      execFile(DEFAULTS.pythonBin, ['-c', py, JSON.stringify(gridPayload), tmpGrid], { timeout: 25000 }, (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+    const b64 = fs.readFileSync(tmpGrid).toString('base64');
+    const slotListDesc = items
+      .map((it) => `- #${it.slot} [${it.shotKey}]: 预期=${it.expectedSummary}`)
+      .join('\n');
+    const prompt = [
+      `你是严格的剧场版动画美术总监与质检官，正在审片《${title}》的 ${items.length} 幕分镜图（图中每格左上角标有 #幕号 与机位类型）。`,
+      `本片画风基调：${artBible.artStyle}`,
+      `本片统一服装：${artBible.outfit}`,
+      `本片世界观物理常识红线：${worldPhysicsRule.cnRule}`,
+      '待检分镜清单：',
+      slotListDesc,
+      '',
+      '请逐一严苛检查每一格画面，只要触犯以下任意一条红线，必须把该格判为 pass: false 并给出明确可执行的英文重画修复指令 fixDirective：',
+      '1. 【物理常识违和】鲸鱼或海洋生物跑在马路/桥面/陆地上；出现像“蓝精灵”一样长着双脚手臂的怪异蓝色人形小怪物；出现与微距手部比例失调的巨大鞋子/断肢/悬浮错位物体；',
+      '2. 【角色翻车】同画面出现两个长得一样的人类蓝发女孩（双胞胎克隆分身）；明显张大嘴唱歌；赤脚光脚；多手多指严重畸形；与本片统一服装明显换装脱节；',
+      '3. 【违禁文字/水印】画面内出现任何多余中文歌名、招牌字、乱码英文、数字水印或边框；',
+      '4. 【机位违规】纯空镜(#3/#9)里混入了人物；微距手部特写(#4)里露出了人脸或鞋子全身；180°纯背影(#10)里却画成了正脸或回眸；非#1/#12幕却正对镜头僵硬摆拍；',
+      '5. 【陈旧老套路】画成“室内木桌+热茶+台灯+从木窗往外看”的老模板画面。',
+      '',
+      '严格只输出一行合法 JSON（不要 markdown 解释）：',
+      '{"results":[{"slot":1,"pass":true,"score":9,"issues":[],"fixDirective":""}]}',
+    ].join('\n');
+
+    const resp = await fetch('https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'qwen3-omni-flash',
+        temperature: 0.15,
+        max_tokens: 900,
+        messages: [{
+          role: 'user',
+          content: [
+            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${b64}` } },
+            { type: 'text', text: prompt },
+          ],
+        }],
+      }),
+      signal: AbortSignal.timeout(45000),
+    });
+    if (!resp.ok) return [];
+    const j = await resp.json();
+    let raw = String(j?.choices?.[0]?.message?.content || '').trim();
+    raw = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    const s = raw.indexOf('{');
+    const e = raw.lastIndexOf('}');
+    if (s < 0 || e <= s) return [];
+    const parsed = JSON.parse(raw.slice(s, e + 1));
+    return Array.isArray(parsed?.results) ? parsed.results : [];
+  } catch (e) {
+    log(`[mv-maker] VLM 分镜质检跳过(${String(e?.message || e).slice(0, 120)})`);
+    return [];
+  } finally {
+    try { if (fs.existsSync(tmpGrid)) fs.unlinkSync(tmpGrid); } catch {}
+  }
+}
+
+/**
+ * 「歌词与热梗择风 × 世界观物理常识合约 × 4幕12镜微连贯时空旅程 × 电影机位错位 × 全自动 VLM 视觉质检」
+ * 歌曲专属美术圣经与绘本导演引擎：
+ *   1. 根据歌词意象与热梗先选定最贴合的画风基调（中国工笔水墨/宫崎骏水彩/新海诚光影/岩井俊二胶片/治愈绘本/史诗国漫）+ 专属意象库 + 世界观物理红线；
+ *   2. 规划 4 幕起承转合的 12 镜微连贯时空链（每幕明确时间/地点/天气如何承接上一幕），杜绝碎片拼贴；
+ *   3. 严格落实 12 机位电影摄影错位（仅 2 幕锁脸、第 11 幕默认纯主角情绪高潮动态全景，杜绝鲸鱼上路/蓝精灵怪宠/双胞胎分身）；
+ *   4. 出图完毕后自动调用 VLM 视觉质检门禁，对任何不合理单帧按修复指令自动原地重画并复检！
  */
 export async function generateStoryboardScenes({
   title,
@@ -473,6 +655,7 @@ export async function generateStoryboardScenes({
   songMood = '',
   count = DEFAULTS.sceneCount,
   style = 'none',
+  enableVlmQa = true,
   log = console.error,
 }) {
   const n = Math.max(3, Math.min(12, Number(count) || DEFAULTS.sceneCount));
@@ -487,17 +670,25 @@ export async function generateStoryboardScenes({
   let lyricSnippet = '';
   try {
     if (lrcPath && fs.existsSync(lrcPath)) {
-      lyricSnippet = fs.readFileSync(lrcPath, 'utf8').replace(/\[\d{2}:\d{2}(?:\.\d+)?\]/g, '').slice(0, 900);
+      lyricSnippet = fs.readFileSync(lrcPath, 'utf8').replace(/\[\d{2}:\d{2}(?:\.\d+)?\]/g, '').slice(0, 1100);
     }
   } catch {}
   const moodKey = SONG_MOOD_PROFILES[songMood] ? songMood : inferSongMood({ title, artist, moodHint: effectiveMoodHint, lyricSnippet });
   const moodProf = SONG_MOOD_PROFILES[moodKey];
+  const defaults = inferDefaultWorldAndStyle({ title, artist, moodHint: effectiveMoodHint, lyricSnippet });
+  let styleArch = STYLE_ARCHETYPES[defaults.styleId] || STYLE_ARCHETYPES.shinkai_cinema;
+  let worldPhysicsRule = WORLD_PHYSICS_RULES[defaults.physicsId] || WORLD_PHYSICS_RULES.grounded_modern;
 
   let artBible = {
-    artStyle: '京阿尼 × 新海诚剧场版动画电影画风，精细清晰深墨勾线，清澈通透赛璐璐厚涂光影，色彩华美饱满',
+    styleArchetype: styleArch.id,
+    worldPhysics: worldPhysicsRule.id,
+    artStyle: styleArch.cnName,
+    enStyleDirective: styleArch.enStyleDirective,
     palette: '契合本曲情绪与季节的明暗层次丰富的电影主辅配色',
     outfit: '契合本曲时代与氛围的精致主题服饰（配得体鞋袜或垂坠长裙，保留海蓝长发与小鲸鱼耳饰特征）',
-    storyArc: `围绕《${title}》歌词意象与情感递进展开的 ${n} 幕电影级摄影动态 MV`,
+    motifKit: [],
+    continuityJourney: '',
+    storyArc: `围绕《${title}》歌词意象与情感递进展开的 ${n} 幕微连贯电影级绘本 MV`,
   };
   let plannedScenes = [];
 
@@ -505,35 +696,55 @@ export async function generateStoryboardScenes({
   if (key) {
     try {
       const slotContractLines = shotSlots.map((s) => `  - 第${s.slot}幕 [${s.label}]：${s.cnCameraRule}`).join('\n');
+      const styleOptionsDesc = Object.values(STYLE_ARCHETYPES)
+        .map((st) => `  - "${st.id}": ${st.cnName}`)
+        .join('\n');
+      const physicsOptionsDesc = Object.values(WORLD_PHYSICS_RULES)
+        .map((wp) => `  - "${wp.id}": ${wp.cnRule}`)
+        .join('\n');
       const ask = [
-        `你现在是京阿尼 / 新海诚水准的电影导演 + 摄影指导（DP），要为歌曲《${title}》${artist ? `（原唱：${artist}）` : ''}策划一部严格 ${n} 幕的 16:9 剧场版动画 MV 分镜！`,
-        effectiveMoodHint ? `歌曲热梗与专属世界观提示：${effectiveMoodHint}` : '',
-        lyricSnippet ? `歌词节选：\n${lyricSnippet}` : '',
+        `你现在是顶级动画电影总导演 + 美术指导 + 摄影指导（DP），要为歌曲《${title}》${artist ? `（原唱：${artist}）` : ''}从零设计一套严格 ${n} 幕的 16:9 剧场版绘本 MV 方案！`,
+        effectiveMoodHint ? `歌曲热梗与参考背景：${effectiveMoodHint}` : '',
+        lyricSnippet ? `歌词全文/节选：\n${lyricSnippet}` : '',
         '',
-        '【核心目标：用真正的电影摄影语言彻底杜绝画面重复！】',
-        '绝对禁止把 MV 画成“同一个女孩在不同背景前站中间直视镜头拍大头照”！每一幕必须严格遵守下面逐幕指定的【景别、机位俯仰、构图法则、人物朝向与视线】：',
+        '【第一步：先根据歌词内容与热梗，选定本曲专属画风基调、世界观物理常识与意象库】',
+        '1. 从以下 6 套画风中选 1 套最契合本曲灵魂的 styleArchetype（绝不千篇一律）：',
+        styleOptionsDesc,
+        '2. 从以下 3 套世界观物理常识中选 1 套最合理的 worldPhysics（现代日常歌必须选 grounded_modern，古典歌选 poetic_ancient，仅《大鱼》《海底》等深海/云海奇幻歌才选 dream_fantasy）：',
+        physicsOptionsDesc,
+        '3. 提炼 4~6 个 100% 源自本曲歌词/热梗的核心视觉意象 motifKit（例如海浪、红海棠、木栈桥、星夜云海、破晓微光等），全片所有画面只围绕这组意象有机组合，绝不乱塞与歌词无关的随机道具（比如海洋梦境歌别乱塞秋季银杏叶）！',
+        '',
+        '【第二步：设计 4 幕 12 镜“微连贯时空旅程”——上一幕和下一幕必须自然接上！】',
+        '不要画 12 张毫无关联的孤立壁纸！全片 12 幕必须串联成一条清晰、温柔、自然可感的连续时间/空间/天气旅程（例如：黄昏某地出发 → 入夜/起风/落雨 → 途中驻足与情绪累积 → 抵达开阔地/云开见光 → 破晓放晴释放与余韵）：',
+        '  - 第1~3幕（起·启程入画）：同一出发地与初始天光，建立空间与季节氛围；',
+        '  - 第4~6幕（承·途中沉浸）：顺着第1~3幕的动线继续前行或驻足，细节触碰核心意象，天色/情绪渐深；',
+        '  - 第7~9幕（转·视野打开与潮涌）：抵达旅程高点/开阔空间，镜头由俯拍→过肩远眺→仰望天际，迎来情绪与光影转折；',
+        '  - 第10~12幕（合·放晴/破晓与余韵）：天光转明或破晓放晴，背影目送→自由释然动态高潮→晨光温暖回眸谢幕。',
+        '每一幕必须写出 timeOfDay（时段）、location（承接上一幕的具体地点）与 connectsFromPrev（如何衔接上一幕）。',
+        '',
+        '【第三步：严格落实 12 幕电影摄影机位错位合约（彻底杜绝大头照重复）】',
         slotContractLines,
         '',
-        '【额外不可违背的铁律】',
-        '1. 【一歌一世界 & 彻底反陈词滥调！】所有场景、建筑、植物、季节、道具、光影必须 100% 原创自本首歌！严禁再套用任何反复用烂的陈旧模板画面——尤其是绝对禁止画「从屋子里透过木格窗往外看，桌上放一杯冒热气的茶配台灯/蜡烛/折扇」，也禁止动不动就套用雪夜红梅/天空巨鲸！每幕必须写出清晰的前景、中景、远景空间关系与光源方向；',
-        '2. 【杜绝重复表情与僵硬摆拍】严禁在非第1/第12幕写“看向镜头/面对镜头微笑”！每幕写出具体可观察的自然生活动作（如：背影远行、指尖触碰花瓣/水滴/风铃/车票、低头专注眼前风景、纯侧颜闭眼感受微风、过肩远眺地标、与小伙伴并肩手牵手彼此相视甜笑）；',
-        '3. 【伙伴彩蛋防克隆铁律】第 11 幕全画面严格只有 1 位人类蓝发少女！若融入“小蓝鲸”萌宠伙伴（如《咏春》《我俩天下第一好》《大鱼》等），必须明确写成“一只圆滚滚、无手臂无衣服无头发的Q版小蓝鲸动物轻浮在少女身侧，少女轻碰其蓝白鱼鳍”，绝不能写成“两人手牵手/她们/戴同款发卡/裙摆”，否则生图模型会画出两个克隆分身女孩！',
-        '4. 【零破绽 & 绝对零文字铁律】严禁张嘴唱歌、严禁演奏乐器手部特写、严禁赤脚/裸足、严禁低角度擦边构图；并且绝对禁止在任何分镜描述中写入任何具体汉字、英文、日文、数字、歌名标题、手写灯牌、霓虹店名、印章或玻璃蚀刻字（哪怕是影院/便利店/书店/古街背景，也只准写“无字暖光灯箱/柔和霓虹光斑”，严禁出现任何引号内的文字字样！）；',
-        '5. 【Seedance 10秒电影运镜英文 motion】每幕配 24~40 词英文 motion，贴合该幕机位（如 aerial drift / top-down float / macro focus shimmer / parallax truck past foreground / OTS push-in），且在非直视镜头幕明确强调 character never turns to look at camera, strictly closed lips, rigid undeformed props。',
+        '【不可违背的 5 条铁律】',
+        '1. 【严格遵守物理常识！】现代/古风世界观绝对禁止鲸鱼在马路/桥面/陆地上跑或漂浮；即便是 dream_fantasy 奇幻世界观，巨鲸也【只能游在水面之下或遥远云海天际中】，绝对禁止鲸鱼走上陆地/栈桥或被牵着跑，绝对禁止画出双脚站立长着手臂像“蓝精灵”一样的人形蓝色小怪物！',
+        '2. 【第11幕默认纯主角情绪高潮】全画面严格只有主角 1 位人类少女（严禁画双胞胎分身，严禁强塞奇怪小宠物），拍她在破晓/放晴光影中自由轻跑、转身或迎风望天的唯美大远景/全景！（仅《我俩天下第一好》等明确双人热梗曲目除外）',
+        '3. 【严禁陈词滥调 & 严禁盯镜头】绝对禁止画“从屋子里透过木格窗往外看，桌上放一杯冒热气的茶配台灯/蜡烛”！非第1/第12幕严禁写“看向镜头/面对镜头微笑”！',
+        '4. 【零破绽 & 绝对零文字】严禁张嘴唱歌、严禁演奏乐器手部特写、严禁赤脚/裸足、严禁低角度擦边；绝对禁止在分镜描述中写入任何汉字、英文、日文、数字、歌名标题、招牌字、灯牌字、印章或蚀刻字（商店/影院等只准写“无字暖光灯箱/柔焦光斑”）；',
+        '5. 【Seedance 10秒电影运镜英文 motion】每幕配 24~40 词英文 motion，贴合该幕机位且明确强调 character never turns to look at camera (for non-#1/#12), strictly closed lips, rigid undeformed props。',
         '',
         '严格输出完整合法 JSON（严禁 markdown 代码块以外解释）：',
-        `{"artStyle":"本曲独有的饱满剧场版2D动画画风","palette":"层次丰富的主辅电影配色","outfit":"主角在本曲中的专属精致服装造型(穿得体鞋袜，绝非现代卫衣除非现代歌)","storyArc":"一句话剧情与光影流转弧光","scenes":[{"image":"65~100字中文具象分镜(严格落实该幕机位、景别、朝向、构图与三层景深)","motion":"24~40 words English camera & ambient motion"}, ...严格共${n}项]}`,
+        `{"styleArchetype":"chinese_ink_gongbi|ghibli_watercolor|shinkai_cinema|iwai_pastel_film|storybook_gouache|wuxia_epic_cel","worldPhysics":"grounded_modern|poetic_ancient|dream_fantasy","artStyle":"本曲专属画风的详细中文艺术描述","palette":"随4幕时段流转的主辅配色方案","outfit":"主角在本曲全片完全统一的精致服装造型(穿得体鞋袜或长裙)","motifKit":["意象1","意象2","意象3","意象4","意象5"],"continuityJourney":"起(1-3幕)...→承(4-6幕)...→转(7-9幕)...→合(10-12幕)...","storyArc":"一句话总结全片微连贯旅程与光影流转","scenes":[{"timeOfDay":"时段","location":"地点","connectsFromPrev":"与上一幕的时空承接","image":"70~105字中文具象分镜(严格落实机位、画风、意象库、连续地点与物理常识)","motion":"24~40 words English camera & ambient motion"}, ...严格共${n}项]}`,
       ].filter(Boolean).join('\n');
       const res = await fetch('https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', {
         method: 'POST',
         headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
         body: JSON.stringify({
           model: 'qwen-plus-latest',
-          temperature: 0.75,
-          max_tokens: 4200,
+          temperature: 0.72,
+          max_tokens: 4600,
           enable_thinking: false,
           messages: [
-            { role: 'system', content: '你是顶级动画电影导演兼摄影指导（DP），极其精通景别切换、机位俯仰、过肩镜头、框中框、负空间、倒影构图与微距插镜，绝对痛恨多幕画面人物角度与构图雷同。只输出严格完整的 JSON 对象。' },
+            { role: 'system', content: '你是宫崎骏/新海诚/《大鱼海棠》水准的顶级动画总导演兼摄影指导，极其重视每首歌独有的画风基调、物理常识合理性、12幕微连贯时空旅程与电影机位多样性。只输出严格完整的 JSON 对象。' },
             { role: 'user', content: ask },
           ],
         }),
@@ -548,13 +759,23 @@ export async function generateStoryboardScenes({
         if (s >= 0 && e > s) {
           const parsed = JSON.parse(raw.slice(s, e + 1));
           if (parsed && Array.isArray(parsed.scenes) && parsed.scenes.length >= Math.min(6, n)) {
+            if (parsed.styleArchetype && STYLE_ARCHETYPES[parsed.styleArchetype]) {
+              styleArch = STYLE_ARCHETYPES[parsed.styleArchetype];
+            }
+            if (parsed.worldPhysics && WORLD_PHYSICS_RULES[parsed.worldPhysics]) {
+              worldPhysicsRule = WORLD_PHYSICS_RULES[parsed.worldPhysics];
+            }
             artBible = {
-              artStyle: String(parsed.artStyle || artBible.artStyle).trim(),
+              styleArchetype: styleArch.id,
+              worldPhysics: worldPhysicsRule.id,
+              artStyle: String(parsed.artStyle || styleArch.cnName).trim(),
+              enStyleDirective: styleArch.enStyleDirective,
               palette: String(parsed.palette || artBible.palette).trim(),
               outfit: String(parsed.outfit || artBible.outfit).trim(),
+              motifKit: Array.isArray(parsed.motifKit) ? parsed.motifKit.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 8) : [],
+              continuityJourney: String(parsed.continuityJourney || '').trim(),
               storyArc: String(parsed.storyArc || artBible.storyArc).trim(),
             };
-            // 硬性把每一幕绑定回 CINEMA_SHOT_SLOTS_12 的摄影合约，防止模型偷懒回退为正面大头照！
             const scrubLensStare = (txt) => String(txt || '')
               .replace(/(?:微笑着|温柔地|静静地|轻轻地|深情地)?(?:看向镜头|直视镜头|望着镜头|面向镜头|面对镜头|凝视镜头|对着镜头)/g, '望向远方景致')
               .trim();
@@ -568,6 +789,9 @@ export async function generateStoryboardScenes({
               return {
                 image: slot.allowFrontGaze ? rawImg : scrubLensStare(rawImg),
                 motion: String(item?.motion || '').trim(),
+                timeOfDay: String(item?.timeOfDay || '').trim(),
+                location: String(item?.location || '').trim(),
+                connectsFromPrev: String(item?.connectsFromPrev || '').trim(),
                 hasHero: slot.hasHero,
                 shotSpec: slot,
               };
@@ -626,13 +850,9 @@ export async function generateStoryboardScenes({
         image: `28mm 广角镜面水影与逆光纯背影剪影，低地平线构图；少女以修长优雅的纯背影立于如镜暮色湖畔木台边缘，面朝瑰丽紫金晚霞与升空千盏暖灯，整片天空霞光、灯火与她的背影衣袂在平静水面映出完整对称倒影，绝不回头看镜头`,
         motion: 'Serene wide breathing drift as twilight clouds, rising sky lanterns, and her calm backlit silhouette shimmer smoothly in mirror-like lake reflections, character stays facing away.',
       },
-      TWO_SHOT: {
-        image: isDuoMeme
-          ? `35mm 动态高潮全景双人镜头！漫天发光桃花雨与暖灯长桥之下，海蓝长发少女与一位同色系软萌 Q 版小蓝鲸闺蜜并肩手牵手缓步前行，两人侧身彼此相视露出温暖治愈的闭唇甜笑（只看彼此绝不看镜头！），呼应《我俩天下第一好》的千年默契`
-          : `35mm 动态情绪高潮广角全景，漫天发光花瓣与流萤星尘在深蓝与暖金交辉的园林夜空中倾泻而下，少女提裙轻步转身回旋、仰望绚烂花雨天际，海蓝长发与飘逸衣袂在风中划出优美弧线，绝不呆板盯镜头`,
-        motion: isDuoMeme
-          ? 'Warm sweeping 35mm drift following the two companions walking hand-in-hand beneath swirling luminous blossoms and glowing lanterns, smiling warmly at each other with closed lips, never looking at camera.'
-          : 'Graceful wide cinematic drift through swirling luminous petals and golden fireflies as her flowing blue hair and dress ribbons billow in the night breeze while she gazes upward.',
+      CLIMAX_WIDE: {
+        image: `35mm 动态情绪高潮广角全景（全画面严格只有主角 1 位少女），漫天发光花瓣与金色晨雾在开阔水岸与天际铺展，少女轻盈迎风小跑转身、仰望渐亮的天际霞光，海蓝长发与飘逸衣袂在风中划出优美弧线，绝不呆板盯镜头`,
+        motion: 'Graceful wide cinematic drift through swirling luminous petals and golden dawn mist as her flowing blue hair and outfit billow in the breeze while she gazes toward the brightening horizon, never looking at camera.',
       },
       OUTRO_HERO: {
         image: `50mm 柔和晨光电影谢幕中近景，前景右侧点缀粉金虚焦盛开花枝，少女位于画面略偏左三分之一（与开场构图遥相呼应），双肩松弛微侧、轻柔转眸露出全片最温柔明媚的闭唇微笑，晨光洒满眼眸与随风微扬的天蓝发丝，不画鲸尾`,
@@ -653,12 +873,61 @@ export async function generateStoryboardScenes({
     });
   }
 
-  log(`[mv-maker] 🎬 《${title}》电影摄影圣经已定稿 (${plannedScenes.length} 幕强错位构图) | 画风: ${artBible.artStyle} | 配色: ${artBible.palette} | 剧情: ${artBible.storyArc}`);
+  log(`[mv-maker] 🎬 《${title}》绘本美术圣经已定稿 (${plannedScenes.length} 幕微连贯构图 | 择风:${artBible.styleArchetype} | 常识:${artBible.worldPhysics}) | 意象库:[${(artBible.motifKit || []).join('·')}] | 旅程:${artBible.continuityJourney || artBible.storyArc}`);
   const useAgnes = Boolean(readAgnesApiKey());
   const concurrency = useAgnes ? 1 : Math.min(2, plannedScenes.length);
   const pauseMs = useAgnes ? 3000 : 900;
   const refCount = plannedScenes.filter((x) => x.shotSpec?.useFaceRef).length;
-  log(`[mv-maker] 🖼️ 开始绘制 ${plannedScenes.length} 幕电影级分镜（仅 ${refCount} 幕锁脸、${plannedScenes.length - refCount} 幕自由多机位构图 | ${useAgnes ? 'Agnes 2K 单路礼貌串行+4次重试' : '2路限频并发'} · ${moodProf.label}）…`);
+  log(`[mv-maker] 🖼️ 开始绘制 ${plannedScenes.length} 幕剧场版绘本（仅 ${refCount} 幕锁脸、${plannedScenes.length - refCount} 幕自由多机位构图 | ${useAgnes ? 'Agnes 2K 单路礼貌串行+4次重试' : '2路限频并发'} · ${moodProf.label}）…`);
+
+  const buildShotPrompt = (i, fixDirective = '') => {
+    const sc = plannedScenes[i];
+    const slot = sc.shotSpec || shotSlots[i] || CINEMA_SHOT_SLOTS_12[0];
+    const heroClause = buildHeroClauseForShot(slot, artBible, moodProf);
+    const continuityLine = [sc.timeOfDay ? `时段：${sc.timeOfDay}` : '', sc.location ? `地点：${sc.location}` : '', sc.connectsFromPrev ? `承接：${sc.connectsFromPrev}` : '']
+      .filter(Boolean)
+      .join('｜');
+    return [
+      fixDirective ? `【必须立即修正的质检问题】${fixDirective}。` : '',
+      `【电影机位与构图要求】${slot.cnCameraRule}。`,
+      `【画风与配色】${artBible.artStyle}，色调：${artBible.palette}，16:9 满幅全屏电影级构图（严禁上下黑边或画框，严禁大片空白灰雾背景）。`,
+      `【物理世界观红线】${worldPhysicsRule.cnRule}`,
+      continuityLine ? `【连续时空坐标】${continuityLine}。` : '',
+      heroClause,
+      `本幕剧情分镜：${sc.image}。`,
+      '严格遵守：角色嘴唇自然闭合（绝不张嘴唱歌）、不画演奏乐器手部特写、严禁赤脚；全年龄健康尊重构图，严禁仰拍裙底或擦边元素；画面内严禁出现任何文字/汉字/英文/数字/招牌字/水印或边框。',
+    ].filter(Boolean).join('');
+  };
+
+  const drawSingleShot = async (i, fixDirective = '') => {
+    const sc = plannedScenes[i];
+    const slot = sc.shotSpec || shotSlots[i] || CINEMA_SHOT_SLOTS_12[0];
+    const p = buildShotPrompt(i, fixDirective);
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const f = await callDraw16x9(p, {
+          style,
+          hasHero: Boolean(sc.hasHero),
+          shotSpec: slot,
+          enStyleDirective: artBible.enStyleDirective || styleArch.enStyleDirective,
+          enWorldPhysics: worldPhysicsRule.enRule,
+          fixDirective,
+          log,
+        });
+        return f;
+      } catch (e) {
+        const isThrottle = /RateQuota|Throttling|429|rate limit/i.test(String(e?.message || ''));
+        if (attempt < 3 && isThrottle) {
+          const waitMs = attempt * 4000;
+          log(`[mv-maker]   ⏳ 分镜 ${i + 1} 触发限流，${waitMs / 1000}s 后第 ${attempt + 1} 次重试…`);
+          await new Promise((r) => setTimeout(r, waitMs));
+          continue;
+        }
+        log(`[mv-maker]   ⚠ 分镜 ${i + 1} 生成失败(${e.message})，跳过`);
+      }
+    }
+    return '';
+  };
 
   const results = new Array(plannedScenes.length).fill('');
   let cursor = 0;
@@ -666,32 +935,11 @@ export async function generateStoryboardScenes({
     if (workerId > 0) await new Promise((r) => setTimeout(r, workerId * 1500));
     while (cursor < plannedScenes.length) {
       const i = cursor++;
-      const sc = plannedScenes[i];
-      const slot = sc.shotSpec || shotSlots[i] || CINEMA_SHOT_SLOTS_12[0];
-      const heroClause = buildHeroClauseForShot(slot, artBible, moodProf);
-      const p = [
-        `【电影机位与构图要求】${slot.cnCameraRule}。`,
-        `${artBible.artStyle}，色调：${artBible.palette}，16:9 满幅全屏电影级构图（严禁上下黑边或画框，严禁大片空白灰雾或单调枯枝背景）。`,
-        heroClause,
-        `本幕剧情分镜：${sc.image}。`,
-        '严格遵守：角色嘴唇自然闭合（绝不张嘴唱歌）、不画演奏乐器手部特写、严禁赤脚；全年龄健康尊重构图，严禁仰拍裙底或擦边元素；画面内任何纸张、卷轴、灯笼、牌匾严禁出现文字/书法汉字/乱码，严禁字母、数字、水印或边框。',
-      ].filter(Boolean).join('');
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        try {
-          const f = await callDraw16x9(p, { style, hasHero: Boolean(sc.hasHero), shotSpec: slot, log });
-          results[i] = f;
-          log(`[mv-maker]   ✓ 分镜 ${i + 1}/${plannedScenes.length} [${slot.shotKey}${slot.useFaceRef ? '+faceRef' : ''}] 已生成: ${path.basename(f)}`);
-          break;
-        } catch (e) {
-          const isThrottle = /RateQuota|Throttling|429|rate limit/i.test(String(e?.message || ''));
-          if (attempt < 3 && isThrottle) {
-            const waitMs = attempt * 4000;
-            log(`[mv-maker]   ⏳ 分镜 ${i + 1} 触发限流，${waitMs / 1000}s 后第 ${attempt + 1} 次重试…`);
-            await new Promise((r) => setTimeout(r, waitMs));
-            continue;
-          }
-          log(`[mv-maker]   ⚠ 分镜 ${i + 1} 生成失败(${e.message})，跳过`);
-        }
+      const slot = plannedScenes[i].shotSpec || shotSlots[i] || CINEMA_SHOT_SLOTS_12[0];
+      const f = await drawSingleShot(i);
+      if (f) {
+        results[i] = f;
+        log(`[mv-maker]   ✓ 分镜 ${i + 1}/${plannedScenes.length} [${slot.shotKey}${slot.useFaceRef ? '+faceRef' : ''}] 已生成: ${path.basename(f)}`);
       }
       if (cursor < plannedScenes.length) {
         await new Promise((r) => setTimeout(r, pauseMs));
@@ -700,16 +948,98 @@ export async function generateStoryboardScenes({
   };
   await Promise.all(Array.from({ length: concurrency }, (_, idx) => runWorker(idx)));
 
+  // ── 全自动 VLM 视觉合理性与连贯性质检 + 不合格单帧自动定点重画（最多 2 轮） ──
+  const vlmQa = { enabled: Boolean(enableVlmQa && readDashscopeKey()), passedCount: 0, totalAudited: 0, repairedSlots: [], rounds: 0, details: [] };
+  if (vlmQa.enabled) {
+    const buildAuditItem = (i) => {
+      const sc = plannedScenes[i];
+      const slot = sc.shotSpec || shotSlots[i] || CINEMA_SHOT_SLOTS_12[0];
+      return {
+        idx: i,
+        slot: i + 1,
+        shotKey: slot.shotKey,
+        path: results[i],
+        expectedSummary: `${slot.label}｜${sc.timeOfDay || ''} ${sc.location || ''}｜${String(sc.image || '').slice(0, 70)}`,
+      };
+    };
+    const scoreBySlot = new Map();
+    const auditSlots = async (indices) => {
+      const validItems = indices.filter((i) => results[i] && fs.existsSync(results[i])).map(buildAuditItem);
+      const out = [];
+      for (let k = 0; k < validItems.length; k += 4) {
+        const chunk = validItems.slice(k, k + 4);
+        const resChunk = await auditBatchGridWithVlm(chunk, { title, artBible, worldPhysicsRule, log });
+        for (const r of resChunk) {
+          const sl = Number(r?.slot);
+          if (Number.isFinite(sl) && sl >= 1 && sl <= plannedScenes.length) {
+            scoreBySlot.set(sl, {
+              slot: sl,
+              pass: Boolean(r.pass) && Number(r.score ?? 8) >= 7,
+              score: Number(r.score ?? 8),
+              issues: Array.isArray(r.issues) ? r.issues.map(String) : [],
+              fixDirective: String(r.fixDirective || '').trim(),
+            });
+            out.push(scoreBySlot.get(sl));
+          }
+        }
+      }
+      return out;
+    };
+
+    const allIdx = results.map((p, i) => (p ? i : -1)).filter((i) => i >= 0);
+    if (allIdx.length) {
+      log(`[mv-maker] 👁️ 启动全自动 VLM 视觉常识与连贯性质检（共 ${allIdx.length} 幕，分 ${Math.ceil(allIdx.length / 4)} 组高清 2×2 审查）…`);
+      vlmQa.rounds = 1;
+      await auditSlots(allIdx);
+      for (let repairRound = 1; repairRound <= 2; repairRound++) {
+        const failed = [...scoreBySlot.values()].filter((r) => !r.pass);
+        if (!failed.length) break;
+        vlmQa.rounds = repairRound + 1;
+        log(`[mv-maker] 🔧 VLM 第 ${repairRound} 轮自动拦截 ${failed.length} 幕不合理分镜，开始定点重画: ${failed.map((f) => `#${f.slot}(${f.issues.join(';') || 'score=' + f.score})`).join(' | ')}`);
+        const redrawnIdx = [];
+        for (const f of failed.slice(0, 4)) {
+          const idx = f.slot - 1;
+          const fixMsg = f.fixDirective || `Fix visual defects: ${f.issues.join(', ')}`;
+          const newFile = await drawSingleShot(idx, fixMsg);
+          if (newFile) {
+            results[idx] = newFile;
+            redrawnIdx.push(idx);
+            if (!vlmQa.repairedSlots.includes(f.slot)) vlmQa.repairedSlots.push(f.slot);
+            log(`[mv-maker]   ♻️ 分镜 #${f.slot} 自动重画完成: ${path.basename(newFile)}`);
+          }
+          await new Promise((r) => setTimeout(r, pauseMs));
+        }
+        if (redrawnIdx.length) {
+          await auditSlots(redrawnIdx);
+        } else {
+          break;
+        }
+      }
+      vlmQa.details = [...scoreBySlot.values()].sort((a, b) => a.slot - b.slot);
+      vlmQa.totalAudited = vlmQa.details.length;
+      vlmQa.passedCount = vlmQa.details.filter((d) => d.pass).length;
+      const repHint = vlmQa.repairedSlots.length ? `，自动修补 ${vlmQa.repairedSlots.length} 幕(#${vlmQa.repairedSlots.join(',#')})` : '，首轮零修补';
+      log(`[mv-maker] ✅ VLM 视觉常识质检完成: ${vlmQa.passedCount}/${vlmQa.totalAudited} PASS${repHint}`);
+    }
+  }
+
   const validScenes = [];
   const validDescs = [];
   const validMotions = [];
   const validShotSpecs = [];
+  const validContinuity = [];
   for (let i = 0; i < results.length; i++) {
     if (results[i]) {
       validScenes.push(results[i]);
       validDescs.push(plannedScenes[i].image);
       validMotions.push(plannedScenes[i].motion);
       validShotSpecs.push(plannedScenes[i].shotSpec || shotSlots[i] || null);
+      validContinuity.push({
+        slot: i + 1,
+        timeOfDay: plannedScenes[i].timeOfDay || '',
+        location: plannedScenes[i].location || '',
+        connectsFromPrev: plannedScenes[i].connectsFromPrev || '',
+      });
     }
   }
   return {
@@ -717,7 +1047,9 @@ export async function generateStoryboardScenes({
     sceneDescriptions: validDescs,
     sceneMotionPrompts: validMotions,
     sceneShotSpecs: validShotSpecs,
+    sceneContinuity: validContinuity,
     artBible,
+    vlmQa,
     moodKey,
   };
 }

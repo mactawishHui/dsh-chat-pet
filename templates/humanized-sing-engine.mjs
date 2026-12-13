@@ -242,28 +242,32 @@ export async function separateStemsWithModalRoformer(clipWav, workDir, { twoStag
   if (!data?.lead_b64 || !data?.bgm_b64) {
     throw new Error(`Modal RoFormer HTTP ${res.status} 缺少音轨字段 (keys=${Object.keys(data || {}).join(',')})`);
   }
-  const leadFlac = path.join(workDir, 'modal-lead.flac');
-  const bgmFlac = path.join(workDir, 'modal-bgm.flac');
-  const backFlac = path.join(workDir, 'modal-back.flac');
-  fs.writeFileSync(leadFlac, Buffer.from(data.lead_b64, 'base64'));
-  fs.writeFileSync(bgmFlac, Buffer.from(data.bgm_b64, 'base64'));
+  const leadExt = String(data.lead_ext || 'flac').replace(/[^a-z0-9]/gi, '') || 'flac';
+  const bgmExt = String(data.bgm_ext || 'flac').replace(/[^a-z0-9]/gi, '') || 'flac';
+  const backExt = String(data.back_ext || 'flac').replace(/[^a-z0-9]/gi, '') || 'flac';
+  const leadSrc = path.join(workDir, `modal-lead.${leadExt}`);
+  const bgmSrc = path.join(workDir, `modal-bgm.${bgmExt}`);
+  const backSrc = path.join(workDir, `modal-back.${backExt}`);
+  fs.writeFileSync(leadSrc, Buffer.from(data.lead_b64, 'base64'));
+  fs.writeFileSync(bgmSrc, Buffer.from(data.bgm_b64, 'base64'));
   const leadWav = path.join(workDir, 'vocals.wav');
   const bgmWav = path.join(workDir, 'other.wav');
   let backWav = '';
   const tasks = [
-    ff(['-i', leadFlac, '-c:a', 'pcm_s16le', leadWav], 90000),
-    ff(['-i', bgmFlac, '-c:a', 'pcm_s16le', bgmWav], 90000),
+    ff(['-i', leadSrc, '-c:a', 'pcm_s16le', leadWav], 90000),
+    ff(['-i', bgmSrc, '-c:a', 'pcm_s16le', bgmWav], 90000),
   ];
   if (data.back_b64) {
-    fs.writeFileSync(backFlac, Buffer.from(data.back_b64, 'base64'));
+    fs.writeFileSync(backSrc, Buffer.from(data.back_b64, 'base64'));
     backWav = path.join(workDir, 'uvr-backing.wav');
-    tasks.push(ff(['-i', backFlac, '-c:a', 'pcm_s16le', backWav], 90000));
+    tasks.push(ff(['-i', backSrc, '-c:a', 'pcm_s16le', backWav], 90000));
   }
   let stage1RmsPath = '';
-  if (data.full_rms_50hz_b64) {
+  if (data.full_rms_50hz_b64 || data.polyphony_50hz_b64) {
     stage1RmsPath = path.join(workDir, 'modal-stage1-rms.json');
     fs.writeFileSync(stage1RmsPath, JSON.stringify({
-      full_rms_50hz_b64: data.full_rms_50hz_b64,
+      full_rms_50hz_b64: data.full_rms_50hz_b64 || '',
+      polyphony_50hz_b64: data.polyphony_50hz_b64 || '',
       sep_stats: data.sep_stats || {},
     }));
   }
@@ -2812,9 +2816,10 @@ async function runHumanizedVocalPipeline({
     log(`[sing-engine] 🎹 伴奏同步移调 ${bgmPitchChange > 0 ? '+' : ''}${bgmPitchChange} 半音 (rubberband 保持原速零变味)`);
   }
 
-  // 3. Pre-RVC: studio_mv 走零相位失真纯净居中主唱（跳过 STFT 维纳掩码）+ 95Hz 去嗡鸣 + 句间轻门限；QQ 普通档按档位注入活人微瑕
+  // 3. Pre-RVC: studio_mv 走零相位失真纯净居中主唱 + 95Hz 去嗡鸣 + 句间轻门限；
+  //    若本次走本地 Demucs 兜底分离，额外传入 --inst 启动与 Modal 端完全一致的 VBR + 孤立间奏漏音门禁！
   const vocalPreHum = path.join(workDir, 'vocal-prehum.wav');
-  await execAsync(CONFIG.humanizerPy, [
+  const preArgs = [
     CONFIG.humanizerScript,
     '--stage', 'pre_rvc',
     '--vocal', rvcSourceVocal,
@@ -2822,7 +2827,11 @@ async function runHumanizedVocalPipeline({
     '--level', levels.pre,
     '--seed', String(seedBase),
     '--out', vocalPreHum,
-  ], { timeout: dspTimeout });
+  ];
+  if (!usedModalSep && safeMode !== 'acappella' && fs.existsSync(instRaw)) {
+    preArgs.push('--inst', instRaw);
+  }
+  await execAsync(CONFIG.humanizerPy, preArgs, { timeout: dspTimeout });
 
   // 4. 歌声换声（QQ 与 B 站 MV 全线主用 Seed-VC 扩散歌声转换：直连小鲸鲸原声参考轨 + 44.1kHz BigVGAN，
   //    彻底消除原唱影子与唱转说声线断层；若 Seed-VC 偶发限流/不可用则自动无缝降级到 200-epoch RVC v2 兜底！）
@@ -2918,6 +2927,9 @@ async function runHumanizedVocalPipeline({
         '--orig-vocal', vocalPreHum,
         '--pitch-shift', String(pitchChange),
       ];
+      if (safeMode !== 'acappella' && fs.existsSync(instRaw)) {
+        qaArgs.push('--inst', instRaw);
+      }
       if (!exactPhraseTrim && stage1RmsPath && fs.existsSync(stage1RmsPath)) {
         qaArgs.push('--stage1-rms', stage1RmsPath);
       }
@@ -2973,6 +2985,14 @@ async function runHumanizedVocalPipeline({
   }
   if (isStudio && process.env.VOCAL_DUCK_RANGES) {
     postArgs.push('--vocal-duck-ranges', process.env.VOCAL_DUCK_RANGES);
+  }
+  if (isStudio && audioQa?.auto_mute_ranges) {
+    postArgs.push('--auto-mute-ranges', String(audioQa.auto_mute_ranges));
+    log(`[sing-engine] 🛡️ 自动静音间奏/尾奏漏音鬼叫区间: ${audioQa.auto_mute_ranges}`);
+  }
+  if (isStudio && audioQa?.ethereal_high_ranges) {
+    postArgs.push('--ethereal-ranges', String(audioQa.ethereal_high_ranges));
+    log(`[sing-engine] ✨ 自动高音多声部空灵柔化区间: ${audioQa.ethereal_high_ranges}`);
   }
   if (useIntro) postArgs.push('--intro', useIntro);
   if (useOutro) postArgs.push('--outro', useOutro);

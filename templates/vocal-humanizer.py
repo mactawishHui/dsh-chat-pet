@@ -321,12 +321,94 @@ def separate_uvr_dereverb(vocal_path, out_dry_path,
     }
 
 
-def run_f0_qa_gate(rvc_vocal_path, orig_vocal_path, pitch_shift=0, sr=44100, stage1_rms_path=''):
+def apply_vbr_bleed_gate(vocal_mono, inst_path, sr=44100):
     """
-    自动 F0 八度跳变/卡顿 + 人声完整度音质门禁（通用防回归：自动拦截男低音塌陷、机械卡顿与副歌丢声）：
-      - 对比 Pre-RVC 原主唱干声与 RVC/SVC 换声干声的 Praat F0 基频轨迹（折算 pitch_shift 半音）；
-      - 对比 Stage 1 完整原人声（或 Pre-RVC 原人声）与换声成品的能量覆盖率，揪出任何 >=3s 丢声/副歌蒸发窗口；
-      - 若严重八度偏离 >= 4.5%、新增跳变 >= 3.5%、人声覆盖率 < 78% 或存在 >=4s 连续丢声窗口，自动判 FAIL。
+    通用 VBR + 孤立间奏/尾奏乐器漏音门禁（与 Modal RoFormer 端共用同一物理判据）：
+    确保即便遇到 Demucs 本地降级兜底，也能彻底掐死间奏电吉他/二胡/笛子/尾奏大提琴独奏漏音！
+    """
+    if not inst_path or not os.path.exists(inst_path):
+        return vocal_mono, 0.0
+    inst_m, _ = load_mono(inst_path, sr)
+    n = len(vocal_mono)
+    if len(inst_m) < n:
+        inst_m = np.pad(inst_m, (0, n - len(inst_m)))
+    else:
+        inst_m = inst_m[:n]
+    hop40 = max(1, int(round(0.04 * sr)))
+    nf = max(1, n // hop40)
+    if nf < 20:
+        return vocal_mono, 0.0
+    s_rms0 = np.array([float(np.sqrt(np.mean(vocal_mono[i * hop40:(i + 1) * hop40] ** 2) + 1e-12)) for i in range(nf)])
+    b_rms0 = np.array([float(np.sqrt(np.mean(inst_m[i * hop40:(i + 1) * hop40] ** 2) + 1e-12)) for i in range(nf)])
+    s_fast0 = gaussian_filter1d(s_rms0, 1.5)
+    s_med0 = gaussian_filter1d(s_rms0, 4.0)
+    b_med0 = gaussian_filter1d(b_rms0, 3.0)
+    vbr0 = s_med0 / (b_med0 + 1e-6)
+    active_sm = s_med0[s_med0 >= 0.018]
+    p90_sm = float(np.percentile(active_sm, 90)) if len(active_sm) >= 25 else float(np.percentile(s_med0, 90))
+
+    real_vox = (s_fast0 >= max(0.016, p90_sm * 0.10)) & (
+        (vbr0 >= 0.16) | (s_med0 >= max(0.038, p90_sm * 0.24))
+    )
+    merged = real_vox.copy()
+    last_on = -999
+    for idx_f in range(nf):
+        if real_vox[idx_f]:
+            if 0 <= last_on and (idx_f - last_on) <= 8:
+                merged[last_on:idx_f + 1] = True
+            last_on = idx_f
+
+    islands = []
+    ii = 0
+    while ii < nf:
+        if merged[ii]:
+            jj = ii
+            while jj < nf and merged[jj]:
+                jj += 1
+            islands.append((ii, jj))
+            ii = jj
+        else:
+            ii += 1
+
+    for k_isl, (ii, jj) in enumerate(islands):
+        dur_s = (jj - ii) * 0.04
+        gap_l_s = ((ii - islands[k_isl - 1][1]) if k_isl > 0 else ii) * 0.04
+        gap_r_s = ((islands[k_isl + 1][0] - jj) if (k_isl + 1) < len(islands) else (nf - jj)) * 0.04
+        sl_vbr = vbr0[ii:jj]
+        sl_sf = s_fast0[ii:jj]
+        med_vbr = float(np.median(sl_vbr))
+        p90_vbr = float(np.percentile(sl_vbr, 90))
+        p90_sf = float(np.percentile(sl_sf, 90))
+        if dur_s < 0.36 and p90_vbr < 0.30 and p90_sf < max(0.042, p90_sm * 0.30):
+            real_vox[ii:jj] = False
+        elif gap_l_s >= 1.2 and gap_r_s >= 1.2:
+            if dur_s < 3.2:
+                strong_real = (med_vbr >= 0.32 and p90_sf >= max(0.052, p90_sm * 0.32)) or (
+                    p90_vbr >= 0.55 and p90_sf >= max(0.075, p90_sm * 0.45)
+                )
+                if not strong_real:
+                    real_vox[ii:jj] = False
+            else:
+                if med_vbr < 0.24 or p90_sf < max(0.038, p90_sm * 0.24):
+                    real_vox[ii:jj] = False
+
+    dil = real_vox.copy()
+    for off in range(1, 7):
+        dil[off:] |= real_vox[:-off]
+        dil[:-off] |= real_vox[off:]
+    bleed_gate_f = np.clip(gaussian_filter1d(dil.astype(np.float64), 2.0), 0.0, 1.0)
+    muted_sec = round(float(np.sum((s_rms0 >= 0.005) & (bleed_gate_f < 0.25))) * 0.04, 2)
+    gate = np.interp(np.linspace(0, nf - 1, n), np.arange(nf), bleed_gate_f)
+    return vocal_mono * gate, muted_sec
+
+
+def run_f0_qa_gate(rvc_vocal_path, orig_vocal_path, pitch_shift=0, sr=44100, stage1_rms_path='', inst_path=''):
+    """
+    自动 F0 八度跳变/卡顿 + 人声完整度 + 间奏鬼叫检测 + 超高音多声部识别（v2 全自动音质门禁）：
+      - 对比 Pre-RVC 原主唱干声与 RVC/SVC 换声干声的 Praat F0 基频轨迹；
+      - 对比 Stage 1 完整原人声包络与换声成品能量覆盖率，揪出任何 >=3s 丢声/副歌蒸发窗口；
+      - 结合伴奏轨自动扫出纯间奏/尾奏中的低 VBR 乐器漏音鬼叫窗口 (phantom_windows)，输出 auto_mute_ranges 供 post_rvc 自动无痕静音；
+      - 自动识别持续高音多声部重叠吟唱段 (polyphonic_high_windows)，输出 ethereal_high_ranges 供 post_rvc 自动空灵柔化。
     """
     import base64
 
@@ -364,6 +446,7 @@ def run_f0_qa_gate(rvc_vocal_path, orig_vocal_path, pitch_shift=0, sr=44100, sta
 
     # 若传入 Modal Stage 1 (BS-RoFormer 未经 Karaoke 裁切) 的 50Hz 完整原人声包络，用它作覆盖率金标准！
     e_ref = e_o
+    poly_50 = None
     if stage1_rms_path and os.path.exists(stage1_rms_path):
         try:
             with open(stage1_rms_path, 'r', encoding='utf-8') as f:
@@ -375,6 +458,11 @@ def run_f0_qa_gate(rvc_vocal_path, orig_vocal_path, pitch_shift=0, sr=44100, sta
                     db = -60.0 + u8 * (60.0 / 255.0)
                     lin = 10.0 ** (db / 20.0)
                     e_ref = np.interp(np.linspace(0, len(lin) - 1, m_len), np.arange(len(lin)), lin)
+            pb64 = str(s1.get('polyphony_50hz_b64', '') or '').strip()
+            if pb64:
+                pu8 = np.frombuffer(base64.b64decode(pb64), dtype=np.uint8).astype(np.float64)
+                if len(pu8) >= 20:
+                    poly_50 = np.interp(np.linspace(0, len(pu8) - 1, m_len), np.arange(len(pu8)), pu8 / 255.0)
         except Exception:
             e_ref = e_o
 
@@ -487,6 +575,107 @@ def run_f0_qa_gate(rvc_vocal_path, orig_vocal_path, pitch_shift=0, sr=44100, sta
                 })
     glitch_windows = raw_wins[:10]
 
+    # 3) 间奏/尾奏鬼叫检测（phantom_windows）：结合伴奏轨 VBR 揪出孤立低置信乐器漏音，输出 auto_mute_ranges 供 post_rvc 自动静音！
+    phantom_windows = []
+    if inst_path and os.path.exists(inst_path):
+        try:
+            inst_m, _ = load_mono(inst_path, sr)
+            if len(inst_m) < n:
+                inst_m = np.pad(inst_m, (0, n - len(inst_m)))
+            else:
+                inst_m = inst_m[:n]
+            e_b = np.array([calc_rms(inst_m[i * hop:min(n, (i + 1) * hop)]) for i in range(m_len)], dtype=np.float64)
+            e_o_sm = gaussian_filter1d(e_o, 3.0)
+            e_r_sm = gaussian_filter1d(e_r, 3.0)
+            e_b_sm = gaussian_filter1d(e_b, 4.0)
+            vbr_o = e_o_sm / (e_b_sm + 1e-6)
+            act_o_vals = e_o_sm[e_o_sm >= 0.018]
+            p90_ao = float(np.percentile(act_o_vals, 90)) if len(act_o_vals) >= 40 else float(np.percentile(e_o_sm, 90))
+            r_on = e_r_sm >= max(0.014, rvc_p90 * 0.12)
+            # 合并 <= 360ms (18 frames) 的词间短停顿
+            r_merged = r_on.copy()
+            last_t = -999
+            for ti in range(m_len):
+                if r_on[ti]:
+                    if 0 <= last_t and (ti - last_t) <= 18:
+                        r_merged[last_t:ti + 1] = True
+                    last_t = ti
+            r_isls = []
+            ti = 0
+            while ti < m_len:
+                if r_merged[ti]:
+                    tj = ti
+                    while tj < m_len and r_merged[tj]:
+                        tj += 1
+                    r_isls.append((ti, tj))
+                    ti = tj
+                else:
+                    ti += 1
+            for k_i, (ti, tj) in enumerate(r_isls):
+                dur_s = (tj - ti) * 0.02
+                gl = ((ti - r_isls[k_i - 1][1]) if k_i > 0 else ti) * 0.02
+                gr = ((r_isls[k_i + 1][0] - tj) if (k_i + 1) < len(r_isls) else (m_len - tj)) * 0.02
+                if gl >= 1.2 and gr >= 1.2:
+                    med_v = float(np.median(vbr_o[ti:tj]))
+                    p90_v = float(np.percentile(vbr_o[ti:tj], 90))
+                    p90_eo = float(np.percentile(e_o_sm[ti:tj], 90))
+                    is_phantom = False
+                    if dur_s < 3.4:
+                        if not ((med_v >= 0.32 and p90_eo >= max(0.050, p90_ao * 0.30)) or (p90_v >= 0.55 and p90_eo >= max(0.072, p90_ao * 0.42))):
+                            is_phantom = True
+                    elif med_v < 0.22 or p90_eo < max(0.036, p90_ao * 0.22):
+                        is_phantom = True
+                    if is_phantom:
+                        phantom_windows.append({
+                            'start_sec': round(max(0.0, ti * 0.02 - 0.15), 2),
+                            'end_sec': round(min(n / float(sr), tj * 0.02 + 0.15), 2),
+                            'med_vbr': round(med_v, 3),
+                        })
+        except Exception:
+            pass
+    phantom_windows = phantom_windows[:12]
+    auto_mute_ranges = ','.join(f"{w['start_sec']}:{w['end_sec']}" for w in phantom_windows)
+
+    # 4) 持续超高音/多声部叠唱吟唱段识别（ethereal_high_ranges）：
+    #    自动定位如《大鱼》4:07-4:35 这类持续高音(>460Hz)且伴随高多声部重叠(poly_50>=0.45)或原声低 HNR(<13.5dB)的华彩段，
+    #    交由 post_rvc 自动施加动态响度收敛(-3.2dB)+刺耳高频柔化+空灵大厅润色，彻底告别干刺突兀！
+    ethereal_windows = []
+    try:
+        harm_o = snd_o.to_harmonicity(time_step=0.02, minimum_pitch=65.0)
+        hnr_o = harm_o.values[0][:m_len]
+        if len(hnr_o) < m_len:
+            hnr_o = np.pad(hnr_o, (0, m_len - len(hnr_o)), constant_values=20.0)
+        win_eh = int(4.0 / 0.02)
+        stride_eh = int(1.0 / 0.02)
+        for sf_i in range(0, max(1, m_len - win_eh + 1), stride_eh):
+            ef_i = min(m_len, sf_i + win_eh)
+            fr_sl = f_r[sf_i:ef_i]
+            er_sl = e_r[sf_i:ef_i]
+            v_mask = (fr_sl > 80.0) & (er_sl >= max(0.020, rvc_p90 * 0.20))
+            if int(np.sum(v_mask)) < int(0.60 * (ef_i - sf_i)):
+                continue
+            p75_f = float(np.percentile(fr_sl[v_mask], 75))
+            p90_f = float(np.percentile(fr_sl[v_mask], 90))
+            if p75_f < 445.0 or p90_f < 525.0:
+                continue
+            poly_mean = float(np.mean(poly_50[sf_i:ef_i][v_mask])) if poly_50 is not None else 0.0
+            valid_hnr = hnr_o[sf_i:ef_i][v_mask & (hnr_o[sf_i:ef_i] > -40.0)]
+            med_hnr = float(np.median(valid_hnr)) if len(valid_hnr) >= 10 else 18.0
+            is_poly_high = (poly_mean >= 0.45) or (med_hnr < 13.8 and p90_f >= 550.0) or (p90_f >= 635.0)
+            if is_poly_high:
+                s_sec = round(sf_i * 0.02, 2)
+                e_sec = round(ef_i * 0.02, 2)
+                if ethereal_windows and s_sec <= ethereal_windows[-1]['end_sec'] + 1.5:
+                    ethereal_windows[-1]['end_sec'] = max(ethereal_windows[-1]['end_sec'], e_sec)
+                    ethereal_windows[-1]['p90_hz'] = max(ethereal_windows[-1]['p90_hz'], round(p90_f, 1))
+                else:
+                    ethereal_windows.append({'start_sec': s_sec, 'end_sec': e_sec, 'p90_hz': round(p90_f, 1), 'poly': round(poly_mean, 2)})
+        # 过滤掉 < 5s 的偶然高音单字，仅保留持续 >= 5.5s 的高音多声部吟唱段
+        ethereal_windows = [w for w in ethereal_windows if (w['end_sec'] - w['start_sec']) >= 5.5][:6]
+    except Exception:
+        ethereal_windows = []
+    ethereal_high_ranges = ','.join(f"{max(0.0, w['start_sec'] - 0.3):.2f}:{w['end_sec'] + 0.4:.2f}" for w in ethereal_windows)
+
     passed = (octave_glitch_pct < 4.5) and (excess_jump_pct < 3.5) and (vocal_coverage_pct >= 78.0) and (not has_long_missing)
     win_hint = ''
     if glitch_windows:
@@ -495,10 +684,17 @@ def run_f0_qa_gate(rvc_vocal_path, orig_vocal_path, pitch_shift=0, sr=44100, sta
     if missing_windows:
         m_tags = ','.join(f"{w['start_sec']}-{w['end_sec']}s" for w in missing_windows[:4])
         win_hint += f" [missing:{m_tags}]"
+    if phantom_windows:
+        p_tags = ','.join(f"{w['start_sec']}-{w['end_sec']}s" for w in phantom_windows[:4])
+        win_hint += f" [phantom_auto_mute:{p_tags}]"
+    if ethereal_windows:
+        e_tags = ','.join(f"{w['start_sec']}-{w['end_sec']}s" for w in ethereal_windows[:3])
+        win_hint += f" [ethereal_high:{e_tags}]"
     summary = (
         f"{'PASS' if passed else 'FAIL'} "
         f"(cov={vocal_coverage_pct:.1f}%, octave_glitch={octave_glitch_pct:.1f}%, "
-        f"excess_jump={excess_jump_pct:.1f}%, bad_wins={len(glitch_windows)}, miss_wins={len(missing_windows)}{win_hint})"
+        f"excess_jump={excess_jump_pct:.1f}%, bad_wins={len(glitch_windows)}, miss_wins={len(missing_windows)}, "
+        f"phantom={len(phantom_windows)}{win_hint})"
     )
     return {
         'passed': bool(passed),
@@ -508,6 +704,10 @@ def run_f0_qa_gate(rvc_vocal_path, orig_vocal_path, pitch_shift=0, sr=44100, sta
         'excess_jump_pct': round(excess_jump_pct, 2),
         'glitch_windows': glitch_windows,
         'missing_windows': missing_windows,
+        'phantom_windows': phantom_windows,
+        'auto_mute_ranges': auto_mute_ranges,
+        'ethereal_windows': ethereal_windows,
+        'ethereal_high_ranges': ethereal_high_ranges,
         'summary': summary,
     }
 
@@ -1841,6 +2041,8 @@ def main():
     ap.add_argument('--backing-gain', type=float, default=0.30, help='post_rvc 模式：立体声和声层叠回伴奏的线性增益（默认 0.30 ≈ -10.5dB）')
     ap.add_argument('--keep-orig-ranges', default='', help='post_rvc 模式：纯器乐/二胡/笛子独奏等严禁替换人声的区间（秒），如 "0:33.15,106.7:121.65"，与 --full-mix 配合无痕还原原曲伴奏')
     ap.add_argument('--vocal-duck-ranges', default='', help='post_rvc 模式：柔声/轻唱桥段人声自动推子压低区间（不压伴奏），如 "194.2:209.6:-2.8,230.8:241.5:-3.5"')
+    ap.add_argument('--auto-mute-ranges', default='', help='post_rvc 模式：由 qa_check 自动检出的纯间奏/尾奏乐器漏音鬼叫区间（秒），如 "114.2:116.1"，自动余弦无痕静音人声轨')
+    ap.add_argument('--ethereal-ranges', default='', help='post_rvc 模式：由 qa_check 自动检出的持续超高音多声部吟唱段（秒），如 "245.5:276.0"，自动收敛响度+柔化刺耳高频+空灵大厅混响融合')
     ap.add_argument('--uvr-model', default='/opt/qq-cover/models/UVR_MDXNET_KARA_2.onnx', help='UVR MDX-Net Karaoke ONNX 模型路径')
     ap.add_argument('--dereverb-model', default='/opt/qq-cover/models/Reverb_HQ_By_FoxJoy.onnx', help='UVR MDX-Net FoxJoy De-Reverb ONNX 模型路径')
     ap.add_argument('--pitch-shift', type=float, default=0.0, help='qa_check 模式：RVC 移调半音数（用于精确对比 F0 轨迹）')
@@ -1913,7 +2115,7 @@ def main():
 
     if args.stage == 'qa_check':
         ref_v = args.orig_vocal or args.vocal
-        info = run_f0_qa_gate(args.vocal, ref_v, pitch_shift=args.pitch_shift, sr=sr, stage1_rms_path=args.stage1_rms)
+        info = run_f0_qa_gate(args.vocal, ref_v, pitch_shift=args.pitch_shift, sr=sr, stage1_rms_path=args.stage1_rms, inst_path=args.inst)
         print(json.dumps(info, ensure_ascii=False))
         return
 
@@ -2009,6 +2211,10 @@ def main():
         # studio 档走零相位失真的纯净居中主唱（跳过 STFT 维纳掩码，防高音长音/假声翻折出现水波电音）
         is_studio_pre = (args.level == 'studio' or args.mode == 'studio_mv')
         vocal, _ = extract_clean_lead_vocal(args.vocal, sr, gate_bleed=True, skip_wiener=is_studio_pre)
+        # 若传入伴奏轨（例如 CPU Demucs 兜底分离），自动套用与 Modal 端完全一致的 VBR + 孤立间奏漏音门禁！
+        bleed_muted_sec = 0.0
+        if args.inst and os.path.exists(args.inst):
+            vocal, bleed_muted_sec = apply_vbr_bleed_gate(vocal, args.inst, sr=sr)
         phrases, _, _ = detect_phrases(vocal, sr)
         hum_vocal, _ = humanize_pitch_and_timing(vocal, sr, phrases, preset, args.mode, rng)
         # 头尾 50ms 极柔淡入淡出，消除切片喀哒声
@@ -2022,7 +2228,7 @@ def main():
             hum_vocal = hum_vocal * (0.78 / pre_peak)
         os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
         sf.write(args.out, hum_vocal, sr, subtype='PCM_16')
-        print(f'[vocal-humanizer:pre_rvc] OK mode={args.mode} level={args.level} phrases={len(phrases)} dur={len(hum_vocal)/sr:.1f}s -> {args.out}')
+        print(f'[vocal-humanizer:pre_rvc] OK mode={args.mode} level={args.level} phrases={len(phrases)} dur={len(hum_vocal)/sr:.1f}s bleed_cut={bleed_muted_sec}s -> {args.out}')
         return
 
     vocal, _ = load_mono(args.vocal, sr)
@@ -2079,6 +2285,66 @@ def main():
                 gain_env[i0:i1] *= (1.0 - w) + w * lin
                 soft_env[i0:i1] = np.maximum(soft_env[i0:i1], w * 0.35)
             vox_st = (vox_st * (1.0 - soft_env[:, None]) + soft_st * soft_env[:, None]) * gain_env[:, None]
+        # 自动静音由 qa_check 揪出的纯间奏/尾奏鬼叫区间（零人工干预，120ms 平滑余弦淡出）
+        if args.auto_mute_ranges:
+            n_vox = len(vox_st)
+            ramp_m = int(0.12 * sr)
+            mute_env = np.ones(n_vox, dtype=np.float64)
+            for spec in str(args.auto_mute_ranges).split(','):
+                parts = [p.strip() for p in spec.strip().split(':') if p.strip()]
+                if len(parts) < 2:
+                    continue
+                t0, t1 = float(parts[0]), float(parts[1])
+                i0 = max(0, min(n_vox, int(round(t0 * sr))))
+                i1 = max(i0, min(n_vox, int(round(t1 * sr))))
+                if i1 - i0 < 64:
+                    continue
+                w = np.ones(i1 - i0, dtype=np.float64)
+                rn = min(ramp_m, (i1 - i0) // 3)
+                if rn > 8:
+                    u = np.linspace(0.0, 1.0, rn)
+                    c = 0.5 - 0.5 * np.cos(math.pi * u)
+                    w[:rn] = c
+                    w[-rn:] = c[::-1]
+                mute_env[i0:i1] *= (1.0 - w)
+            vox_st = vox_st * mute_env[:, None]
+        # 自动空灵高音/多声部华彩润色（仅作用于持续高音多声部吟唱段：收敛 -3.2dB 响度 + 柔化 3~6kHz 毛刺 + 立体声空灵大厅混响）
+        if args.ethereal_ranges:
+            n_vox = len(vox_st)
+            ramp_e = int(0.80 * sr)
+            eth_env = np.zeros(n_vox, dtype=np.float64)
+            for spec in str(args.ethereal_ranges).split(','):
+                parts = [p.strip() for p in spec.strip().split(':') if p.strip()]
+                if len(parts) < 2:
+                    continue
+                t0, t1 = float(parts[0]), float(parts[1])
+                i0 = max(0, min(n_vox, int(round(t0 * sr))))
+                i1 = max(i0, min(n_vox, int(round(t1 * sr))))
+                if i1 - i0 < 128:
+                    continue
+                w = np.ones(i1 - i0, dtype=np.float64)
+                rn = min(ramp_e, (i1 - i0) // 3)
+                if rn > 8:
+                    u = np.linspace(0.0, 1.0, rn)
+                    c = 0.5 - 0.5 * np.cos(math.pi * u)
+                    w[:rn] = c
+                    w[-rn:] = c[::-1]
+                eth_env[i0:i1] = np.maximum(eth_env[i0:i1], w)
+            if np.any(eth_env > 0.01):
+                # 柔化高频毛刺 (4.8kHz 温柔滚降) + 轻量立体声宽厅延迟反射，让超高音华彩自然飘浮于管弦乐之上
+                b_eth, a_eth = signal.butter(2, 4800.0 / (sr * 0.5), btype='low')
+                eth_soft = np.empty_like(vox_st)
+                for ch in range(2):
+                    eth_soft[:, ch] = signal.lfilter(b_eth, a_eth, vox_st[:, ch])
+                # 轻柔立体声宽厅尾韵 (55ms/83ms/127ms 错开反射，无金属感)
+                wet = np.zeros_like(eth_soft)
+                for d_ms, g_l, g_r in [(52, 0.20, 0.12), (83, 0.11, 0.18), (127, 0.13, 0.09), (179, 0.07, 0.10)]:
+                    d_n = int(round(d_ms * sr / 1000.0))
+                    if d_n < n_vox:
+                        wet[d_n:, 0] += eth_soft[:-d_n, 0] * g_l + eth_soft[:-d_n, 1] * (g_r * 0.35)
+                        wet[d_n:, 1] += eth_soft[:-d_n, 1] * g_r + eth_soft[:-d_n, 0] * (g_l * 0.35)
+                eth_st = (eth_soft * 0.72 + wet * 0.55) * (10.0 ** (-3.0 / 20.0))
+                vox_st = vox_st * (1.0 - eth_env[:, None]) + eth_st * eth_env[:, None]
         vox_mono = np.mean(vox_st, axis=1)
         vox_rms = calc_active_percentile_rms(vox_mono, sr, pct=75, win_ms=200)
         body = vox_st.copy()

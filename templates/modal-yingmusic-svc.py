@@ -369,6 +369,101 @@ def _spectral_harmony_continuity_fix(y_16k, f0_100hz):
     return out.astype(f0_100hz.dtype), int(n_fixed)
 
 
+def _stabilize_polyphonic_high_vocalise(y_16k, f0_100hz):
+    """
+    Universal Polyphonic High-Register Vocalise Stabilizer:
+    During dense overlapping high-register vocalises (e.g., 2-3 voice soprano/countertenor canons > 440Hz),
+    monophonic RMVPE can hop back and forth by 4-8 semitones between the upper lead melody and lower
+    counterpoint harmony mid-vowel (creating harsh pitch tearing). When STFT confirms BOTH pitches
+    co-occur and the phrase is sustained high-register (>= 420Hz), lock smoothly to the continuous contour
+    and apply extra edge-preserving smoothing to prevent squeaky high-register wobble.
+    """
+    import numpy as np
+    from scipy.ndimage import median_filter
+
+    out = f0_100hz.astype(np.float64).copy()
+    idx = np.where(out > 20.0)[0]
+    if len(idx) < 40:
+        return f0_100hz, 0
+
+    midi = 69.0 + 12.0 * np.log2(out[idx] / 440.0)
+    n_fft = 4096
+    hop = 160
+    win_len = 1280
+    win = np.hanning(win_len)
+    y_pad = np.pad(y_16k.astype(np.float64), (win_len // 2, win_len // 2))
+
+    def pk_at(t, fc):
+        c = int(t) * hop
+        if c + win_len > len(y_pad) or fc < 120.0:
+            return 0.0
+        seg = y_pad[c : c + win_len]
+        sp = np.abs(np.fft.rfft(seg * win, n=n_fft))
+        i0 = max(0, int(np.floor(fc * 0.955 * n_fft / 16000.0)))
+        i1 = min(len(sp), int(np.ceil(fc * 1.045 * n_fft / 16000.0)) + 1)
+        return float(sp[i0:i1].max()) if i1 > i0 else 0.0
+
+    n_fixed = 0
+    # Split into continuous phrases (<= 450ms silence gap)
+    phrase_splits = np.where(np.diff(idx) > 45)[0] + 1
+    for p_isl in np.split(np.arange(len(idx)), phrase_splits):
+        if len(p_isl) < 60:
+            continue
+        p_idx = idx[p_isl]
+        p_m = midi[p_isl].copy()
+        # Only engage on genuinely high-register sustained passages (p75 >= G#4=68 MIDI / 415Hz, p90 >= C5=72 MIDI / 523Hz)
+        if float(np.percentile(p_m, 75)) < 68.0 or float(np.percentile(p_m, 90)) < 72.0:
+            continue
+
+        # 1) Catch sudden downward dips (> 3.2st below local 1.5s upper envelope) where the upper melody note
+        #    is STILL strongly present in the audio spectrum (classic 2-voice polyphonic canon takeover!).
+        hi_env = median_filter(p_m, size=min(len(p_m), 151))
+        # Use rolling 75th percentile over 2.0s window to track the lead soprano line across 0.4-1.4s dips
+        win_r = 90
+        upper_ref = np.empty_like(p_m)
+        for k in range(len(p_m)):
+            k0 = max(0, k - win_r)
+            k1 = min(len(p_m), k + win_r + 1)
+            upper_ref[k] = float(np.percentile(p_m[k0:k1], 75))
+
+        dip_mask = (upper_ref - p_m >= 3.2) & (upper_ref - p_m <= 10.5) & (upper_ref >= 70.0)
+        if np.any(dip_mask):
+            d_pos = np.where(dip_mask)[0]
+            for d_run in np.split(d_pos, np.where(np.diff(d_pos) > 4)[0] + 1):
+                if len(d_run) < 4 or len(d_run) > 160:
+                    continue
+                # Verify via STFT at up to 12 evenly spaced sample frames that the upper melody is co-occurring
+                sample_ks = d_run[np.linspace(0, len(d_run) - 1, min(12, len(d_run)), dtype=int)]
+                ratios = []
+                for sk in sample_ks:
+                    f_cur = 440.0 * (2.0 ** ((p_m[sk] - 69.0) / 12.0))
+                    f_up = 440.0 * (2.0 ** ((upper_ref[sk] - 69.0) / 12.0))
+                    e_cur = pk_at(p_idx[sk], f_cur) + 0.55 * pk_at(p_idx[sk], 2.0 * f_cur)
+                    e_up = pk_at(p_idx[sk], f_up) + 0.55 * pk_at(p_idx[sk], 2.0 * f_up)
+                    if e_cur > 1e-5:
+                        ratios.append(e_up / e_cur)
+                if len(ratios) >= 3 and float(np.median(ratios)) >= 0.30:
+                    # Smoothly bridge onto the upper melody line using neighbor endpoints when available
+                    left_val = p_m[max(0, d_run[0] - 1)] if d_run[0] > 0 else upper_ref[d_run[0]]
+                    right_val = p_m[min(len(p_m) - 1, d_run[-1] + 1)] if d_run[-1] < len(p_m) - 1 else upper_ref[d_run[-1]]
+                    if abs(left_val - upper_ref[d_run[0]]) > 3.0:
+                        left_val = upper_ref[d_run[0]]
+                    if abs(right_val - upper_ref[d_run[-1]]) > 3.0:
+                        right_val = upper_ref[d_run[-1]]
+                    p_m[d_run] = np.linspace(left_val, right_val, len(d_run))
+                    n_fixed += len(d_run)
+
+        # 2) Gently smooth micro-flutter on extreme high register (> 540Hz / MIDI 72.5) to prevent shrill wobble
+        if n_fixed > 0 or float(np.percentile(p_m, 90)) >= 73.5:
+            hi_frames = p_m >= 72.0
+            if int(np.sum(hi_frames)) >= 15:
+                sm = median_filter(p_m, size=7)
+                p_m[hi_frames] = 0.45 * p_m[hi_frames] + 0.55 * sm[hi_frames]
+            out[p_idx] = 440.0 * (2.0 ** ((p_m - 69.0) / 12.0))
+
+    return out.astype(f0_100hz.dtype), int(n_fixed)
+
+
 def _piecewise_jump_cost(diff, thresh, k_quad, cap_leap):
     import numpy as np
 
@@ -731,6 +826,8 @@ class YingMusicSvcService:
                 f0_proc[v_idx] = (440.0 * (2.0 ** ((m_cln - 69.0) / 12.0))).astype(f0_proc.dtype)
             f0_proc, n_harm_fix = _spectral_harmony_continuity_fix(y_src_16k, f0_proc)
             duet_stats["harmony_fix_sec"] = round(n_harm_fix / 100.0, 2)
+            f0_proc, n_poly_hi_fix = _stabilize_polyphonic_high_vocalise(y_src_16k, f0_proc)
+            duet_stats["poly_high_fix_sec"] = round(n_poly_hi_fix / 100.0, 2)
 
             # 2) Optional Up-Only Female-Register Duet Unifier (for genuine male/female duets)
             if auto_duet_octave:
@@ -790,32 +887,44 @@ class YingMusicSvcService:
             y, sr = sf.read(out_wav)
 
             # 4) Source-activity anti-hallucination gate: keep +/-220ms around all real singing/breaths 100% untouched,
-            #    reject isolated weak sub-160ms instrumental bleed blips, and smoothly silence pure instrumental gaps!
+            #    reject isolated weak instrumental bleed blips (including guitar/erhu/cello bends in interludes),
+            #    and smoothly silence pure instrumental gaps!
             hop_16 = 160  # 10ms
             n_f = max(1, len(y_src_16k) // hop_16)
             src_rms = np.array([
                 float(np.sqrt(np.mean(y_src_16k[i * hop_16 : (i + 1) * hop_16] ** 2) + 1e-12))
                 for i in range(n_f)
             ], dtype=np.float64)
-            p90_s = float(np.percentile(src_rms, 90)) if len(src_rms) else 0.0
-            rms_th = max(0.010, p90_s * 0.060)
+            active_rms = src_rms[src_rms >= 0.014]
+            p90_s = float(np.percentile(active_rms, 90)) if len(active_rms) >= 50 else (float(np.percentile(src_rms, 90)) if len(src_rms) else 0.0)
+            rms_th = max(0.012, p90_s * 0.075)
             act = src_rms >= rms_th
             f0_len = min(n_f, len(f0_raw))
             if f0_len > 0:
-                # Only let F0 open the gate when energy is also above a reasonable floor (prevents -45dB pipa harmonics opening gate!)
-                act[:f0_len] |= ((f0_raw[:f0_len] > 20.0) & (src_rms[:f0_len] >= max(0.008, p90_s * 0.045)))
-            # Reject isolated ultra-short (<160ms) weak blips surrounded by silence
+                # Only let F0 open the gate when energy is also above a reasonable floor (prevents faint instrumental bleed opening gate!)
+                act[:f0_len] |= ((f0_raw[:f0_len] > 20.0) & (src_rms[:f0_len] >= max(0.010, p90_s * 0.055)))
+            # Reject isolated weak blips surrounded by silence (tight for short <220ms blips, plus interlude-isolated weak bursts <1.4s)
+            raw_islands = []
             i = 0
             while i < n_f:
                 if act[i]:
                     j = i
                     while j < n_f and act[j]:
                         j += 1
-                    if (j - i) < 16 and float(np.max(src_rms[i:j])) < max(0.025, p90_s * 0.22):
-                        act[i:j] = False
+                    raw_islands.append((i, j))
                     i = j
                 else:
                     i += 1
+            for k_isl, (i0, i1) in enumerate(raw_islands):
+                dur_f = i1 - i0
+                max_r = float(np.max(src_rms[i0:i1]))
+                med_r = float(np.median(src_rms[i0:i1]))
+                gap_l = i0 - raw_islands[k_isl - 1][1] if k_isl > 0 else i0
+                gap_r = raw_islands[k_isl + 1][0] - i1 if (k_isl + 1) < len(raw_islands) else (n_f - i1)
+                if dur_f < 22 and max_r < max(0.032, p90_s * 0.25):
+                    act[i0:i1] = False
+                elif gap_l >= 120 and gap_r >= 120 and dur_f < 150 and med_r < max(0.028, p90_s * 0.22) and max_r < max(0.048, p90_s * 0.34):
+                    act[i0:i1] = False
             act_dil = maximum_filter1d(act.astype(np.float64), size=45)  # +/-220ms padding
             gate_100 = np.clip(gaussian_filter1d(act_dil, sigma=4.5), 0.0, 1.0)
             gate_y = np.interp(np.linspace(0, len(gate_100) - 1, len(y)), np.arange(len(gate_100)), gate_100)
@@ -923,8 +1032,12 @@ class RoFormerSepService:
             lead_bytes = full_vocal_p.read_bytes() if full_vocal_p else b""
             bgm_bytes = bgm_p.read_bytes() if bgm_p else b""
             back_bytes = b""
+            lead_ext = "flac"
+            bgm_ext = "flac"
+            back_ext = "flac"
             sep_stats = {"two_stage": bool(two_stage), "smart_blend": False}
             full_rms_50hz_b64 = ""
+            polyphony_50hz_b64 = ""
 
             if full_vocal_p and full_vocal_p.exists():
                 orig_audio, sr = sf.read(str(full_vocal_p), always_2d=True)
@@ -1005,9 +1118,9 @@ class RoFormerSepService:
 
                         smart_lead = lead_a * w_full[:, None] + orig_a * (1.0 - w_full[:, None])
 
-                        # Universal VBR (Vocal-to-BGM Ratio) Instrumental-Bleed Gate:
-                        # Eliminates faint pipa/erhu/dizi/violin bends leaked by BS-RoFormer during pure instrumental solos
-                        # (e.g., -41dB VBR=0.06 blips that YingMusic-SVC would otherwise amplify into phantom shouts!).
+                        # Universal VBR + Isolated Interlude/Outro Island Instrumental-Bleed Gate:
+                        # Eliminates electric guitar / cello / pipa / erhu / dizi / violin solos leaked by BS-RoFormer
+                        # during pure instrumental interludes & outros (which YingMusic-SVC would otherwise amplify into phantom voices!).
                         bleed_muted_sec = 0.0
                         if bgm_p and bgm_p.exists():
                             bgm_audio, _ = sf.read(str(bgm_p), always_2d=True)
@@ -1021,23 +1134,59 @@ class RoFormerSepService:
                             s_med0 = _gauss1d_np(s_rms0, 4.0)
                             b_med0 = _gauss1d_np(b_rms0, 3.0)
                             vbr0 = s_med0 / (b_med0 + 1e-6)
-                            p90_sm = float(np.percentile(s_med0, 90)) if len(s_med0) else 0.0
+                            # Compute singing reference level ONLY over genuine active singing frames (never diluted by long interludes!)
+                            active_sm = s_med0[s_med0 >= 0.018]
+                            p90_sm = float(np.percentile(active_sm, 90)) if len(active_sm) >= 25 else (float(np.percentile(s_med0, 90)) if len(s_med0) else 0.0)
 
-                            real_vox = (s_fast0 >= max(0.014, p90_sm * 0.09)) & (
-                                (vbr0 >= 0.14) | (s_med0 >= max(0.032, p90_sm * 0.22))
+                            real_vox = (s_fast0 >= max(0.016, p90_sm * 0.10)) & (
+                                (vbr0 >= 0.16) | (s_med0 >= max(0.038, p90_sm * 0.24))
                             )
-                            # Reject isolated short (<240ms) low-VBR instrumental twang islands
+                            # Group nearby frames (<=320ms gap) into phrase islands so inter-word pauses are NOT treated as isolated
+                            merged = real_vox.copy()
+                            last_on = -999
+                            for idx_f in range(nf):
+                                if real_vox[idx_f]:
+                                    if 0 <= last_on and (idx_f - last_on) <= 8:
+                                        merged[last_on:idx_f + 1] = True
+                                    last_on = idx_f
+
+                            islands = []
                             ii = 0
                             while ii < nf:
-                                if real_vox[ii]:
+                                if merged[ii]:
                                     jj = ii
-                                    while jj < nf and real_vox[jj]:
+                                    while jj < nf and merged[jj]:
                                         jj += 1
-                                    if (jj - ii) < 6 and float(np.max(vbr0[ii:jj])) < 0.25 and float(np.max(s_fast0[ii:jj])) < max(0.032, p90_sm * 0.25):
-                                        real_vox[ii:jj] = False
+                                    islands.append((ii, jj))
                                     ii = jj
                                 else:
                                     ii += 1
+
+                            for k_isl, (ii, jj) in enumerate(islands):
+                                dur_s = (jj - ii) * 0.04
+                                gap_l_s = ((ii - islands[k_isl - 1][1]) if k_isl > 0 else ii) * 0.04
+                                gap_r_s = ((islands[k_isl + 1][0] - jj) if (k_isl + 1) < len(islands) else (nf - jj)) * 0.04
+                                sl_vbr = vbr0[ii:jj]
+                                sl_sf = s_fast0[ii:jj]
+                                med_vbr = float(np.median(sl_vbr))
+                                p90_vbr = float(np.percentile(sl_vbr, 90))
+                                p90_sf = float(np.percentile(sl_sf, 90))
+                                # 1) Short low-VBR instrumental twang anywhere (<360ms)
+                                if dur_s < 0.36 and p90_vbr < 0.30 and p90_sf < max(0.042, p90_sm * 0.30):
+                                    real_vox[ii:jj] = False
+                                # 2) Isolated interlude/intro/outro island (>=1.2s silence on BOTH sides):
+                                #    Real solo singing has VBR >= 0.55-1.8 and strong RMS; guitar/erhu/cello bleed has low med_VBR & weak RMS!
+                                elif gap_l_s >= 1.2 and gap_r_s >= 1.2:
+                                    if dur_s < 3.2:
+                                        strong_real = (med_vbr >= 0.32 and p90_sf >= max(0.052, p90_sm * 0.32)) or (
+                                            p90_vbr >= 0.55 and p90_sf >= max(0.075, p90_sm * 0.45)
+                                        )
+                                        if not strong_real:
+                                            real_vox[ii:jj] = False
+                                    else:
+                                        if med_vbr < 0.24 or p90_sf < max(0.038, p90_sm * 0.24):
+                                            real_vox[ii:jj] = False
+
                             # Dilate +/-240ms (6 frames) so breaths, soft onsets, and tails around real singing stay 100% intact
                             dil = real_vox.copy()
                             for off in range(1, 7):
@@ -1048,9 +1197,28 @@ class RoFormerSepService:
                             bleed_gate = np.interp(np.linspace(0, nf - 1, N), np.arange(nf), bleed_gate_f).astype(np.float32)
                             smart_lead = smart_lead * bleed_gate[:, None]
 
-                        smart_lead_p = tmp / "smart_lead.flac"
-                        sf.write(str(smart_lead_p), smart_lead, sr, format="FLAC")
-                        lead_bytes = smart_lead_p.read_bytes()
+                        # Export compact 50Hz polyphony/rescue weight map (0=pure solo lead, 255=heavy polyphonic overlap/choir)
+                        poly_f = np.where(is_sing, np.clip(1.0 - w_lead, 0.0, 1.0), 0.0)
+                        poly_50 = np.interp(np.linspace(0, len(poly_f) - 1, n20), np.arange(len(poly_f)), poly_f)
+                        poly_u8 = np.clip(np.round(poly_50 * 255.0), 0, 255).astype(np.uint8)
+                        polyphony_50hz_b64 = base64.b64encode(poly_u8.tobytes()).decode("ascii")
+
+                        # Encode stems efficiently (7x smaller transport payload: ~9MB vs 62MB -> eliminates evening proxy timeouts!):
+                        #   - lead: 44.1kHz MONO FLAC (100% lossless for YingMusic-SVC, 2x smaller than stereo FLAC)
+                        #   - bgm : 44.1kHz stereo 256kbps AAC M4A (transparent studio quality, 6x smaller than stereo FLAC)
+                        #   - back: 44.1kHz stereo 128kbps AAC M4A (mixed at -17dB, 10x smaller than stereo FLAC)
+                        smart_lead_raw = tmp / "smart_lead_st.wav"
+                        smart_lead_mono_flac = tmp / "smart_lead_mono.flac"
+                        sf.write(str(smart_lead_raw), smart_lead.mean(axis=1).astype(np.float32), sr, subtype="PCM_16")
+                        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(smart_lead_raw), "-ac", "1", "-ar", str(sr), "-c:a", "flac", "-compression_level", "8", str(smart_lead_mono_flac)], check=True)
+                        lead_bytes = smart_lead_mono_flac.read_bytes()
+                        lead_ext = "flac"
+
+                        if bgm_p and bgm_p.exists():
+                            bgm_m4a = tmp / "bgm.m4a"
+                            subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(bgm_p), "-ac", "2", "-ar", str(sr), "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", str(bgm_m4a)], check=True)
+                            bgm_bytes = bgm_m4a.read_bytes()
+                            bgm_ext = "m4a"
 
                         backing_ratio = 0.0
                         if back_audio is not None:
@@ -1059,9 +1227,12 @@ class RoFormerSepService:
                                 back_a = np.repeat(back_a, 2, axis=1)
                             # Suppress backing stem on rescued frames so original chorus is never double-played!
                             smart_back = back_a * w_full[:, None]
-                            smart_back_p = tmp / "smart_back.flac"
-                            sf.write(str(smart_back_p), smart_back, sr, format="FLAC")
-                            back_bytes = smart_back_p.read_bytes()
+                            smart_back_wav = tmp / "smart_back.wav"
+                            smart_back_m4a = tmp / "smart_back.m4a"
+                            sf.write(str(smart_back_wav), smart_back, sr, subtype="PCM_16")
+                            subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(smart_back_wav), "-ac", "2", "-ar", str(sr), "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(smart_back_m4a)], check=True)
+                            back_bytes = smart_back_m4a.read_bytes()
+                            back_ext = "m4a"
                             backing_ratio = float(np.sqrt(np.mean(smart_back ** 2) + 1e-12) / (np.sqrt(np.mean(orig_a ** 2) + 1e-12)))
 
                         s_m = smart_lead.mean(axis=1)
@@ -1083,7 +1254,11 @@ class RoFormerSepService:
                 "lead_bytes": lead_bytes,
                 "bgm_bytes": bgm_bytes,
                 "back_bytes": back_bytes,
+                "lead_ext": lead_ext,
+                "bgm_ext": bgm_ext,
+                "back_ext": back_ext,
                 "full_rms_50hz_b64": full_rms_50hz_b64,
+                "polyphony_50hz_b64": polyphony_50hz_b64,
                 "sep_stats": sep_stats,
                 "sec": round(time.perf_counter() - t0, 2),
             }
@@ -1105,7 +1280,11 @@ class RoFormerSepService:
             "lead_b64": base64.b64encode(res["lead_bytes"]).decode("ascii"),
             "bgm_b64": base64.b64encode(res["bgm_bytes"]).decode("ascii"),
             "back_b64": base64.b64encode(res["back_bytes"]).decode("ascii") if res["back_bytes"] else "",
+            "lead_ext": res.get("lead_ext", "flac"),
+            "bgm_ext": res.get("bgm_ext", "flac"),
+            "back_ext": res.get("back_ext", "flac"),
             "full_rms_50hz_b64": res.get("full_rms_50hz_b64", ""),
+            "polyphony_50hz_b64": res.get("polyphony_50hz_b64", ""),
             "sep_stats": res.get("sep_stats", {}),
             "sec": res["sec"],
         }

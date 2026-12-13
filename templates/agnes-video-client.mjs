@@ -288,6 +288,7 @@ export function buildCinematicMotionPrompt({
     REFLECTION: 'Serene slow drift as mirror-like water ripples and glowing light reflections shimmer softly.',
     SCENERY: 'Poetic slow cinematic drift across shifting light rays, swaying branches, drifting petals or clouds, wind chimes, or shimmering water ripples.',
     TWO_SHOT: 'Warm gentle camera drift capturing the two companions side-by-side as blossoms and soft breeze flow around them.',
+    CLIMAX_WIDE: 'Sweeping smooth wide 35mm cinematic camera drift following the lone anime girl striding gracefully in golden light, wind flowing through her sky-blue hair and outfit, never looking at camera.',
   };
   const scaleKey = spec?.shotKey || '';
   const camBit = cameraMoveByScale[scaleKey] ? `${cameraMoveByScale[scaleKey]} ` : '';

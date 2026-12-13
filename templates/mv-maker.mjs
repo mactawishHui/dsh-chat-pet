@@ -600,36 +600,51 @@ canvas.save(out_p, "JPEG", quality=86)
       '4. 【机位违规】纯空镜(#3/#9)里混入了人物；微距手部特写(#4)里露出了人脸或鞋子全身；180°纯背影(#10)里却画成了正脸或回眸；非#1/#12幕却正对镜头僵硬摆拍；',
       '5. 【陈旧老套路】画成“室内木桌+热茶+台灯+从木窗往外看”的老模板画面。',
       '',
-      '严格只输出一行合法 JSON（不要 markdown 解释）：',
-      '{"results":[{"slot":1,"pass":true,"score":9,"issues":[],"fixDirective":""}]}',
+      `严格只输出一行合法 JSON（不要 markdown 代码块或解释），results 数组必须完整包含全部 ${items.length} 个指定幕号 [${items.map((it) => it.slot).join(', ')}]，绝不可只输出 1 项或改写幕号：`,
+      `{"results":[${items.map((it) => `{"slot":${it.slot},"pass":true,"score":9,"issues":[],"fixDirective":""}`).join(',')}]}`,
     ].join('\n');
 
-    const resp = await fetch('https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: 'qwen3-omni-flash',
-        temperature: 0.15,
-        max_tokens: 900,
-        messages: [{
-          role: 'user',
-          content: [
-            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${b64}` } },
-            { type: 'text', text: prompt },
-          ],
-        }],
-      }),
-      signal: AbortSignal.timeout(45000),
-    });
-    if (!resp.ok) return [];
-    const j = await resp.json();
-    let raw = String(j?.choices?.[0]?.message?.content || '').trim();
-    raw = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-    const s = raw.indexOf('{');
-    const e = raw.lastIndexOf('}');
-    if (s < 0 || e <= s) return [];
-    const parsed = JSON.parse(raw.slice(s, e + 1));
-    return Array.isArray(parsed?.results) ? parsed.results : [];
+    for (let vlmTry = 1; vlmTry <= 2; vlmTry++) {
+      const resp = await fetch('https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'qwen3-omni-flash',
+          temperature: 0.12,
+          max_tokens: 1400,
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${b64}` } },
+              { type: 'text', text: prompt },
+            ],
+          }],
+        }),
+        signal: AbortSignal.timeout(50000),
+      });
+      if (!resp.ok) {
+        log(`[mv-maker] VLM 质检 HTTP ${resp.status} (try=${vlmTry}): ${(await resp.text()).slice(0, 140)}`);
+        continue;
+      }
+      const j = await resp.json();
+      let raw = String(j?.choices?.[0]?.message?.content || '').trim();
+      raw = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+      const s = raw.indexOf('{');
+      const e = raw.lastIndexOf('}');
+      if (s < 0 || e <= s) continue;
+      const parsed = JSON.parse(raw.slice(s, e + 1));
+      const rows = Array.isArray(parsed?.results) ? parsed.results : [];
+      const expectedSet = new Set(items.map((it) => it.slot));
+      const matched = rows.filter((r) => expectedSet.has(Number(r?.slot)));
+      if (matched.length >= items.length || vlmTry === 2) {
+        // 若模型返回条数等于 items.length 但幕号写成了 1..N，则按顺序自动映射回真实幕号
+        if (matched.length < items.length && rows.length === items.length) {
+          return rows.map((r, idx) => ({ ...r, slot: items[idx].slot }));
+        }
+        return matched.length ? matched : rows;
+      }
+    }
+    return [];
   } catch (e) {
     log(`[mv-maker] VLM 分镜质检跳过(${String(e?.message || e).slice(0, 120)})`);
     return [];

@@ -1513,45 +1513,210 @@ def apply_polyphonic_choir_rescue(vox_st, orig_vocal_st, sr):
     return out
 
 
-def apply_studio_mv_vocal(y, sr):
+def apply_vocal_phrase_rider(y, sr, max_db=3.0):
+    """慢速乐句级电平骑乘（Vocal Rider）：平滑托起气声/弱唱段、轻压过爆句，稳住整体气息起伏且绝不抬高静音底噪。"""
+    n = len(y)
+    if n < sr:
+        return y
+    hop = max(1, int(sr * 0.02))  # 20ms
+    nf = max(1, n // hop)
+    rms = np.array([float(np.sqrt(np.mean(y[i * hop:(i + 1) * hop] ** 2) + 1e-12)) for i in range(nf)], dtype=np.float64)
+    active = rms[rms > 0.008]
+    if len(active) < 25:
+        return y
+    target = float(np.percentile(active, 70))
+    floor_th = max(0.008, target * 0.14)
+    env = gaussian_filter1d(rms, sigma=10.0)  # ~200ms 慢速乐句包络，完全放过字头瞬态
+    # 仅在有效发声区执行温柔骑乘（0.45 温和比例），静音区平滑归回 1.0
+    max_lin = 10.0 ** (max_db / 20.0)
+    min_lin = 10.0 ** (-max_db / 20.0)
+    raw_gain = np.where(env >= floor_th, np.clip((target / (env + 1e-9)) ** 0.45, min_lin, max_lin), 1.0)
+    act_w = np.clip((env - floor_th * 0.7) / (floor_th * 1.1 + 1e-9), 0.0, 1.0)
+    gain_f = 1.0 + act_w * (raw_gain - 1.0)
+    gain_f = gaussian_filter1d(gain_f, sigma=8.0)
+    gain_s = np.interp(np.linspace(0, nf - 1, n), np.arange(nf), gain_f)
+    return y * gain_s
+
+
+def _dynamic_band_tamer(x, sr, lo_hz, hi_hz, ratio_thresh, max_cut_db, hop_ms=10.0, atk_ms=8.0, rel_ms=85.0):
+    """通用录音棚动态 EQ / 真分频去齿音：仅当指定频段能量占比冲高时按响度动态压制，温和段落 100% 透亮无损。"""
+    n = len(x)
+    if n < sr // 2:
+        return x
+    nyq = sr * 0.5
+    sos = signal.butter(4, [max(40.0, lo_hz) / nyq, min(nyq * 0.94, hi_hz) / nyq], btype='band', output='sos')
+    band = signal.sosfilt(sos, x)
+    hop = max(1, int(round(sr * hop_ms / 1000.0)))
+    nf = max(1, n // hop)
+    b_rms = np.array([float(np.sqrt(np.mean(band[i * hop:(i + 1) * hop] ** 2) + 1e-12)) for i in range(nf)], dtype=np.float64)
+    f_rms = np.array([float(np.sqrt(np.mean(x[i * hop:(i + 1) * hop] ** 2) + 1e-12)) for i in range(nf)], dtype=np.float64)
+    active = f_rms[f_rms > 0.008]
+    if len(active) < 15:
+        return x
+    p75 = float(np.percentile(active, 75))
+    ratio = b_rms / (f_rms + 1e-6)
+    level_w = np.clip((f_rms - p75 * 0.12) / (p75 * 0.45 + 1e-9), 0.0, 1.0)
+    excess = np.clip((ratio - ratio_thresh) / max(0.08, ratio_thresh * 0.95), 0.0, 1.0) * level_w
+    target_db = excess * float(max_cut_db)  # negative dB
+
+    # 非对称快攻慢放包络追踪
+    atk_a = math.exp(-hop_ms / max(1.0, atk_ms))
+    rel_a = math.exp(-hop_ms / max(5.0, rel_ms))
+    env_db = np.zeros(nf, dtype=np.float64)
+    cur = 0.0
+    for i in range(nf):
+        td = target_db[i]
+        if td < cur:
+            cur = atk_a * cur + (1.0 - atk_a) * td
+        else:
+            cur = rel_a * cur + (1.0 - rel_a) * td
+        env_db[i] = cur
+    gain_lin = 10.0 ** (env_db / 20.0)
+    g_s = np.interp(np.linspace(0, nf - 1, n), np.arange(nf), gain_lin)
+    return x + band * (g_s - 1.0)
+
+
+def apply_unvoiced_consonant_guard(vox_mono, orig_dry_mono, sr, blend=0.20):
     """
-    B 站高保真 MV 录音棚人声润色链（返回立体声 shape=(N, 2)）：
-      1. 柔膝人声压缩稳住副歌飙高音动态，彻底消灭爆麦破音；
-      2. 精准去 RVC 金属刺耳（3.9kHz/6.2kHz 柔化）+ 低中频去浑浊，高音顺滑耐听无电子味；
-      3. 温柔立体声录音棚板式早反射，让人声自然融入全频宽立体声伴奏。
+    清辅音瞬态保护旁路（P2-B）：
+      仅抓取原曲去混响干声中「纯无基频清辅音爆破/摩擦帧」（高过零率 + 4.2-12kHz 主导 + 低频 <650Hz 极弱），
+      不含任何原唱音色共振峰，以极轻比例补回 SVC 16kHz 语义编码损失的字头锐度（s/sh/x/q/ch/zh/t/p/k）。
     """
-    # 柔膝动态压缩 + 温和动态补平（托起 3:10 等气声弱唱段落清晰度，同时温柔接住副歌高音峰值）
-    rms_before = calc_active_percentile_rms(y, sr, pct=75, win_ms=200)
-    x = apply_soft_vocal_compressor(y, sr, thresh_db=-18.0, ratio=2.6, knee_db=7.5, attack_ms=8.0, release_ms=110.0)
+    if orig_dry_mono is None or blend <= 0.005:
+        return vox_mono
+    n = min(len(vox_mono), len(orig_dry_mono))
+    if n < sr:
+        return vox_mono
+    orig = orig_dry_mono[:n].astype(np.float64)
+    vox = vox_mono[:n].astype(np.float64)
+
+    nyq = sr * 0.5
+    sos_hi = signal.butter(4, [4200.0 / nyq, min(12200.0, nyq * 0.94) / nyq], btype='band', output='sos')
+    sos_lo = signal.butter(3, [80.0 / nyq, 650.0 / nyq], btype='band', output='sos')
+    orig_hi = signal.sosfilt(sos_hi, orig)
+    orig_lo = signal.sosfilt(sos_lo, orig)
+
+    hop = max(1, int(round(sr * 0.010)))  # 10ms 帧精度抓住 15-40ms 清辅音字头
+    nf = max(1, n // hop)
+    e_tot = np.empty(nf, dtype=np.float64)
+    e_hi = np.empty(nf, dtype=np.float64)
+    e_lo = np.empty(nf, dtype=np.float64)
+    zcr = np.empty(nf, dtype=np.float64)
+    v_rms = np.empty(nf, dtype=np.float64)
+    for i in range(nf):
+        s0, s1 = i * hop, (i + 1) * hop
+        seg = orig[s0:s1]
+        e_tot[i] = math.sqrt(float(np.mean(seg * seg)) + 1e-12)
+        e_hi[i] = math.sqrt(float(np.mean(orig_hi[s0:s1] ** 2)) + 1e-12)
+        e_lo[i] = math.sqrt(float(np.mean(orig_lo[s0:s1] ** 2)) + 1e-12)
+        zcr[i] = float(np.mean(seg[:-1] * seg[1:] < 0)) if len(seg) > 1 else 0.0
+        v_rms[i] = math.sqrt(float(np.mean(vox[s0:s1] ** 2)) + 1e-12)
+
+    act_o = e_tot[e_tot > 0.005]
+    act_v = v_rms[v_rms > 0.005]
+    if len(act_o) < 20 or len(act_v) < 20:
+        return vox_mono
+    p75_o = float(np.percentile(act_o, 75))
+    p75_v = float(np.percentile(act_v, 75))
+
+    # 仅在 SVC 人声临近活跃区（±120ms）才允许回融清辅音，彻底杜绝把被门禁静音的乐器杂音漏回来！
+    from scipy.ndimage import maximum_filter1d
+    vox_near = maximum_filter1d((v_rms >= max(0.006, p75_v * 0.06)).astype(np.int32), size=25) > 0
+    is_unvoiced = (
+        vox_near
+        & (e_tot >= max(0.004, p75_o * 0.045))
+        & (zcr >= 0.16)
+        & ((e_hi / (e_tot + 1e-6)) >= 0.36)
+        & ((e_lo / (e_tot + 1e-6)) <= 0.22)
+    )
+    if int(np.sum(is_unvoiced)) < 3:
+        return vox_mono
+    mask_f = np.clip(gaussian_filter1d(is_unvoiced.astype(np.float64), sigma=0.9), 0.0, 1.0)
+    mask_s = np.interp(np.linspace(0, nf - 1, n), np.arange(nf), mask_f)
+    scale = float(np.clip(p75_v / (p75_o + 1e-9), 0.45, 1.85)) * float(blend)
+    out = vox_mono.copy()
+    out[:n] = vox + orig_hi * mask_s * scale
+    return out
+
+
+def apply_velvet_plate_reverb(x, sr, rt60=0.88, predelay_ms=18.0, wet_mix=0.095):
+    """
+    真立体声丝绒噪板式卷积混响（Velvet-Noise Studio Plate IR）：
+      彻底取代 6 抽头离散延迟线，零梳状金属共振尾音，高密自然立体声扩散 + 高频柔顺阻尼。
+    """
+    n = len(x)
+    if n < sr // 2 or wet_mix <= 0.002:
+        return np.stack([x, x], axis=1)
+    ir_len = int(round(sr * max(0.35, min(1.8, rt60 * 1.15))))
+    pre_n = int(round(sr * predelay_ms / 1000.0))
+    rng = np.random.default_rng(20261214)
+
+    def _make_plate_ir(seed_offset):
+        r = np.random.default_rng(20261214 + seed_offset)
+        ir = np.zeros(ir_len, dtype=np.float64)
+        # 约 2200 脉冲/秒的高密丝绒噪序列（平滑无颗粒感）
+        grid = max(8, int(round(sr / 2200.0)))
+        usable = max(1, (ir_len - pre_n) // grid)
+        pos = pre_n + np.arange(usable) * grid + r.integers(0, grid, size=usable)
+        pos = pos[pos < ir_len]
+        signs = r.choice([-1.0, 1.0], size=len(pos))
+        t_s = (pos - pre_n) / float(sr)
+        decay = np.exp(-6.9078 * t_s / max(0.2, rt60))
+        # 柔和 22ms 起振避免生硬直撞
+        buildup = np.clip(t_s / 0.022, 0.0, 1.0)
+        ir[pos] = signs * decay * buildup
+        # 暖板阻尼：切掉 260Hz 以下混浊低频 + 温柔滚降 4.4kHz 以上高频刺感
+        b_hp, a_hp = signal.butter(2, 260.0 / (sr * 0.5), btype='high')
+        b_lp, a_lp = signal.butter(2, 4400.0 / (sr * 0.5), btype='low')
+        ir = signal.lfilter(b_lp, a_lp, signal.lfilter(b_hp, a_hp, ir))
+        # 归一化能量使卷积湿声 RMS 精确匹配干声
+        ir /= (math.sqrt(float(np.sum(ir * ir)) + 1e-12))
+        return ir
+
+    ir_l = _make_plate_ir(17)
+    ir_r = _make_plate_ir(53)
+    wet_l = signal.fftconvolve(x, ir_l, mode='full')[:n]
+    wet_r = signal.fftconvolve(x, ir_r, mode='full')[:n]
+    return np.stack([x + wet_l * wet_mix, x + wet_r * wet_mix], axis=1)
+
+
+def apply_studio_mv_vocal(y, sr, orig_dry_vocal=None):
+    """
+    B 站高保真 MV 录音棚人声润色链 v2（专治 尖锐 / 气息不稳 / 杂音 / 吐字不清，返回立体声 shape=(N, 2)）：
+      1. 乐句级慢速 Vocal Rider（±3dB 平稳气息起伏，不抬高底噪）；
+      2. 慢攻柔膝压缩（attack=24ms 完整放过中文清辅音字头瞬态，绝不拍糊吐字；makeup 上限 1.32x）；
+      3. 清辅音瞬态保护旁路（P2-B：从去混响原曲干声补回 4.2-12kHz 纯清辅音清晰度，0 串入原唱音色）；
+      4. 温润胸声保留 EQ（不再挖薄 260Hz、不再硬提 10.8kHz 尖刺）；
+      5. 真动态 EQ（2.3-4.7kHz 仅在高音尖刺冲高时下压）+ 真分频去齿音（5.6-9.8kHz）；
+      6. 丝绒噪板式立体声卷积混响（9.5% 柔润空间粘合，零 6-tap 金属梳状尾音）。
+    """
+    # 1. 慢速 Vocal Rider 稳住乐句气息与弱唱起伏
+    x = apply_vocal_phrase_rider(y, sr, max_db=3.0)
+
+    # 2. 慢攻柔膝压缩（attack=24ms 保护字头瞬态清晰度，保守补增益防放大气息毛刺）
+    rms_before = calc_active_percentile_rms(x, sr, pct=75, win_ms=200)
+    x = apply_soft_vocal_compressor(x, sr, thresh_db=-17.5, ratio=2.3, knee_db=8.0, attack_ms=24.0, release_ms=130.0)
     rms_after = calc_active_percentile_rms(x, sr, pct=75, win_ms=200)
     if rms_after > 1e-6 and rms_before > 1e-6:
-        x = x * min(1.8, rms_before / rms_after)
-    b_hp, a_hp = signal.butter(2, 92.0 / (sr * 0.5), btype='high')
-    b_lp, a_lp = signal.butter(2, 13800.0 / (sr * 0.5), btype='low')
-    x = signal.lfilter(b_lp, a_lp, signal.lfilter(b_hp, a_hp, x))
-    x = apply_peaking_eq(x, sr, 260.0, 1.15, -2.0)   # 清理鼻音/低中频浑浊
-    x = apply_peaking_eq(x, sr, 3950.0, 1.35, -2.6)  # 重点抚平 RVC 高音金属电子毛刺
-    x = apply_peaking_eq(x, sr, 6400.0, 1.60, -1.6)  # 柔和齿音嘶嘶声
-    x = apply_peaking_eq(x, sr, 10800.0, 0.90, 1.1)  # 补回一丝丝空气透明感
+        x = x * min(1.32, rms_before / rms_after)
 
-    # 左右声道互质微差异板式早反射 -> 丝滑自然宽广空间感
-    wet_l = np.zeros_like(x)
-    wet_r = np.zeros_like(x)
-    taps_l = [(0.017, 0.11), (0.037, -0.085), (0.067, 0.062), (0.109, -0.044), (0.163, 0.030), (0.227, -0.019)]
-    taps_r = [(0.023, -0.105), (0.043, 0.082), (0.079, -0.058), (0.127, 0.041), (0.181, -0.028), (0.251, 0.017)]
-    for d_s, g in taps_l:
-        d = int(d_s * sr)
-        if d < len(x):
-            wet_l[d:] += x[:-d] * g
-    for d_s, g in taps_r:
-        d = int(d_s * sr)
-        if d < len(x):
-            wet_r[d:] += x[:-d] * g
-    b_whp, a_whp = signal.butter(2, 340.0 / (sr * 0.5), btype='high')
-    b_wlp, a_wlp = signal.butter(2, 3900.0 / (sr * 0.5), btype='low')
-    wet_l = signal.lfilter(b_wlp, a_wlp, signal.lfilter(b_whp, a_whp, wet_l))
-    wet_r = signal.lfilter(b_wlp, a_wlp, signal.lfilter(b_whp, a_whp, wet_r))
-    return np.stack([x + wet_l, x + wet_r], axis=1)
+    # 3. 清辅音瞬态保护旁路（提升中文咬字清晰度）
+    if orig_dry_vocal is not None:
+        x = apply_unvoiced_consonant_guard(x, orig_dry_vocal, sr, blend=0.20)
+
+    # 4. 温润胸声 EQ（保留中低频温暖厚度、去除超低频隆隆声与刺耳超高频，绝不挖空 260Hz / 绝不拉尖 10.8kHz）
+    b_hp, a_hp = signal.butter(2, 82.0 / (sr * 0.5), btype='high')
+    b_lp, a_lp = signal.butter(2, 15000.0 / (sr * 0.5), btype='low')
+    x = signal.lfilter(b_lp, a_lp, signal.lfilter(b_hp, a_hp, x))
+    x = apply_peaking_eq(x, sr, 210.0, 0.85, +0.9)   # 轻柔温暖胸声厚度
+    x = apply_peaking_eq(x, sr, 320.0, 1.40, -0.8)   # 极轻清理盒音浑浊
+
+    # 5. 真动态高频尖刺压制（2.3-4.7kHz）+ 真分频动态去齿音（5.6-9.8kHz）
+    x = _dynamic_band_tamer(x, sr, 2300.0, 4700.0, ratio_thresh=0.30, max_cut_db=-4.2, hop_ms=10.0, atk_ms=8.0, rel_ms=85.0)
+    x = _dynamic_band_tamer(x, sr, 5600.0, 9800.0, ratio_thresh=0.22, max_cut_db=-4.5, hop_ms=5.0, atk_ms=3.0, rel_ms=45.0)
+
+    # 6. 丝绒噪板式立体声卷积混响（丝滑融合立体声伴奏，彻底消除 6-tap 金属尾音）
+    return apply_velvet_plate_reverb(x, sr, rt60=0.88, predelay_ms=18.0, wet_mix=0.095)
 
 
 def apply_studio_mv_bgm(inst_st, sr):
@@ -2076,6 +2241,7 @@ def main():
     ap.add_argument('--stage1-rms', default='', help='qa_check 模式：可选 Stage 1 完整原人声 50Hz RMS 包络 JSON 路径（防止 Karaoke 删副歌却误报 PASS）')
     ap.add_argument('--high-vocal', default='', help='可选高音甜区换声 WAV（自动与主轨在 >465Hz 处无痕融合，根治飙高音破音）')
     ap.add_argument('--orig-vocal', default='', help='可选 Demucs 原唱立体声人声 WAV（或 qa_check 模式下的 Pre-RVC 参考干声）')
+    ap.add_argument('--dry-source', default='', help='post_rvc 模式：可选去混响原曲干声 WAV（仅用于提取纯无基频 4.2-12kHz 清辅音瞬态，0 串入原唱音色）')
     ap.add_argument('--inst', default='', help='可选伴奏 WAV 路径')
     ap.add_argument('--out', default='', help='输出 WAV 路径（measure_f0 / find_window / qa_check 模式可省略）')
     ap.add_argument('--mode', choices=['acappella', 'bedroom_bgm', 'ktv', 'studio_mv'], default='acappella')
@@ -2271,16 +2437,24 @@ def main():
         # 1. Praat TD-PSOLA 音准微瑕疵 + 微节拍松弛
         hum_vocal, high_mask = humanize_pitch_and_timing(vocal, sr, phrases, preset, args.mode, rng)
 
-    # 2. 注入真人换气（studio 模式轻柔保真、无合成白噪气声）
-    hum_phrases, _, _ = detect_phrases(hum_vocal, sr)
-    real_breaths = load_real_breaths(args.breath_dir, sr)
-    hum_vocal = inject_breaths_and_air(hum_vocal, sr, hum_phrases, high_mask, preset, real_breaths, rng)
+    # 2. 注入真人换气（studio_mv / studio 档彻底关闭合成白噪呼吸，100% 保留原曲干声中的真实干净换气！）
+    if args.mode != 'studio_mv' and args.level != 'studio':
+        hum_phrases, _, _ = detect_phrases(hum_vocal, sr)
+        real_breaths = load_real_breaths(args.breath_dir, sr)
+        hum_vocal = inject_breaths_and_air(hum_vocal, sr, hum_phrases, high_mask, preset, real_breaths, rng)
 
     # 3 & 4. 空间润色与伴奏混音：studio_mv 走 44.1kHz 真立体声高保真录音棚链路；QQ 语音走手机近麦/房间外放链路
     if args.mode == 'studio_mv':
-        vox_st = apply_studio_mv_vocal(hum_vocal, sr)
+        orig_vox_st = None
+        orig_dry_mono = None
+        if args.dry_source and os.path.exists(args.dry_source):
+            orig_dry_mono, _ = load_mono(args.dry_source, sr)
         if args.orig_vocal and os.path.exists(args.orig_vocal):
             orig_vox_st, _ = load_stereo(args.orig_vocal, sr)
+            if orig_dry_mono is None:
+                orig_dry_mono = np.mean(orig_vox_st, axis=1)
+        vox_st = apply_studio_mv_vocal(hum_vocal, sr, orig_dry_vocal=orig_dry_mono)
+        if orig_vox_st is not None:
             vox_st = apply_polyphonic_choir_rescue(vox_st, orig_vox_st, sr)
         # 柔声桥段/轻声尾段人声自动化推子融合（仅温柔压低并柔化人声轨，不动伴奏，消除轻伴奏段人声偏重感）
         if args.vocal_duck_ranges:

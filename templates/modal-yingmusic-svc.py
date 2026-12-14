@@ -664,7 +664,18 @@ def _deopera_f0_curve(f0_np, strength: float = 0.65):
             if np.sum(mask) >= 3:
                 smooth2[i] = 0.35 * smooth[i] + 0.65 * float(np.median(local[mask]))
 
+        # Breath/sustain micro-jitter damping: stabilize tiny <0.45st tremor on held vowels (>=120ms) without flattening melody jumps
         blended = (1.0 - strength) * seg + strength * smooth2
+        if n >= 12:
+            sust = blended.copy()
+            for i in range(2, n - 2):
+                j0 = max(0, i - 7)
+                j1 = min(n, i + 8)
+                loc = blended[j0:j1]
+                if float(np.max(loc) - np.min(loc)) < 0.85:
+                    w_loc = np.exp(-0.5 * ((np.arange(j0, j1) - i) / 2.6) ** 2)
+                    sust[i] = float(np.sum(w_loc * loc) / (np.sum(w_loc) + 1e-12))
+            blended = sust
         out[isl] = 440.0 * (2.0 ** ((blended - 69.0) / 12.0))
 
     return out.astype(f0_np.dtype)
@@ -758,8 +769,9 @@ class YingMusicSvcService:
 
             y_ref_16k, _ = librosa.load(str(ref_wav), sr=16000)
             y_src_16k, _ = librosa.load(str(src_wav), sr=16000)
-            f0_ref = orig_f0_fn(y_ref_16k, thred=0.03)
-            f0_raw = orig_f0_fn(y_src_16k, thred=0.03)
+            # Raised RMVPE threshold (0.045 vs 0.03) eliminates breathy/noisy frame F0 jitter while preserving soft singing
+            f0_ref = orig_f0_fn(y_ref_16k, thred=0.045)
+            f0_raw = orig_f0_fn(y_src_16k, thred=0.045)
 
             # 1) Always run STFT sub-harmonic octave guard + isolated despiker + spectral harmony continuity guard
             f0_proc, n_spec_fix = _spectral_octave_fix(y_src_16k, f0_raw)
@@ -818,7 +830,7 @@ class YingMusicSvcService:
 
             def wrapped_f0_fn(audio_16k, thred=0.03):
                 call_count[0] += 1
-                f0 = orig_f0_fn(audio_16k, thred=thred)
+                f0 = orig_f0_fn(audio_16k, thred=max(float(thred), 0.045))
                 if call_count[0] == 2:
                     L = min(len(f0), len(f0_proc))
                     res = f0.copy()
@@ -943,7 +955,7 @@ def _gauss1d_np(arr, sigma: float):
     secrets=[api_secret],
 )
 class RoFormerSepService:
-    def _run_sep(self, audio_bytes: bytes, two_stage: bool = True) -> dict:
+    def _run_sep(self, audio_bytes: bytes, two_stage: bool = True, dereverb: bool = True) -> dict:
         import numpy as np
         import soundfile as sf
         from audio_separator.separator import Separator
@@ -1062,6 +1074,48 @@ class RoFormerSepService:
                         w_full = np.interp(np.linspace(0, nf - 1, N), np.arange(nf), w_lead).astype(np.float32)
 
                         smart_lead = lead_a * w_full[:, None] + orig_a * (1.0 - w_full[:, None])
+
+                        # Stage 3 GPU De-Reverb (Mel-Band-RoFormer Less-Aggressive):
+                        # Strips cathedral/hall reverb tails & stereo smear BEFORE VBR bleed gate and 16kHz SVC semantic encoding,
+                        # dramatically improving Mandarin consonant clarity and eliminating BigVGAN sandpapery reverb-grain artifacts!
+                        sep_stats["dereverb"] = False
+                        if dereverb:
+                            try:
+                                derev_model = "dereverb_mel_band_roformer_less_aggressive_anvuew_sdr_18.8050.ckpt"
+                                stage2_in = tmp / "stage2_smart_lead.flac"
+                                sf.write(str(stage2_in), smart_lead, sr, subtype="PCM_16")
+                                out3 = tmp / "out3"
+                                out3.mkdir(exist_ok=True)
+                                sep3 = Separator(model_file_dir=str(model_dir), output_dir=str(out3), output_format="FLAC", use_autocast=True)
+                                sep3.load_model(model_filename=derev_model)
+                                files3 = sep3.separate(str(stage2_in))
+                                dry_p, rev_p = None, None
+                                names3 = []
+                                for p_str in files3:
+                                    p = Path(p_str) if Path(p_str).is_absolute() else (out3 / p_str)
+                                    names3.append(p.name)
+                                    suf3 = p.name.lower().replace(stage2_in.stem.lower(), "", 1)
+                                    if "noreverb" in suf3 or "no_reverb" in suf3 or "(dry)" in suf3:
+                                        dry_p = p
+                                    elif "reverb" in suf3:
+                                        rev_p = p
+                                sep_stats["files3"] = names3
+                                if dry_p and dry_p.exists():
+                                    dry_audio, _ = sf.read(str(dry_p), always_2d=True)
+                                    nd = min(N, len(dry_audio))
+                                    dry_a = dry_audio[:nd].astype(np.float32)
+                                    if dry_a.shape[1] == 1 and smart_lead.shape[1] == 2:
+                                        dry_a = np.repeat(dry_a, 2, axis=1)
+                                    elif dry_a.shape[1] == 2 and smart_lead.shape[1] == 1:
+                                        dry_a = dry_a.mean(axis=1, keepdims=True)
+                                    wet_rms = float(np.sqrt(np.mean((smart_lead[:nd] - dry_a) ** 2) + 1e-12))
+                                    dry_rms = float(np.sqrt(np.mean(dry_a ** 2) + 1e-12))
+                                    smart_lead[:nd] = dry_a
+                                    sep_stats["dereverb"] = True
+                                    sep_stats["dereverb_model"] = derev_model
+                                    sep_stats["dereverb_reverb_ratio"] = round(wet_rms / (dry_rms + 1e-9), 3)
+                            except Exception as e_dr:
+                                sep_stats["dereverb_err"] = str(e_dr)[:160]
 
                         # Universal VBR + Isolated Interlude/Outro Island Instrumental-Bleed Gate:
                         # Eliminates electric guitar / cello / pipa / erhu / dizi / violin solos leaked by BS-RoFormer
@@ -1219,7 +1273,11 @@ class RoFormerSepService:
         audio_b64 = payload.get("audio_b64", "")
         if not audio_b64:
             raise HTTPException(status_code=400, detail="audio_b64 is required")
-        res = self._run_sep(base64.b64decode(audio_b64), two_stage=bool(payload.get("two_stage", True)))
+        res = self._run_sep(
+            base64.b64decode(audio_b64),
+            two_stage=bool(payload.get("two_stage", True)),
+            dereverb=bool(payload.get("dereverb", True)),
+        )
         return {
             "ok": True,
             "lead_b64": base64.b64encode(res["lead_bytes"]).decode("ascii"),

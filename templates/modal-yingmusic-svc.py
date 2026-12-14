@@ -417,24 +417,28 @@ def _piecewise_jump_cost(diff, thresh, k_quad, cap_leap):
 
 
 def _unify_duet_f0_anchored(f0_np, ref_f0_np=None):
-    """Up-Only Female-Register Vocal Unifier (v29) with true-male 52.5 MIDI (170Hz) guardrail."""
+    """
+    Bi-Directional Warm-Register Duet Vocal Unifier (v30) with true-male 52.5 MIDI (170Hz) guardrail:
+      - Pure female solos (pct_male < 3% & flips/min < 12) pass through 100% untouched.
+      - Genuine male/female duets & male solos unify ALL voices into ONE warm, silky female sweet spot
+        (~MIDI 55-72 / 196-523Hz, centered at ~63.0 MIDI / 311Hz):
+          * regime=1 (Male solo verse): lifts cleanly +12st (including climactic phrase endings!)
+          * regime=2 (High-octave soprano/opera chorus): drops cleanly -12st to match the warm chorus register
+          * regime=0 (Warm female / mixed male+female octave-flip chorus): stays in the warm lower octave,
+            pulling any female +12st jumps down -12st while never gratuitously flipping normal female notes up +12st!
+    """
     import numpy as np
     from scipy.ndimage import median_filter
 
     out = f0_np.astype(np.float64).copy()
     idx = np.where(out > 1.0)[0]
     if len(idx) < 20:
-        return f0_np, {"mode": "short", "kp12_pct": 0.0, "jumps_before": 0, "jumps_after": 0}
+        return f0_np, {"mode": "short", "kp12_pct": 0.0, "km12_pct": 0.0, "jumps_before": 0, "jumps_after": 0}
 
     midi_raw = 69.0 + 12.0 * np.log2(out[idx] / 440.0)
     gaps = np.diff(idx)
     raw_dm = np.diff(midi_raw)
     N = len(idx)
-
-    ref_med = 63.2
-    if ref_f0_np is not None and np.any(ref_f0_np > 1.0):
-        rf = ref_f0_np[ref_f0_np > 1.0]
-        ref_med = float(np.median(69.0 + 12.0 * np.log2(rf / 440.0)))
 
     # Pure Female Solo Guardrail: deep female altos reach G3 (196Hz / MIDI 55); true male sings < E3 (170Hz / MIDI 52.5)
     voiced_sec = N / 100.0
@@ -448,27 +452,50 @@ def _unify_duet_f0_anchored(f0_np, ref_f0_np=None):
             "pct_male": round(pct_male * 100, 1),
             "flips_per_min": round(flips_per_min, 1),
             "kp12_pct": 0.0,
+            "km12_pct": 0.0,
             "jumps_before": rapid_flips,
             "jumps_after": rapid_flips,
         }
 
     midi_clean = _despike_octave_glitches(idx, midi_raw)
+    # Catch tiny <=40ms edge octave/glottal blips (>=7.5st at phrase/consonant edge)
+    splits_c = np.where(np.diff(idx) > 4)[0] + 1
+    for isl in np.split(np.arange(N), splits_c):
+        if len(isl) < 6:
+            continue
+        seg = midi_clean[isl].copy()
+        jp = np.where(np.abs(np.diff(seg)) >= 7.5)[0] + 1
+        if len(jp) > 0:
+            runs = np.split(np.arange(len(isl)), jp)
+            for ri, run in enumerate(runs):
+                if (idx[isl[run[-1]]] - idx[isl[run[0]]] + 1) <= 4 and len(runs) >= 2:
+                    if ri == 0:
+                        nbr = runs[1][: min(8, len(runs[1]))]
+                    elif ri == len(runs) - 1:
+                        nbr = runs[-2][-min(8, len(runs[-2])) :]
+                    else:
+                        nbr = runs[ri - 1][-min(6, len(runs[ri - 1])) :]
+                    if len(nbr) >= 3:
+                        nmed = float(np.median(seg[nbr]))
+                        rmed = float(np.median(seg[run]))
+                        if 7.5 <= abs(rmed - nmed) <= 15.5:
+                            seg[run] = nmed
+            midi_clean[isl] = seg
+
     dm_clean = np.diff(midi_clean)
     t_sec = idx / 100.0
+    med5 = median_filter(midi_clean, size=5)
+    med15 = median_filter(midi_clean, size=15)
 
     sec_id = np.zeros(N, dtype=np.int32)
     cur_s = 0
     for i in range(1, N):
-        if gaps[i - 1] >= 45:
+        if gaps[i - 1] >= 40:
             cur_s += 1
         sec_id[i] = cur_s
 
-    flip_pos = np.where((np.abs(raw_dm) >= 8.5) & (gaps <= 6))[0]
-    flip_times = t_sec[flip_pos] if len(flip_pos) else np.array([-999.0])
-    flip_secs = sec_id[flip_pos] if len(flip_pos) else np.array([-1])
-
-    p95_all = float(np.percentile(midi_clean, 95))
-    hi_ceil = 83.8 if p95_all >= 70.0 else 75.5
+    p90_all = float(np.percentile(midi_clean, 90))
+    is_pure_male = (float(np.mean(midi_clean < 57.5)) > 0.65) and (p90_all < 66.0)
 
     regime = np.zeros(N, dtype=np.int32)
     for k0 in range(0, N, 10):
@@ -476,87 +503,91 @@ def _unify_duet_f0_anchored(f0_np, ref_f0_np=None):
         mid_i = (k0 + k1) // 2
         tm = t_sec[mid_i]
         my_sec = sec_id[mid_i]
-        wl = np.searchsorted(t_sec, tm - 2.4, side="left")
-        wr = np.searchsorted(t_sec, tm + 2.4, side="right")
+        wl = np.searchsorted(t_sec, tm - 2.2, side="left")
+        wr = np.searchsorted(t_sec, tm + 2.2, side="right")
         sec_mask = sec_id[wl:wr] == my_sec
         loc = midi_clean[wl:wr][sec_mask]
         if len(loc) < 12:
             loc = midi_clean[wl:wr]
         if len(loc) < 12:
             continue
-        _, l_p25, l_med, l_p85, l_p95 = np.percentile(loc, [15, 25, 50, 85, 95])
-        fl_l = np.searchsorted(flip_times, tm - 3.4, side="left")
-        fl_r = np.searchsorted(flip_times, tm + 3.4, side="right")
-        l_flips = int(np.sum(flip_secs[fl_l:fl_r] == my_sec)) if fl_r > fl_l else 0
-
-        if l_med < 57.0 and l_p85 < 60.8:
+        l_p20, l_med, l_p80, l_p90 = np.percentile(loc, [20, 50, 80, 90])
+        if l_med < 56.5 and l_p80 < 60.5:
             regime[k0:k1] = 1
-        elif l_med >= 68.0 and l_p25 >= 65.0:
+        elif (not is_pure_male) and l_med >= 69.5 and l_p20 >= 66.8 and l_p90 >= 73.2:
             regime[k0:k1] = 2
-        elif l_flips >= 4 and l_p95 >= 68.5:
-            regime[k0:k1] = 3
         else:
             regime[k0:k1] = 0
 
-    r3_idx = np.where(regime == 3)[0]
-    if len(r3_idx) > 0:
-        spans = np.split(r3_idx, np.where(np.diff(r3_idx) > 1)[0] + 1)
-        for a, b in zip(spans[:-1], spans[1:]):
-            a_end, b_start = a[-1], b[0]
-            max_g = int(np.max(gaps[a_end:b_start])) if b_start > a_end else 0
-            if (t_sec[b_start] - t_sec[a_end]) <= 5.5 and max_g <= 200 and (
-                sec_id[a_end] == sec_id[b_start] or ((t_sec[b_start] - t_sec[a_end]) <= 5.0 and max_g <= 90)
-            ):
-                sub = regime[a_end:b_start]
-                regime[a_end:b_start] = np.where(sub == 2, 2, 3)
+    for target_r, max_bridge_s in ((1, 3.0), (2, 4.5)):
+        ri = np.where(regime == target_r)[0]
+        if len(ri) > 0:
+            spans = np.split(ri, np.where(np.diff(ri) > 1)[0] + 1)
+            for a, b in zip(spans[:-1], spans[1:]):
+                ae, bs = a[-1], b[0]
+                if (t_sec[bs] - t_sec[ae]) <= max_bridge_s and sec_id[ae] == sec_id[bs]:
+                    regime[ae:bs] = target_r
 
-    is_sustained_low = np.zeros(N, dtype=bool)
-    low_mask = midi_clean < 65.2
-    if np.any(low_mask):
-        li = np.where(low_mask)[0]
-        lsplits = np.where((np.diff(li) > 1) | (idx[li[1:]] - idx[li[:-1]] > 8))[0] + 1
-        for grp in np.split(li, lsplits):
-            if (idx[grp[-1]] - idx[grp[0]] + 1) >= 18:
-                is_sustained_low[grp] = True
+    # Forward & backward phrase-boundary extension for regime=1 (Male solo) so phrase endings never drop early
+    for t in range(1, N):
+        if regime[t - 1] == 1 and regime[t] == 0:
+            if gaps[t - 1] <= 25 and abs(dm_clean[t - 1]) < 8.0 and midi_clean[t] <= 63.0:
+                regime[t] = 1
+    for t in range(N - 2, -1, -1):
+        if regime[t + 1] == 1 and regime[t] == 0:
+            if gaps[t] <= 25 and abs(dm_clean[t]) < 8.0 and midi_clean[t] <= 59.5:
+                regime[t] = 1
 
-    med5 = median_filter(midi_clean, size=5)
-    shifts = np.array([0.0, 12.0], dtype=np.float64)
+    # Backward & forward extension for regime=2 (High soprano chorus) up to phrase/octave boundary
+    for t in range(N - 2, -1, -1):
+        if regime[t + 1] == 2 and regime[t] == 0:
+            if gaps[t] <= 32 and abs(dm_clean[t]) < 8.0 and midi_clean[t] >= 65.5 and med15[t] >= 67.0:
+                regime[t] = 2
+    for t in range(1, N):
+        if regime[t - 1] == 2 and regime[t] == 0:
+            if gaps[t - 1] <= 18 and abs(dm_clean[t - 1]) < 8.0 and midi_clean[t] >= 66.5:
+                regime[t] = 2
+
+    shifts = np.array([-12.0, 0.0, 12.0], dtype=np.float64)
     p = midi_clean[:, None] + shifts[None, :]
-    em = np.zeros((N, 2), dtype=np.float64)
+    em = np.zeros((N, 3), dtype=np.float64)
+    target_center = 63.0  # Fixed warm singing center (~311Hz), decoupled from spoken ref median drift
 
     m0 = regime == 0
     if np.any(m0):
         pm = p[m0]
-        em[m0] = 26.0 * (np.maximum(0.0, 54.5 - pm) ** 2) + 20.0 * (np.maximum(0.0, pm - hi_ceil) ** 2) + 0.10 * ((pm - (ref_med + 1.5)) ** 2)
-        em[m0, 1] += 4.5 + np.where((midi_clean[m0] >= 70.8) & (med5[m0] >= 70.5), 4000.0, 0.0)
+        em[m0] = (
+            16.0 * (np.maximum(0.0, 52.0 - pm) ** 2)
+            + 26.0 * (np.maximum(0.0, pm - 72.8) ** 2)
+            + 0.10 * ((pm - target_center) ** 2)
+        )
+        em[m0, 0] += 10.0
+        em[m0, 2] += 4000.0  # All genuine male phrases belong to regime=1; never flip normal female/chorus up +12st!
+        em[m0, 0] += np.where((midi_clean[m0] < 70.2) & (med5[m0] < 70.5), 3000.0, 0.0)
 
     m1 = regime == 1
     if np.any(m1):
         pm = p[m1]
-        em[m1] = 30.0 * (np.maximum(0.0, 56.5 - pm) ** 2) + 26.0 * (np.maximum(0.0, pm - 77.5) ** 2) + 0.04 * ((pm - 65.5) ** 2)
-        em[m1, 1] += np.where((midi_clean[m1] >= 66.0) & (med5[m1] >= 65.5), 4000.0, 0.0)
+        em[m1] = (
+            30.0 * (np.maximum(0.0, 56.0 - pm) ** 2)
+            + 24.0 * (np.maximum(0.0, pm - 74.5) ** 2)
+            + 0.06 * ((pm - 65.0) ** 2)
+        )
+        em[m1, 0] += 5000.0
+        em[m1, 1] += 48.0
+        em[m1, 2] += np.where(midi_clean[m1] >= 65.0, 4000.0, 0.0)
 
     m2 = regime == 2
     if np.any(m2):
         pm = p[m2]
-        lo_w = np.where(is_sustained_low[m2], 24.0, 0.0)[:, None]
-        em[m2] = lo_w * (np.maximum(0.0, 65.8 - pm) ** 2) + 30.0 * (np.maximum(0.0, pm - 83.5) ** 2) + 0.03 * ((pm - 73.0) ** 2)
-        em[m2, 1] += np.where(~is_sustained_low[m2], 12.0, 0.0)
-        em[m2, 1] += np.where((midi_clean[m2] >= 65.5) & (med5[m2] >= 65.0), 4000.0, 0.0)
-
-    m3 = regime == 3
-    if np.any(m3):
-        pm = p[m3]
-        p15_m3 = float(np.percentile(midi_clean[m3], 15))
-        dj_shift = float(np.clip(p15_m3 - 57.0, 0.0, 3.0)) if p15_m3 >= 57.8 else 0.0
-        em[m3] = (
-            28.0 * (np.maximum(0.0, (66.5 + dj_shift) - pm) ** 2)
-            + 24.0 * (np.maximum(0.0, pm - (79.5 + dj_shift)) ** 2)
-            + 32.0 * (np.maximum(0.0, pm - (82.4 + dj_shift)) ** 2)
-            + 0.03 * ((pm - (73.5 + dj_shift)) ** 2)
+        em[m2] = (
+            20.0 * (np.maximum(0.0, 50.5 - pm) ** 2)
+            + 30.0 * (np.maximum(0.0, pm - 70.5) ** 2)
+            + 0.06 * ((pm - 62.0) ** 2)
         )
-        em[m3, 1] += np.where((midi_clean[m3] >= (71.4 + dj_shift)) & (med5[m3] >= (71.0 + dj_shift)), 4000.0, 0.0)
-        em[m3, 0] += np.where(midi_clean[m3] <= (65.5 + dj_shift), 65.0, 0.0)
+        em[m2, 2] += 5000.0
+        em[m2, 1] += 75.0
+        em[m2, 0] += np.where((midi_clean[m2] < 54.5) & (med5[m2] < 56.0), 4000.0, 0.0)
 
     span90 = np.zeros(N, dtype=np.float64)
     for t in range(N):
@@ -565,35 +596,36 @@ def _unify_duet_f0_anchored(f0_np, ref_f0_np=None):
         if idx[t_hi] - idx[t_lo] <= 12:
             span90[t] = float(np.max(midi_clean[t_lo : t_hi + 1]) - np.min(midi_clean[t_lo : t_hi + 1]))
 
-    dp = np.zeros((N, 2), dtype=np.float64)
-    bp = np.zeros((N, 2), dtype=np.int32)
+    dp = np.zeros((N, 3), dtype=np.float64)
+    bp = np.zeros((N, 3), dtype=np.int32)
     dp[0] = em[0]
+    eye3 = np.eye(3)
 
     for t in range(1, N):
         g = gaps[t - 1]
         diff = np.abs((midi_clean[t] + shifts)[None, :] - (midi_clean[t - 1] + shifts)[:, None])
         raw_j = abs(dm_clean[t - 1])
         is_smooth = (raw_j < 2.8) and (span90[t] < 5.0) and (span90[t - 1] < 5.0)
-        is_verse_handoff = (regime[t] == 0 and regime[t - 1] == 1) or (regime[t] == 1 and regime[t - 1] == 0)
+        is_r2_boundary = (regime[t] == 2) != (regime[t - 1] == 2)
 
         if g <= 5:
             jc = _piecewise_jump_cost(diff, 5.0, 220.0, 2200.0) + 1.0 * np.maximum(0.0, diff - 4.0)
-            if is_smooth and not is_verse_handoff:
-                jc = jc + 9000.0 * (1.0 - np.eye(2))
+            if is_smooth and not is_r2_boundary:
+                jc = jc + 9000.0 * (1.0 - eye3)
         elif g <= 18:
-            jc = _piecewise_jump_cost(diff, 6.8, 160.0, 2200.0) + 0.8 * np.maximum(0.0, diff - 5.2)
-            if raw_j < 4.5 and span90[t] < 5.0 and not is_verse_handoff:
-                jc = jc + 5000.0 * (1.0 - np.eye(2))
+            jc = _piecewise_jump_cost(diff, 6.5, 160.0, 2200.0) + 0.8 * np.maximum(0.0, diff - 5.0)
+            if raw_j < 4.5 and span90[t] < 5.0 and not is_r2_boundary:
+                jc = jc + 5000.0 * (1.0 - eye3)
         elif g <= 45:
-            jc = _piecewise_jump_cost(diff, 7.8, 110.0, 2000.0) + 0.5 * np.maximum(0.0, diff - 6.2)
+            jc = _piecewise_jump_cost(diff, 7.5, 110.0, 2000.0) + 0.5 * np.maximum(0.0, diff - 6.0)
         elif g <= 110:
             jc = _piecewise_jump_cost(diff, 8.5, 45.0, 1800.0)
         else:
-            jc = np.zeros((2, 2))
+            jc = np.zeros((3, 3))
 
         tr = dp[t - 1][:, None] + jc
         bp[t] = np.argmin(tr, axis=0)
-        dp[t] = em[t] + tr[bp[t], np.arange(2)]
+        dp[t] = em[t] + tr[bp[t], np.arange(3)]
 
     st = np.zeros(N, dtype=np.int32)
     st[-1] = int(np.argmin(dp[-1]))
@@ -601,12 +633,14 @@ def _unify_duet_f0_anchored(f0_np, ref_f0_np=None):
         st[t] = bp[t + 1, st[t + 1]]
 
     midi_out = midi_clean + shifts[st]
+    midi_out = _despike_octave_glitches(idx, midi_out)
     jumps_before = int(np.sum((np.abs(raw_dm) > 7.5) & (gaps <= 30)))
     jumps_after = int(np.sum((np.abs(np.diff(midi_out)) > 7.5) & (gaps <= 30)))
     out[idx] = 440.0 * (2.0 ** ((midi_out - 69.0) / 12.0))
     return out.astype(f0_np.dtype), {
-        "mode": "duet_unified_v29",
-        "kp12_pct": round(float(np.mean(st == 1) * 100), 1),
+        "mode": "duet_unified_v30",
+        "kp12_pct": round(float(np.mean(st == 2) * 100), 1),
+        "km12_pct": round(float(np.mean(st == 0) * 100), 1),
         "jumps_before": jumps_before,
         "jumps_after": jumps_after,
     }
@@ -786,7 +820,10 @@ class YingMusicSvcService:
             f0_proc, n_poly_hi_fix = _stabilize_polyphonic_high_vocalise(y_src_16k, f0_proc)
             duet_stats["poly_high_fix_sec"] = round(n_poly_hi_fix / 100.0, 2)
 
-            # 2) Optional Up-Only Female-Register Duet Unifier (for genuine male/female duets)
+            # 2) Optional Bi-Directional Warm-Register Duet Unifier (for genuine male/female duets & male solos)
+            # Note: NEVER run sox pitch -1200 on effective_src_wav for -12st drops! Shifting formants down an octave
+            # degrades Whisper/HuBERT semantic Mandarin vowels, whereas YingMusic-SVC already renders clean -12st pitch
+            # directly from un-shifted source semantics + f0_proc!
             if auto_duet_octave:
                 f0_proc, st_info = _unify_duet_f0_anchored(f0_proc, f0_ref)
                 duet_stats.update(st_info)

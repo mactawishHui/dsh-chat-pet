@@ -291,6 +291,7 @@ export async function convertVocalWithYingMusicSvc(vocalPreHum, workDir, dstWav,
   isStudio = false,
   duetMode = 'auto',
   deoperaStrength = null,
+  onStats = null,
   log = console.error,
 } = {}) {
   const { svcUrl, token } = getModalSvcConfig();
@@ -333,6 +334,9 @@ export async function convertVocalWithYingMusicSvc(vocalPreHum, workDir, dstWav,
   fs.writeFileSync(outFlac, Buffer.from(data.flac_b64, 'base64'));
   await ff(['-i', outFlac, '-af', 'apad', '-t', srcDur.toFixed(6), '-ac', '1', '-ar', '44100', '-c:a', 'pcm_s16le', dstWav], 60000);
   log(`[sing-engine] ✅ YingMusic-SVC 完成 (gpu=${data.sec || '?'}s, total=${res.elapsedSec.toFixed(1)}s, dl=${(res.downloadBytes / 1048576).toFixed(1)}MB, via=${res.viaProxy ? 'proxy' : 'direct'}, stats=${JSON.stringify(data.duet_stats || {})})`);
+  if (typeof onStats === 'function') {
+    try { onStats(data.duet_stats || {}); } catch {}
+  }
   return dstWav;
 }
 
@@ -2882,6 +2886,7 @@ async function runHumanizedVocalPipeline({
     return dst;
   };
 
+  let svcDuetStats = null;
   const [rvcOut, gotIntro, gotOutro] = await Promise.all([
     (async () => {
       const dst = path.join(workDir, 'vocal-her.wav');
@@ -2894,6 +2899,7 @@ async function runHumanizedVocalPipeline({
             isStudio,
             duetMode,
             deoperaStrength,
+            onStats: (st) => { svcDuetStats = st; },
             log,
           });
         } catch (err) {
@@ -2984,9 +2990,14 @@ async function runHumanizedVocalPipeline({
   if (safeMode !== 'acappella' && fs.existsSync(instRaw)) {
     postArgs.push('--inst', instRaw);
   }
-  // 当歌曲存在真实多声部合唱/念白叠轨（backing_ratio >= 0.15）且原调无移调时，把剥离的纯净立体声和声层以 -17dB 柔和叠回伴奏（保留氛围同时避免双人声重影）
-  if (isStudio && pitchChange === 0 && bgmPitchChange === 0 && uvrBackingPath && uvrBackingRatio >= 0.15 && fs.existsSync(uvrBackingPath)) {
+  // 当歌曲存在真实多声部合唱/念白叠轨（backing_ratio >= 0.15）且原调无移调时，把剥离的纯净立体声和声层以 -17dB 柔和叠回伴奏；
+  // 但若男女对唱八度统一（duet_unified）实际触发了 ±12st 移调，则禁止回混原唱未移调的另一声部和声，彻底杜绝原唱高八度/男声鬼影串入！
+  const duetOctaveShifted = String(svcDuetStats?.mode || '').startsWith('duet_unified')
+    && ((Number(svcDuetStats?.kp12_pct) || 0) >= 5 || (Number(svcDuetStats?.km12_pct) || 0) >= 5);
+  if (isStudio && pitchChange === 0 && bgmPitchChange === 0 && !duetOctaveShifted && uvrBackingPath && uvrBackingRatio >= 0.15 && fs.existsSync(uvrBackingPath)) {
     postArgs.push('--backing', uvrBackingPath, '--backing-gain', '0.14');
+  } else if (duetOctaveShifted && uvrBackingPath) {
+    log(`[sing-engine] 🔇 男女混唱已执行八度统一 (kp12=${svcDuetStats?.kp12_pct || 0}%, km12=${svcDuetStats?.km12_pct || 0}%)，自动关闭原唱伴唱叠轨防异调串声`);
   }
   if (isStudio && bgmPitchChange === 0 && process.env.KEEP_ORIG_RANGES && fs.existsSync(clipWav)) {
     postArgs.push('--full-mix', clipWav, '--keep-orig-ranges', process.env.KEEP_ORIG_RANGES);

@@ -135,7 +135,7 @@ function loadConfig() {
 
 const DEFAULT_SETTINGS = {
   autoPublish: false,
-  commentMode: 'auto', // 'off' | 'review' | 'auto'（能公开评论直接回复不点赞；不能评论/被吞评则改点赞+私信兜底）
+  commentMode: 'review', // 'off' | 'review' | 'auto'（默认 review：机房严禁自动发评论防风控，拟稿推送主人 QQ 手动复制回复 + 原评点红心赞）
   dmMode: 'review',      // 'off' | 'review' | 'auto'
   autoQueueRequests: true,
   autoPinFirstComment: false,       // 暂停自动发置顶首评（避免不必要风控）
@@ -1827,7 +1827,9 @@ async function pollCommunityOnce() {
     const pub = loadPublished()
       .filter((v) => v.aid > 0 && v.status !== 'scheduled' && v.status !== 'cancelled_by_user' && ownAids.has(Number(v.aid)) && (!v.ownerMid || String(v.ownerMid) === myMid))
       .slice(0, 10);
-    for (const v of pub) {
+    for (let vi = 0; vi < pub.length; vi++) {
+      const v = pub[vi];
+      if (vi > 0) await sleepMs(1500 + Math.floor(Math.random() * 1500));
       let replies = [];
       try { replies = await bili.listVideoReplies(v.aid, { ps: 15 }); } catch { continue; }
       refreshViewerQueueLikes(v.aid, replies, myMid);
@@ -1969,6 +1971,19 @@ async function pollCommunityOnce() {
                 sent += 1;
               } else {
                 await tryFallbackLike(settings.commentMode !== 'auto' ? `mode_${settings.commentMode}` : 'daily_comment_quota_full');
+                // 方案一：机房停发评论，将视频直达链接 + 观众原评 + 拟好回复推到主人 QQ 方便真人端复制回复
+                await notifyOwnerQQ({
+                  kind: 'comment_draft',
+                  inboxId: item.id,
+                  bvid: v.bvid || '',
+                  videoTitle: v.title || '',
+                  senderName: r.uname || '观众',
+                  commentText: String(checkIn.sanitizedText || r.message || '').slice(0, 180),
+                  draftReply: audit.text,
+                  liked: Boolean(item.liked),
+                  isSubReply: Boolean(r.root && String(r.root) !== String(r.rpid)),
+                  songRequest: item.songRequest || null,
+                });
               }
             } else {
               item.draftReply = draftReply;

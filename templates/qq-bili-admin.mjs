@@ -1088,6 +1088,29 @@ export function createQqBiliAdmin(deps) {
       return { ok: true, pushed: 'song_request' };
     }
 
+    if (kind === 'comment_draft') {
+      const songNote = event.songRequest?.song && (event.songRequest.status === 'queued' || event.songRequest.status === 'boosted')
+        ? `点歌状态：《${event.songRequest.song}》已自动入队（第 ${event.songRequest.rank || 1} 位）`
+        : '';
+      const lines = [
+        `💬 【B 站新${event.isSubReply ? '追评' : '评论'} · 待你手动回复】`,
+        event.videoTitle ? `视频：${event.videoTitle}${event.bvid ? ` (${event.bvid})` : ''}` : (event.bvid ? `视频：${event.bvid}` : ''),
+        event.bvid ? `直达：https://www.bilibili.com/video/${event.bvid}` : '',
+        `观众：${event.senderName || '观众'}`,
+        event.commentText ? `原评：「${event.commentText}」` : '',
+        songNote,
+        `处理：${event.liked ? '已自动点红心赞 ❤️' : '未自动点赞'}（机房已停发评防风控）`,
+        '',
+        `👇 下一条是拟好的回复，长按直接复制去 B 站 App 回复：`,
+      ].filter(Boolean).join('\n');
+      await sendOwnerText(lines);
+      if (event.draftReply) {
+        await new Promise((r) => setTimeout(r, 400));
+        await sendOwnerText(String(event.draftReply).trim());
+      }
+      return { ok: true, pushed: 'comment_draft' };
+    }
+
     if (kind === 'publish_done') {
       const isSched = event.status === 'scheduled' || Number(event.dtime) > 0;
       const lines = [

@@ -232,8 +232,8 @@ function songCacheIdFast(song, mode = 'bedroom_bgm', length = 'half') {
   if (!norm) return '';
   const safeMode = ['acappella', 'bedroom_bgm', 'ktv'].includes(mode) ? mode : 'bedroom_bgm';
   const safeLen = ['snippet', 'full'].includes(length) ? length : 'half';
-  const hash = crypto.createHash('sha1').update(`${norm}|${safeMode}|${safeLen}|v5`).digest('hex').slice(0, 12);
-  return `${safeMode}-${safeLen}-v5-${hash}`;
+  const hash = crypto.createHash('sha1').update(`${norm}|${safeMode}|${safeLen}|v7`).digest('hex').slice(0, 12);
+  return `${safeMode}-${safeLen}-v7-${hash}`;
 }
 
 export function hasCachedSongFast(songCacheDir, song, mode = 'bedroom_bgm', length = 'half') {

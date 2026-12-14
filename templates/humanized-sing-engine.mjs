@@ -45,7 +45,7 @@ const CONFIG = {
   yingMusicCfgRate: Number(process.env.YINGMUSIC_CFG_RATE ?? 0.68),
   modalDereverb: process.env.MODAL_DEREVERB !== 'false',
   deoperaStrengthStudio: Number(process.env.SING_DEOPERA_STUDIO ?? 0.65),
-  deoperaStrengthFast: Number(process.env.SING_DEOPERA_FAST ?? 0.45),
+  deoperaStrengthFast: Number(process.env.SING_DEOPERA_FAST ?? 0.55),
   defaultDuetMode: String(process.env.SING_DUET_MODE || 'auto').trim().toLowerCase(),
   seedVcUrl: String(process.env.SEED_VC_URL || 'https://plachta-seed-vc.hf.space').trim().replace(/\/+$/, ''),
   seedVcFallbackUrls: String(process.env.SEED_VC_FALLBACK_URLS || '')
@@ -302,7 +302,7 @@ export async function convertVocalWithYingMusicSvc(vocalPreHum, workDir, dstWav,
   const srcFlac = path.join(workDir, 'ymsvc-in.flac');
   await ff(['-i', vocalPreHum, '-ac', '1', '-ar', '44100', '-c:a', 'flac', srcFlac], 60000);
   const srcDur = await probeDuration(vocalPreHum);
-  const steps = isStudio ? 50 : 35;
+  const steps = isStudio ? 50 : 40;
   const deopera = (deoperaStrength !== null && deoperaStrength !== undefined && String(deoperaStrength).trim() !== '' && Number.isFinite(Number(deoperaStrength)))
     ? Number(deoperaStrength)
     : (isStudio ? CONFIG.deoperaStrengthStudio : CONFIG.deoperaStrengthFast);
@@ -2554,13 +2554,14 @@ function mapLevels(level, mode = 'bedroom_bgm') {
     return { pre: 'studio', post: 'studio' };
   }
   switch (String(level || 'natural')) {
-    case 'subtle': return { pre: 'subtle', post: 'subtle' };
     case 'casual': return { pre: 'casual', post: 'casual' };
     case 'offkey': return { pre: 'offkey', post: 'casual' };
+    case 'subtle':
     case 'natural':
     default:
-      // 经实耳验证的日常聊天自然档：温和 Pre-RVC + 自然 Post-RVC（高音区已在 Praat 内自动保护防电音）
-      return { pre: 'natural', post: 'natural' };
+      // 升级后的 QQ 聊天默认自然档：全面对齐 studio 级零相位干声 + YingMusic-SVC 50步 + 无合成呼吸噪，
+      // 仅在显式要求 casual/offkey 搞怪跑调模式时才启用 Praat TD-PSOLA 微瑕
+      return { pre: 'studio', post: 'studio' };
   }
 }
 
@@ -2608,7 +2609,7 @@ async function runHumanizedVocalPipeline({
   if (process.env.SING_SEP_ENGINE !== 'demucs' && getModalSvcConfig().sepUrl) {
     try {
       const mSep = await separateStemsWithModalRoformer(clipWav, workDir, {
-        twoStage: safeMode === 'studio_mv' || levels.pre === 'studio',
+        twoStage: true,
         log,
       });
       if (mSep && fs.existsSync(mSep.leadWav)) {
@@ -2983,8 +2984,8 @@ async function runHumanizedVocalPipeline({
   if (process.env.ENABLE_CHOIR_RESCUE === '1' && isStudio && bgmPitchChange === 0 && fs.existsSync(vocalRaw)) {
     postArgs.push('--orig-vocal', vocalRaw);
   }
-  // P2-B 清辅音瞬态保护旁路：仅向 studio_mv 传入去混响单声道干声（只提取无基频 4.2-12kHz 纯清辅音字头，0 串入原唱音色）
-  if (isStudio && bgmPitchChange === 0 && fs.existsSync(vocalPreHum)) {
+  // P2-B 清辅音瞬态保护旁路：向无伴奏移调模式传入去混响单声道干声（只提取无基频 4.2-12kHz 纯清辅音字头，0 串入原唱音色）
+  if (bgmPitchChange === 0 && fs.existsSync(vocalPreHum)) {
     postArgs.push('--dry-source', vocalPreHum);
   }
   if (safeMode !== 'acappella' && fs.existsSync(instRaw)) {
@@ -3102,8 +3103,8 @@ function songCacheId(song, mode = 'bedroom_bgm', length = 'half') {
   if (!norm) return '';
   const safeMode = ['acappella', 'bedroom_bgm', 'ktv', 'studio_mv'].includes(mode) ? mode : 'bedroom_bgm';
   const safeLen = normalizeLengthKey(length);
-  const hash = crypto.createHash('sha1').update(`${norm}|${safeMode}|${safeLen}|v6`).digest('hex').slice(0, 12);
-  return `${safeMode}-${safeLen}-v6-${hash}`;
+  const hash = crypto.createHash('sha1').update(`${norm}|${safeMode}|${safeLen}|v7`).digest('hex').slice(0, 12);
+  return `${safeMode}-${safeLen}-v7-${hash}`;
 }
 
 export function findCachedSong({ song = '', mode = 'bedroom_bgm', length = 'half' } = {}) {

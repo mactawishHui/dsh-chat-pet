@@ -1389,17 +1389,25 @@ def apply_soft_vocal_compressor(x, sr, thresh_db=-16.0, ratio=2.6, knee_db=6.0, 
     return x * gain
 
 
-def apply_phone_mic_and_room(y, sr, room_style='bedroom'):
-    """模拟真实手机近麦频响 + 无嗡鸣近场房间早反射 + RVC 高音去刺耳"""
-    # 0) 柔膝动态压缩，先温柔按住高潮高音突发峰值防破音
-    x = apply_soft_vocal_compressor(y, sr, thresh_db=-14.5, ratio=2.4, knee_db=6.0)
-    # 1) 手机麦克风温暖清晰频响：105Hz 切低频轰鸣 + 280Hz 去浑浊 + 4.2kHz 压掉 RVC 高音金属刺耳 + 10.5kHz 柔化
-    b_hp, a_hp = signal.butter(2, 105 / (sr * 0.5), btype='high')
-    b_lp, a_lp = signal.butter(2, 10500 / (sr * 0.5), btype='low')
+def apply_phone_mic_and_room(y, sr, room_style='bedroom', orig_dry_vocal=None):
+    """QQ 聊天近麦/KTV 温润声学链 v2（继承 P2 慢攻保护 + 动态去刺耳 + 清辅音护航 + 无嗡鸣房间早反射）"""
+    # 0) 慢速乐句级 Vocal Rider 稳住气息起伏，慢攻柔膝压缩保护中文辅音字头
+    x = apply_vocal_phrase_rider(y, sr, max_db=2.4)
+    rms_before = calc_active_percentile_rms(x, sr, pct=75, win_ms=200)
+    x = apply_soft_vocal_compressor(x, sr, thresh_db=-16.5, ratio=2.3, knee_db=7.5, attack_ms=22.0, release_ms=120.0)
+    rms_after = calc_active_percentile_rms(x, sr, pct=75, win_ms=200)
+    if rms_after > 1e-6 and rms_before > 1e-6:
+        x = x * min(1.28, rms_before / rms_after)
+    if orig_dry_vocal is not None:
+        x = apply_unvoiced_consonant_guard(x, orig_dry_vocal, sr, blend=0.16)
+    # 1) 温暖自然近麦频响（保留胸声厚度，不再挖薄 280Hz 或硬拉 2.6kHz 刺耳点）+ 动态去尖刺/去齿音
+    b_hp, a_hp = signal.butter(2, 95 / (sr * 0.5), btype='high')
+    b_lp, a_lp = signal.butter(2, 11800 / (sr * 0.5), btype='low')
     x = signal.lfilter(b_lp, a_lp, signal.lfilter(b_hp, a_hp, x))
-    x = apply_peaking_eq(x, sr, 280.0, 1.2, -2.2)
-    x = apply_peaking_eq(x, sr, 2600.0, 1.3, 0.8)
-    x = apply_peaking_eq(x, sr, 4200.0, 1.4, -2.0)  # 抚平 RVC 高音泛音金属毛刺
+    x = apply_peaking_eq(x, sr, 210.0, 0.90, +0.6)
+    x = apply_peaking_eq(x, sr, 310.0, 1.35, -0.9)
+    x = _dynamic_band_tamer(x, sr, 2300.0, 4700.0, ratio_thresh=0.30, max_cut_db=-3.8, hop_ms=10.0, atk_ms=8.0, rel_ms=85.0)
+    x = _dynamic_band_tamer(x, sr, 5600.0, 9800.0, ratio_thresh=0.22, max_cut_db=-4.0, hop_ms=5.0, atk_ms=3.0, rel_ms=45.0)
 
     # 2) 无梳状“嗡嗡”共振的自然早反射：反射总线先 380Hz 高通去低频轰鸣，并采用正负极性交替质数延迟
     wet = np.zeros_like(x)
@@ -2677,7 +2685,11 @@ def main():
 
     # 3. 手机近麦 + 无嗡鸣近场房间声学空间
     room_style = 'ktv' if args.mode == 'ktv' else 'bedroom'
-    vox_proc = apply_phone_mic_and_room(hum_vocal, sr, room_style=room_style)
+    orig_dry_mono = None
+    if args.dry_source and os.path.exists(args.dry_source):
+        orig_dry_mono, _ = load_mono(args.dry_source, sr)
+    vox_proc = apply_phone_mic_and_room(hum_vocal, sr, room_style=room_style, orig_dry_vocal=orig_dry_mono)
+    del orig_dry_mono
     vox_rms = calc_rms(vox_proc[np.abs(vox_proc) > 0.01]) if np.any(np.abs(vox_proc) > 0.01) else calc_rms(vox_proc)
 
     # 4. 伴奏混合（仅 bedroom_bgm / ktv）：P75 响度精准定级 + 人声避让凹槽 + -2.5dB 侧链避让 + 柔和淡入淡出

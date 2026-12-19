@@ -880,37 +880,57 @@ export async function generateStoryboardScenes({
         '1. 【严格遵守物理常识 & 绝不画怪宠】严禁鲸鱼上陆地/马路/桥面，严禁蓝精灵人形小怪物，严禁双胞胎分身；全画面有主角时严格只有 1 位海蓝渐变长发少女（切忌写成黑发或古装黑发盘髻，必须明确保留海蓝长发特征！）。',
         '2. 【严禁任何文字/诗句/书法入画】绝对禁止在 image 或 enVisual 中提及或写入任何汉字、古诗句（例如绝不能写“位卑未敢忘忧国”等字样）、英文、日文、招牌字、灯牌字、牌匾字或印章字！任何建筑/商店/戏台一律无字。',
         '3. 【严禁套路画面】严禁“室内木桌+热茶+台灯+看木窗”，严禁“90°正顶拍圆形水泥观景台”，严禁“天空挂风铃/古钟配飞鸟”，严禁非第1/第12幕看镜头摆拍！',
-        '4. 【极致画面精致度（对标《琵琶曲》）】每幕必须同时写 vivid 中文 image（65~100字）和高质量英文 enVisual（35~60 words，直接写给画图模型的具体构图、前景/中景/远景材质、光影色温与动作细节，有主角时必须明确写 sky-blue long hair，绝不写任何文字/招牌/诗句！）。',
-        '5. 【Seedance 10秒运镜英文 motion】每幕配 22~38 词英文 motion，贴合该幕机位，明确 character never turns to camera (for non-#1/#12), strictly closed lips, rigid undeformed props。',
+        '4. 【极致画面精致度（对标《琵琶曲》）】每幕必须同时写凝练中文 image（45~75字）和高质量英文 enVisual（32~48 words，直接写给画图模型的具体构图、前景/中景/远景材质、光影与动作细节，有主角时必须明确写 sky-blue long hair，绝不写任何文字/招牌/诗句！）。',
+        '5. 【Seedance 10秒运镜英文 motion】每幕配 20~32 词英文 motion，贴合该幕机位，明确 character never turns to camera (for non-#1/#12), strictly closed lips, rigid undeformed props。',
         '',
         '严格输出完整合法 JSON（严禁 markdown 代码块以外解释）：',
-        `{"styleArchetype":"${styleIdList}","worldPhysics":"grounded_modern|poetic_ancient|dream_fantasy","artStyle":"本曲专属画风的详细中文艺术描述(只描述绘画质感与风格，不写具体重复道具)","enPaletteLighting":"14~22 words English overall film color grading harmony (medium/grade only, NO recurring props)","palette":"本曲整体色彩美学家族(不含重复道具)","enOutfit":"15~25 words English exact outfit description including proper footwear (NEVER barefoot, NEVER plain white T-shirt unless specified)","outfit":"主角在本曲全片完全统一的精致服装造型(明确搭配海蓝长发与得体鞋袜/长裙，严禁赤脚)","motifKit":["意象1","意象2","意象3","意象4","意象5","意象6","意象7","意象8"],"continuityJourney":"起(1-3幕)...→承(4-6幕)...→转(7-9幕)...→合(10-12幕)...","storyArc":"一句话总结本曲独有世界观与跨空间旅程","scenes":[{"shotType":"POSTER_HERO|GRAND_ESTABLISH|WORLD_TABLEAU|SCENERY_ARCHITECTURAL|SCENERY_ATMOSPHERE|LOW_HEROIC|WINDOW_THRESHOLD|SIDE_TRACKING|THREE_QUARTER_ACTION|EMOTIONAL_PROFILE|SILHOUETTE_LIGHT|OTS_VISTA|HIGH_DIAGONAL|CLIMAX_CENTERPIECE|OUTRO_HERO","timeOfDay":"时段","location":"具体地点(全片至少8个不同场景)","connectsFromPrev":"与上一幕的时空承接","enLighting":"10~18 words English lighting and color temperature specific to THIS single scene","image":"65~100字中文具象分镜(高精致度三层景深，严禁与前几幕重复同一道具/特效，零文字零套路，严禁赤脚)","enVisual":"35~60 words vivid English visual scene prompt unique to THIS scene (foreground/midground/background, fresh props, sky-blue long hair if hero present, proper footwear, ZERO text)","motion":"22~38 words English camera & ambient motion"}, ...严格共${n}项]}`,
+        `{"styleArchetype":"${styleIdList}","worldPhysics":"grounded_modern|poetic_ancient|dream_fantasy","artStyle":"本曲专属画风的详细中文艺术描述(只描述绘画质感与风格，不写具体重复道具)","enPaletteLighting":"14~22 words English overall film color grading harmony (medium/grade only, NO recurring props)","palette":"本曲整体色彩美学家族(不含重复道具)","enOutfit":"15~25 words English exact outfit description including proper footwear (NEVER barefoot, NEVER plain white T-shirt unless specified)","outfit":"主角在本曲全片完全统一的精致服装造型(明确搭配海蓝长发与得体鞋袜/长裙，严禁赤脚)","motifKit":["意象1","意象2","意象3","意象4","意象5","意象6","意象7","意象8"],"continuityJourney":"起(1-3幕)...→承(4-6幕)...→转(7-9幕)...→合(10-12幕)...","storyArc":"一句话总结本曲独有世界观与跨空间旅程","scenes":[{"shotType":"POSTER_HERO|GRAND_ESTABLISH|WORLD_TABLEAU|SCENERY_ARCHITECTURAL|SCENERY_ATMOSPHERE|LOW_HEROIC|WINDOW_THRESHOLD|SIDE_TRACKING|THREE_QUARTER_ACTION|EMOTIONAL_PROFILE|SILHOUETTE_LIGHT|OTS_VISTA|HIGH_DIAGONAL|CLIMAX_CENTERPIECE|OUTRO_HERO","timeOfDay":"时段","location":"具体地点(全片至少8个不同场景)","connectsFromPrev":"与上一幕的时空承接","enLighting":"10~16 words English lighting and color temperature specific to THIS single scene","image":"45~75字凝练中文具象分镜(严禁与前几幕重复同一道具/特效，零文字零套路，严禁赤脚)","enVisual":"32~48 words vivid English visual scene prompt unique to THIS scene (fresh props, sky-blue long hair if hero present, proper footwear, ZERO text)","motion":"20~32 words English camera & ambient motion"}, ...严格共${n}项]}`,
       ].filter(Boolean).join('\n');
-      const res = await fetch('https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', {
-        method: 'POST',
-        headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          model: 'qwen-plus-latest',
-          temperature: 0.78,
-          max_tokens: 6200,
-          enable_thinking: false,
-          messages: [
-            { role: 'system', content: '你是顶级动画电影总导演兼色彩美术总监，痛恨千篇一律的流水线模板，坚持“一歌一画风、一歌一色彩宇宙、一歌一专属分镜编排”，画面精致度与戏剧光影对标《琵琶曲》与顶级剧场版动画。只输出严格完整的 JSON 对象。' },
-            { role: 'user', content: ask },
-          ],
-        }),
-        signal: AbortSignal.timeout(110000),
-      });
-      if (res.ok) {
-        const j = await res.json();
-        let raw = String(j?.choices?.[0]?.message?.content || '').trim();
-        raw = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-        const s = raw.indexOf('{');
-        const e = raw.lastIndexOf('}');
-        if (s >= 0 && e > s) {
-          const parsed = JSON.parse(raw.slice(s, e + 1));
-          if (parsed && Array.isArray(parsed.scenes) && parsed.scenes.length >= Math.min(6, n)) {
-            const resolvedArch = resolveStyleArchetype(parsed.styleArchetype);
+      let parsed = null;
+      const llmCandidates = [
+        { model: 'qwen-plus-latest', timeoutMs: 240000 },
+        { model: 'qwen-turbo-latest', timeoutMs: 120000 },
+      ];
+      for (const cand of llmCandidates) {
+        try {
+          const res = await fetch('https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', {
+            method: 'POST',
+            headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+            body: JSON.stringify({
+              model: cand.model,
+              temperature: 0.78,
+              max_tokens: 6500,
+              enable_thinking: false,
+              response_format: { type: 'json_object' },
+              messages: [
+                { role: 'system', content: '你是顶级动画电影总导演兼色彩美术总监，痛恨千篇一律的流水线模板，坚持“一歌一画风、一歌一色彩宇宙、一歌一专属分镜编排”，画面精致度与戏剧光影对标《琵琶曲》与顶级剧场版动画。只输出严格完整的 JSON 对象。' },
+                { role: 'user', content: ask },
+              ],
+            }),
+            signal: AbortSignal.timeout(cand.timeoutMs),
+          });
+          if (!res.ok) {
+            log(`[mv-maker] 分镜导演 ${cand.model} HTTP ${res.status}，尝试备选模型…`);
+            continue;
+          }
+          const j = await res.json();
+          let raw = String(j?.choices?.[0]?.message?.content || '').trim();
+          raw = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+          const s = raw.indexOf('{');
+          const e = raw.lastIndexOf('}');
+          if (s >= 0 && e > s) {
+            const p0 = JSON.parse(raw.slice(s, e + 1));
+            if (p0 && Array.isArray(p0.scenes) && p0.scenes.length >= Math.min(6, n)) {
+              parsed = p0;
+              break;
+            }
+          }
+        } catch (errTry) {
+          log(`[mv-maker] 分镜导演 ${cand.model} 异常(${errTry.message})，切换重试…`);
+        }
+      }
+      if (parsed) {
+        const resolvedArch = resolveStyleArchetype(parsed.styleArchetype);
             if (resolvedArch) styleArch = resolvedArch;
             if (parsed.worldPhysics && WORLD_PHYSICS_RULES[parsed.worldPhysics]) {
               worldPhysicsRule = WORLD_PHYSICS_RULES[parsed.worldPhysics];
@@ -981,8 +1001,6 @@ export async function generateStoryboardScenes({
                 shotSpec: slot,
               };
             }).filter((x) => x.image);
-          }
-        }
       }
     } catch (e) {
       log(`[mv-maker] 歌曲专属分镜脚本生成回退电影摄影内置蓝图(${e.message})`);

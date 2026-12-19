@@ -67,11 +67,11 @@ const SHOT_GRAMMAR_LIBRARY = {
     shotKey: 'OUTRO_HERO',
     label: '电影余韵谢幕(50mm温柔中近景)',
     hasHero: true,
-    useFaceRef: true,
+    useFaceRef: false,
     allowFrontGaze: true,
     tailMode: 'none',
-    cnCameraRule: '50mm 电影谢幕中近景；主角位于画面偏左三分之一，沐浴在本曲独有的收尾天光/灯火氛围之中，前景点缀柔焦环境元素，双肩松弛微侧、自然闭唇微笑告别，不强塞鲸尾',
-    enCameraDirective: 'Tender 50mm theatrical epilogue medium close-up, character positioned gracefully off-center on the left third bathed in this song unique finale lighting, soft foreground atmospheric bokeh, relaxed closed-lip smile, no whale tail near face.',
+    cnCameraRule: '50mm 电影谢幕中近景；主角必须穿着与前 11 幕完全一致的本曲专属服装（严禁突然换回现代白衬衫！），位于画面偏左三分之一，沐浴在本曲独有的收尾天光/灯火氛围之中，前景点缀柔焦环境元素，双肩松弛微侧、自然闭唇微笑告别，不强塞鲸尾',
+    enCameraDirective: 'Tender 50mm theatrical epilogue medium close-up, character wearing the EXACT SAME song-specific outfit from the film (NEVER plain white T-shirt), positioned gracefully off-center on the left third bathed in this song unique finale lighting, soft foreground atmospheric bokeh, relaxed closed-lip smile, no whale tail near face.',
   },
   GRAND_ESTABLISH: {
     shotKey: 'GRAND_ESTABLISH',
@@ -539,6 +539,7 @@ async function callDraw16x9(prompt, {
   shotSpec = null,
   enStyleDirective = '',
   enPaletteLighting = '',
+  enOutfit = '',
   enSceneVisual = '',
   enWorldPhysics = '',
   fixDirective = '',
@@ -563,9 +564,12 @@ async function callDraw16x9(prompt, {
     const styleLine = enStyleDirective
       || STYLE_ARCHETYPES.shinkai_neon_rain.enStyleDirective;
     const heroIdentityEn = hasHero
-      ? (refImg
-        ? 'PROTAGONIST LOCK: inherit ONLY from Image 1 the cute anime girl face shape, vivid sapphire-blue eyes, long flowing sky-blue gradient hair with wispy bangs, and light-blue scalloped whale-fin ear accessories (DO NOT inherit Image 1 white shirt, neutral studio background, or stiff straight-ahead posture; transform art brushwork, dramatic lighting, pose, and outfit 100% into this film style!).'
-        : 'PROTAGONIST IDENTITY LOCK: strictly the SAME cute anime girl with long flowing sky-blue gradient hair, wispy bangs, sapphire-blue eyes, and light-blue scalloped whale-fin ear accessories (NEVER black hair, NEVER brown hair, NEVER twin clones).')
+      ? [
+        refImg
+          ? 'PROTAGONIST LOCK: inherit ONLY from Image 1 the cute anime girl face shape, vivid sapphire-blue eyes, long flowing sky-blue gradient hair with wispy bangs, and light-blue scalloped whale-fin ear accessories (DO NOT inherit Image 1 white shirt, neutral studio background, or stiff straight-ahead posture; transform art brushwork, dramatic lighting, pose, and outfit 100% into this film style!).'
+          : 'PROTAGONIST IDENTITY LOCK: strictly the SAME cute anime girl with long flowing sky-blue gradient hair, wispy bangs, sapphire-blue eyes, and light-blue scalloped whale-fin ear accessories (NEVER black hair, NEVER brown hair, NEVER twin clones).',
+        enOutfit ? `PROTAGONIST OUTFIT LOCK (consistent across all scenes, proper footwear, NEVER barefoot): ${enOutfit}.` : '',
+      ].filter(Boolean).join(' ')
       : 'PURE ENVIRONMENT / STILL-LIFE SHOT: strictly ZERO people and ZERO human faces in frame.';
     const agnesPrompt = [
       fixDirective ? `CRITICAL FIX REQUIREMENT: ${fixDirective}.` : '',
@@ -879,7 +883,7 @@ export async function generateStoryboardScenes({
         '5. 【Seedance 10秒运镜英文 motion】每幕配 22~38 词英文 motion，贴合该幕机位，明确 character never turns to camera (for non-#1/#12), strictly closed lips, rigid undeformed props。',
         '',
         '严格输出完整合法 JSON（严禁 markdown 代码块以外解释）：',
-        `{"styleArchetype":"${styleIdList}","worldPhysics":"grounded_modern|poetic_ancient|dream_fantasy","artStyle":"本曲专属画风的详细中文艺术描述","enPaletteLighting":"18~30 words English color-logic hierarchy and lighting mood unique to this song","palette":"本曲色彩分工与冷暖光影方案","outfit":"主角在本曲全片完全统一的精致服装造型(明确搭配海蓝长发与得体鞋袜/长裙)","motifKit":["意象1","意象2","意象3","意象4","意象5"],"continuityJourney":"起(1-3幕)...→承(4-6幕)...→转(7-9幕)...→合(10-12幕)...","storyArc":"一句话总结本曲独有世界观与情绪旅程","scenes":[{"shotType":"POSTER_HERO|GRAND_ESTABLISH|WORLD_TABLEAU|SCENERY_ARCHITECTURAL|SCENERY_ATMOSPHERE|LOW_HEROIC|WINDOW_THRESHOLD|SIDE_TRACKING|THREE_QUARTER_ACTION|EMOTIONAL_PROFILE|SILHOUETTE_LIGHT|OTS_VISTA|HIGH_DIAGONAL|CLIMAX_CENTERPIECE|OUTRO_HERO","timeOfDay":"时段","location":"地点","connectsFromPrev":"与上一幕的时空承接","image":"65~100字中文具象分镜(高精致度三层景深，零文字零套路)","enVisual":"35~60 words vivid English visual scene prompt for image generator (foreground/midground/background, lighting, materials, sky-blue long hair if hero present, ZERO text)","motion":"22~38 words English camera & ambient motion"}, ...严格共${n}项]}`,
+        `{"styleArchetype":"${styleIdList}","worldPhysics":"grounded_modern|poetic_ancient|dream_fantasy","artStyle":"本曲专属画风的详细中文艺术描述","enPaletteLighting":"18~30 words English color-logic hierarchy and lighting mood unique to this song","palette":"本曲色彩分工与冷暖光影方案","enOutfit":"15~25 words English exact outfit description including proper footwear (NEVER barefoot, NEVER plain white T-shirt unless specified)","outfit":"主角在本曲全片完全统一的精致服装造型(明确搭配海蓝长发与得体鞋袜/长裙，严禁赤脚)","motifKit":["意象1","意象2","意象3","意象4","意象5"],"continuityJourney":"起(1-3幕)...→承(4-6幕)...→转(7-9幕)...→合(10-12幕)...","storyArc":"一句话总结本曲独有世界观与情绪旅程","scenes":[{"shotType":"POSTER_HERO|GRAND_ESTABLISH|WORLD_TABLEAU|SCENERY_ARCHITECTURAL|SCENERY_ATMOSPHERE|LOW_HEROIC|WINDOW_THRESHOLD|SIDE_TRACKING|THREE_QUARTER_ACTION|EMOTIONAL_PROFILE|SILHOUETTE_LIGHT|OTS_VISTA|HIGH_DIAGONAL|CLIMAX_CENTERPIECE|OUTRO_HERO","timeOfDay":"时段","location":"地点","connectsFromPrev":"与上一幕的时空承接","image":"65~100字中文具象分镜(高精致度三层景深，零文字零套路，严禁赤脚)","enVisual":"35~60 words vivid English visual scene prompt for image generator (foreground/midground/background, lighting, materials, sky-blue long hair if hero present, proper footwear, ZERO text)","motion":"22~38 words English camera & ambient motion"}, ...严格共${n}项]}`,
       ].filter(Boolean).join('\n');
       const res = await fetch('https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', {
         method: 'POST',
@@ -916,6 +920,7 @@ export async function generateStoryboardScenes({
               artStyle: String(parsed.artStyle || styleArch.cnName).trim(),
               enStyleDirective: styleArch.enStyleDirective,
               enPaletteLighting: String(parsed.enPaletteLighting || '').trim(),
+              enOutfit: String(parsed.enOutfit || '').trim(),
               palette: String(parsed.palette || artBible.palette).trim(),
               outfit: String(parsed.outfit || artBible.outfit).trim(),
               motifKit: Array.isArray(parsed.motifKit) ? parsed.motifKit.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 8) : [],
@@ -1114,6 +1119,7 @@ export async function generateStoryboardScenes({
           shotSpec: slot,
           enStyleDirective: artBible.enStyleDirective || styleArch.enStyleDirective,
           enPaletteLighting: artBible.enPaletteLighting || '',
+          enOutfit: artBible.enOutfit || '',
           enSceneVisual: sc.enVisual || '',
           enWorldPhysics: worldPhysicsRule.enRule,
           fixDirective,

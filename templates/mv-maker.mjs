@@ -46,188 +46,296 @@ const BIG_FAT_FISH_DNA =
  *   - 具体场景、时代、建筑、静物、道具 100% 交给当前歌曲的歌词、季节、热梗与美术圣经自由原创；
  *   - 全片 12 幕仅第 1 幕封面与第 12 幕谢幕允许自然看镜头（<= 2 幕），其余 10 幕彻底解绑脸部 I2I 锁并严禁直视镜头！
  */
-const CINEMA_SHOT_SLOTS_12 = [
-  {
-    slot: 1,
+/**
+ * 动态电影摄影语法库（15 种去模板化机位原语，彻底取代旧版“所有歌套同一 12 格印章”的硬编码流水线！）：
+ *   - 第 1 幕封面主视觉与第 N 幕温暖谢幕允许自然看镜头（useFaceRef: true, allowFrontGaze: true）；
+ *   - 中间 10 幕不再锁死固定顺序、不再硬编码“第4幕右手摸小物 / 第6幕左90度闭眼 / 第7幕圆形阳台顶拍 / 第9幕挂风铃飞鸟 / 第10幕水坑倒影 / 第11幕向右跑”，
+ *     而是由总导演 LLM 根据每首歌的歌词情绪、节奏、时代与世界观，从 13 种高审美电影机位原语中自由编排专属镜头语言！
+ */
+const SHOT_GRAMMAR_LIBRARY = {
+  POSTER_HERO: {
     shotKey: 'POSTER_HERO',
-    label: '第1幕·封面主视觉(35mm中全景·三分法偏右)',
+    label: '封面主视觉(35mm中全景·电影海报构成)',
     hasHero: true,
     useFaceRef: true,
     allowFrontGaze: true,
     tailMode: 'natural_right',
-    cnCameraRule: '中全景 35mm 平视电影海报构图；主角位于画面右侧三分之一处温婉侧身回眸，左侧三分之一保留光线偏暗但景深饱满的环境前景遮挡（如阴影建筑檐角、树影枝叶或远景纵深）衬托极简封面标题；神情温柔松弛、闭唇微含淡笑',
-    enCameraDirective: 'Cinematic 35mm medium-wide anime film poster composition, character positioned on the RIGHT THIRD of the frame turning gently with a warm relaxed closed-lip smile; LEFT THIRD features darker atmospheric foreground architectural or foliage depth for title legibility; natural sky-blue whale tail curving subtly behind toward the right edge (NOT sticking out left).',
+    cnCameraRule: '35mm 剧场版电影海报中全景；主角位于画面右侧三分之一（或与环境形成剧场级黄金视觉平衡），另一侧保留色调沉稳、景深饱满的标志性场景层次以衬托封面标题；神情贴合本曲灵魂，闭唇含蓄自然',
+    enCameraDirective: 'Cinematic 35mm anime theatrical film poster medium-wide composition, character naturally integrated off-center on the right third with rich atmospheric foreground/midground depth on the left for balance, serene natural closed-lip expression.',
   },
-  {
-    slot: 2,
-    shotKey: 'EWS',
-    label: '第2幕·宏大世界观建立(24mm 45°航拍大远景·极小人物)',
-    hasHero: true,
-    useFaceRef: false,
-    allowFrontGaze: false,
-    tailMode: 'subtle_tiny',
-    cnCameraRule: '高机位 45° 航拍大远景（24mm 广角宏阔俯拍）；主角仅占画面约 10%~15% 的极小背影或侧影，正沿着本曲世界中的道路/长桥/坡道/海岸或林荫道向远方前行，完全背对或侧对镜头、绝不看镜头！用大面积壮丽地形与对角引导线建立空间宏大感',
-    enCameraDirective: 'EXTREME WIDE BIRD-S-EYE AERIAL ESTABLISHING SHOT (24mm wide-angle lens, high 45-degree downward camera angle), vast panoramic landscape native to this song where the tiny distant anime girl figure occupies ONLY 10-15% of the frame walking away along a diagonal path or structure, facing AWAY from camera, candid unposed, NOT looking at camera.',
-  },
-  {
-    slot: 3,
-    shotKey: 'SCENERY',
-    label: '第3幕·低机位贴地/贴水纯空镜(50mm·无人物)',
-    hasHero: false,
-    useFaceRef: false,
-    allowFrontGaze: false,
-    tailMode: 'none',
-    cnCameraRule: '纯环境氛围空镜（严禁出现任何人物）；低机位 50mm 贴近地面/草尖/水面/石阶拍摄，前景大面积柔焦虚化（随风晃动的花草/落叶/水花/光斑），中远景展现本曲独有的季节光影与空气感（严禁套用室内看窗外老套路）',
-    enCameraDirective: 'PURE OUTDOOR ENVIRONMENTAL SCENERY SHOT with ZERO people in frame, low ground-level or water-surface camera height (50mm lens), rich blurred foreground natural elements leading to luminous midground textures and atmospheric depth native to this song.',
-  },
-  {
-    slot: 4,
-    shotKey: 'INSERT',
-    label: '第4幕·手部与物象微距插镜(100mm极浅景深·不露脸)',
-    hasHero: false,
-    useFaceRef: false,
-    allowFrontGaze: false,
-    tailMode: 'none',
-    cnCameraRule: '京阿尼式电影局部微距特写 INSERT（100mm 极致浅景深奶油虚化，画面中绝对不出现人脸与全身！）；只特写主角一只纤细优雅的手与本曲衣袖，与本首歌独有的关键小物/自然元素产生触碰互动（如接住花瓣/雪花/雨滴、轻触草尖/丝带/风铃/车票/发饰等），背景化作绚丽柔焦散景',
-    enCameraDirective: 'EXTREME MACRO CLOSE-UP INSERT SHOT (100mm lens, ultra-shallow depth of field, creamy luminous bokeh), STRICTLY NO FACE AND NO FULL BODY IN FRAME: focus intimately ONLY on a graceful anime girl hand and song-specific sleeve interacting tactfully with a poetic object or natural element from this song.',
-  },
-  {
-    slot: 5,
-    shotKey: 'FRAME_IN_FRAME',
-    label: '第5幕·前景遮挡框中框偷拍感(50mm·偏左低头专注)',
-    hasHero: true,
-    useFaceRef: false,
-    allowFrontGaze: false,
-    tailMode: 'natural_behind',
-    cnCameraRule: '前景遮挡「框中框」构图（50mm 平视透过本曲世界自然存在的前景框景——如拱门、花枝、廊柱、车站玻璃、树冠枝桠或垂帘——向内自然窥视）；主角位于画面左侧三分之一，侧身静坐或缓步，低头专注忙于眼前自然小事，完全不察觉镜头、绝不看镜头！',
-    enCameraDirective: 'FRAME-WITHIN-FRAME candid cinematic shot (50mm lens) shooting THROUGH softly blurred natural foreground framing elements native to this song; the sky-blue haired anime girl is positioned off-center on the LEFT THIRD in natural three-quarter side view, looking DOWN absorbed in a candid moment, completely unaware of camera, NEVER looking at camera.',
-  },
-  {
-    slot: 6,
-    shotKey: 'PROFILE',
-    label: '第6幕·纯90°逆光正侧颜情绪近景(85mm·朝右望画外/轻闭眼)',
-    hasHero: true,
-    useFaceRef: false,
-    allowFrontGaze: false,
-    tailMode: 'none',
-    cnCameraRule: '纯 90° 水平正侧颜中近景（85mm 长焦浅景深逆光发丝轮廓光）；主角位于画面左侧三分之一、脸部严格朝向正右方（右侧留出大片呼吸感视线空间 lead room），轻闭双眼感受微风或水平望向画外远方，严禁转头看镜头！画面绝不出现鲸尾',
-    enCameraDirective: 'STRICT 90-DEGREE PURE HORIZONTAL SIDE-PROFILE medium close-up (85mm telephoto shallow DOF, warm luminous rim backlight on flowing hair edges), positioned on the LEFT THIRD facing strictly RIGHT with generous right-side lead room; eyes gently closed peacefully or gazing far off-frame right into the wind, STRICTLY NOT looking at camera, NO whale tail in frame.',
-  },
-  {
-    slot: 7,
-    shotKey: 'TOP_DOWN',
-    label: '第7幕·垂直90°上帝视角顶拍(28mm·几何平面美学)',
-    hasHero: true,
-    useFaceRef: false,
-    allowFrontGaze: false,
-    tailMode: 'subtle_tiny',
-    cnCameraRule: '垂直 90° 正上方上帝视角顶拍（TOP-DOWN 28mm 俯视，绝不露正脸！）；从高空垂直正下方俯拍主角行进在本曲独有场景中的几何构图（如屋顶/斑马线/花径/拱桥/海岸/雪地/扁舟/伞影/长影与落瓣涟漪），强平面构成美感',
-    enCameraDirective: 'EXTREME 90-DEGREE STRAIGHT TOP-DOWN VERTICAL OVERHEAD SHOT looking straight down from directly above (28mm lens), NO FRONT FACE VISIBLE: striking overhead geometric composition of the sky-blue haired girl moving through an iconic surface or path native to this song.',
-  },
-  {
-    slot: 8,
-    shotKey: 'OTS',
-    label: '第8幕·过肩第一人称沉浸视角(35mm OTS·共享宏景)',
-    hasHero: true,
-    useFaceRef: false,
-    allowFrontGaze: false,
-    tailMode: 'none',
-    cnCameraRule: '经典电影过肩镜头 OTS（35mm 深景深）；摄影机架在主角左后肩外侧——画面左下前景仅露虚化的飘逸海蓝长发背面、一只小鲸鳍耳轮廓与半边背肩（绝不露正脸），焦点清晰落在前方本曲最具代表性的开阔远景奇观，让观众与她共享同一片视野',
-    enCameraDirective: 'CINEMATIC OVER-THE-SHOULDER (OTS) SHOT (35mm lens): camera placed closely behind the anime girl left back shoulder in soft foreground blur (showing ONLY the back of her flowing sky-blue hair, side of one light-blue whale-fin ear, and shoulder on the left edge, FACE NOT VISIBLE), focused crisply forward onto an expansive breathtaking vista native to this song.',
-  },
-  {
-    slot: 9,
-    shotKey: 'SCENERY',
-    label: '第9幕·仰角天空/户外诗意风物纯空镜(35mm/85mm·绝不画室内茶杯木窗！)',
-    hasHero: false,
-    useFaceRef: false,
-    allowFrontGaze: false,
-    tailMode: 'none',
-    cnCameraRule: '纯户外风物/建筑或天际光影空镜（严禁出现任何人物！且绝对禁止再画“室内木桌+热茶+台灯+从木窗往外看”这种用烂的固定老套路！）；必须原创一个本首歌独有的惊艳户外空镜——例如低仰角穿过摇曳风铃与花枝望向云霞飞鸟、或夕阳下摇晃的风筝/红绸/路灯/海浪/铁道/古阁檐角特写，光影戏剧感极强',
-    enCameraDirective: 'ORIGINAL OUTDOOR POETIC SCENERY OR ARCHITECTURAL DETAIL SHOT with ZERO people in frame (35mm or 85mm dramatic golden/blue-hour lighting): STRICTLY FORBIDDEN to depict an indoor wooden desk, teacup, tea steam, brass lamp, or looking out a wooden lattice window! Show a fresh outdoor motif unique to this song (such as swaying wind chimes under glowing eaves, drifting kites/ribbons against twilight clouds, sunlit blossoms against sky, or dramatic outdoor landmark detail).',
-  },
-  {
-    slot: 10,
-    shotKey: 'REFLECTION',
-    label: '第10幕·180°纯背影逆光剪影与镜面水影(28mm宽景·绝不转头)',
-    hasHero: true,
-    useFaceRef: false,
-    allowFrontGaze: false,
-    tailMode: 'natural_back',
-    cnCameraRule: '28mm 广角低地平线镜面水影/逆光剪影宽景；主角必须【180° 完全背对镜头】（镜头只能看到她的后脑长发、肩背与衣摆背面，绝对不能露出任何五官或正脸！），面向壮阔天际霞光/星海/远方灯火站立，身影与天空光影在下方镜面水面或湿润地面构成惊艳对称倒影',
-    enCameraDirective: 'DRAMATIC WIDE 180-DEGREE STRICT REAR BACK-VIEW SILHOUETTE & MIRROR-REFLECTION SHOT (28mm wide lens): character stands completely facing 180 DEGREES AWAY from camera so ONLY the back of her long flowing sky-blue hair, back of shoulders, and flowing outfit are visible (STRICTLY ZERO FACIAL FEATURES, NEVER facing forward or turning head), her rear silhouette and glowing sky mirrored symmetrically on still glassy water or rain-slick surface below.',
-  },
-  {
-    slot: 11,
-    shotKey: 'CLIMAX_WIDE',
-    label: '第11幕·情绪高潮动态全景·纯主角自由释放(35mm·绝不硬塞怪宠/分身)',
-    hasHero: true,
-    useFaceRef: false,
-    allowFrontGaze: false,
-    tailMode: 'natural_varied',
-    cnCameraRule: '情绪高潮 35mm 动态全景镜头！默认【全画面严格只有主角 1 位少女】，在连续时空旅程的放晴/破晓/高潮终点自然奔跑、转身或迎风仰望壮阔光影与天际（衣袂与长发随风飞扬，侧颜/斜背自然舒展，绝不直视镜头！）。严禁硬塞鲸鱼在马路/桥面/陆地上跑，严禁画双脚站立像蓝精灵一样的蓝色人形小怪物，严禁出现两个克隆双胞胎女孩！（仅当曲目明确含《我俩天下第一好》等双人热梗时才可安排合理人物同框）',
-    enCameraDirective: 'DYNAMIC EMOTIONAL CLIMAX WIDE SHOT (35mm lens, sweeping diagonal joyful motion energy): STRICTLY ONLY ONE HUMAN ANIME GIRL in the entire frame (ZERO twin clones, ZERO bipedal blue Smurf/blob monsters, ZERO whales walking or floating on roads/land!); candid natural peak moment as she strides or turns freely in sweeping golden light, breeze, or swirling petals/sea-spray at the climax of her journey, gazing toward the horizon or sky — strictly NOT staring at camera.',
-  },
-  {
-    slot: 12,
+  OUTRO_HERO: {
     shotKey: 'OUTRO_HERO',
-    label: '第12幕·温暖治愈电影谢幕(50mm中近景偏左·柔和柔焦)',
+    label: '电影余韵谢幕(50mm温柔中近景)',
     hasHero: true,
     useFaceRef: true,
     allowFrontGaze: true,
     tailMode: 'none',
-    cnCameraRule: '温暖治愈电影收尾中近景（50mm 柔和晨光/暮霞逆光虚化）；主角位于画面略偏左三分之一（与第 1 幕偏右形成头尾镜像呼应），前景点缀柔和虚焦的自然元素，人物双肩松弛微侧、轻柔转眸展露全片最松弛温暖的闭唇甜笑，不刻意塞入鲸尾',
-    enCameraDirective: 'WARM HEALING CINEMATIC EPILOGUE medium close-up (50mm lens, soft golden light and delicate out-of-focus foreground bokeh native to this song), character positioned gently off-center on the LEFT THIRD (mirroring the opening shot) with relaxed shoulders and a tender serene joyful closed-lip smile, warm breeze lifting strands of sky-blue hair, NO whale tail photobombing near the face.',
+    cnCameraRule: '50mm 电影谢幕中近景；主角位于画面偏左三分之一，沐浴在本曲独有的收尾天光/灯火氛围之中，前景点缀柔焦环境元素，双肩松弛微侧、自然闭唇微笑告别，不强塞鲸尾',
+    enCameraDirective: 'Tender 50mm theatrical epilogue medium close-up, character positioned gracefully off-center on the left third bathed in this song unique finale lighting, soft foreground atmospheric bokeh, relaxed closed-lip smile, no whale tail near face.',
   },
+  GRAND_ESTABLISH: {
+    shotKey: 'GRAND_ESTABLISH',
+    label: '宏阔世界建立大远景(24mm广角)',
+    hasHero: true,
+    useFaceRef: false,
+    allowFrontGaze: false,
+    tailMode: 'subtle_tiny',
+    cnCameraRule: '24mm 广角电影大远景；用极具冲击力的标志性建筑/地标/山海/城景/戏台全景建立本曲独有世界观，海蓝长发主角仅占画面约 10%~15% 自然融入宏阔空间之中，完全沉浸、绝不看镜头',
+    enCameraDirective: 'Vast 24mm wide-angle establishing film shot showcasing breathtaking song-specific architecture or landscape scale, with the tiny distant sky-blue haired anime girl naturally woven into the grand environment, completely candid and NOT looking at camera.',
+  },
+  WORLD_TABLEAU: {
+    shotKey: 'WORLD_TABLEAU',
+    label: '三层景深叙事全景(35mm经典剧照)',
+    hasHero: true,
+    useFaceRef: false,
+    allowFrontGaze: false,
+    tailMode: 'natural_behind',
+    cnCameraRule: '35mm 高精度剧场版叙事全景（对标《琵琶曲》江南月夜亭桥级构图张力！）；前景/中景/远景三层华丽层次饱满，主角偏置一侧自然融入当下活动与光影中，绝不僵硬居中摆拍、绝不看镜头',
+    enCameraDirective: 'Lush 35mm theatrical narrative wide-medium tableau with rich three-layer foreground, midground, and background storytelling detail; sky-blue haired anime girl candidly absorbed in her world off-center, NEVER staring at camera.',
+  },
+  SCENERY_ARCHITECTURAL: {
+    shotKey: 'SCENERY_ARCHITECTURAL',
+    label: '纯建筑/天际奇观空镜(无人物)',
+    hasHero: false,
+    useFaceRef: false,
+    allowFrontGaze: false,
+    tailMode: 'none',
+    cnCameraRule: '纯宏大建筑/地标/天象电影空镜（严禁出现任何人物！严禁画挂风铃配飞鸟的老模板！）；聚焦本曲最具灵魂的地标、宫檐巨月、海滨电车高架、雨夜拱廊、朱红古戏楼或破晓云海天光，色彩对比强烈如壁纸级剧照',
+    enCameraDirective: 'Breathtaking pure architectural or sky-spectacle cinema still with ZERO people in frame; iconic song-native landmark, dramatic light-and-shadow contrast, lush multi-layered painterly depth (strictly NO generic hanging wind chimes/bells).',
+  },
+  SCENERY_ATMOSPHERE: {
+    shotKey: 'SCENERY_ATMOSPHERE',
+    label: '纯环境氛围/诗意静物空镜(无人物)',
+    hasHero: false,
+    useFaceRef: false,
+    allowFrontGaze: false,
+    tailMode: 'none',
+    cnCameraRule: '纯叙事氛围静物/环境细部空镜（严禁出现任何人物！严禁室内木桌茶杯台灯看木窗老套路！）；以 50mm/85mm 丰富景深呈现本曲独有的故事遗物与光影痕迹（如夜车座位上的旧车票与窗外流光、戏台后台烛火与红绸头面、单车藤篮里的汽水与草帽等）',
+    enCameraDirective: 'Atmospheric poetic still-life or environmental detail cinema shot (50mm/85mm shallow depth of field) with ZERO people in frame; authentic song-specific storytelling props and rich atmospheric light (strictly NO indoor wooden tea desk by window cliché).',
+  },
+  LOW_HEROIC: {
+    shotKey: 'LOW_HEROIC',
+    label: '低机位仰拍戏剧张力(28mm)',
+    hasHero: true,
+    useFaceRef: false,
+    allowFrontGaze: false,
+    tailMode: 'natural_varied',
+    cnCameraRule: '28mm 低机位微仰拍（健康礼貌构图，严禁裙底低角！）；以高耸戏台帷幕、盛夏积雨云塔、破晓万丈霞光或古城飞檐为宏大背景，衬托海蓝长发主角抬头远望或迎风而立的强烈电影感染力，绝不看镜头',
+    enCameraDirective: 'Dramatic respectful low-angle 28mm cinema shot emphasizing towering architecture, billowing sky clouds, or stage drapery above the sky-blue haired anime girl gazing upward or outward (strictly modest full-length framing, NEVER looking at camera).',
+  },
+  WINDOW_THRESHOLD: {
+    shotKey: 'WINDOW_THRESHOLD',
+    label: '门廊/车窗/帷幕光影边界(50mm)',
+    hasHero: true,
+    useFaceRef: false,
+    allowFrontGaze: false,
+    tailMode: 'natural_behind',
+    cnCameraRule: '50mm 电影空间边界构图；借助本曲世界真实的门廊、列车车窗、朱红戏台垂幕、暖光咖啡馆玻璃或雨檐光影明暗分割画面，海蓝长发主角处于室内外/冷暖光交界处静静望向画外或专注眼前，不看镜头',
+    enCameraDirective: 'Intimate 50mm architectural threshold framing using a song-native train window, crimson stage curtain, glowing cafe doorway, or sunlit corridor to split warm and cool light; sky-blue haired anime girl candidly looking outward, NOT at camera.',
+  },
+  SIDE_TRACKING: {
+    shotKey: 'SIDE_TRACKING',
+    label: '横向电影跟拍中景(35mm)',
+    hasHero: true,
+    useFaceRef: false,
+    allowFrontGaze: false,
+    tailMode: 'natural_varied',
+    cnCameraRule: '35mm 横向平行跟拍镜头；捕捉海蓝长发主角在真实生活/剧情动线中的自然瞬间（如靠窗乘车、沿海岸推单车漫步、穿过红灯笼长廊或走过雪夜长街，左右朝向自由变化），景深层次丰富，不看镜头',
+    enCameraDirective: 'Fluid 35mm lateral tracking cinema shot capturing the sky-blue haired anime girl in a candid everyday or dramatic journey moment with rich layered parallax background, natural unposed posture, NEVER looking at camera.',
+  },
+  THREE_QUARTER_ACTION: {
+    shotKey: 'THREE_QUARTER_ACTION',
+    label: '四分之三身自然动作叙事(50mm)',
+    hasHero: true,
+    useFaceRef: false,
+    allowFrontGaze: false,
+    tailMode: 'natural_behind',
+    cnCameraRule: '50mm 中景自然动作叙事镜头；以四分之三侧身角度捕捉海蓝长发主角与本曲标志性元素互动的生动片刻（如拂动红水袖、伸手接雪/接花、翻看旅行地图、点燃夏夜仙女棒、轻扶栏杆望远），自然生动、绝不看镜头',
+    enCameraDirective: 'Expressive 50mm three-quarter medium narrative shot capturing the sky-blue haired anime girl naturally interacting with a signature element of this song in vivid atmospheric lighting, candid unposed, strictly NOT looking at camera.',
+  },
+  EMOTIONAL_PROFILE: {
+    shotKey: 'EMOTIONAL_PROFILE',
+    label: '电影情绪侧颜特写(85mm浅景深)',
+    hasHero: true,
+    useFaceRef: false,
+    allowFrontGaze: false,
+    tailMode: 'none',
+    cnCameraRule: '85mm 浅景深电影情绪侧颜近景（朝左或朝右自由决定，可睁眼凝望光影/雨景/灯火，也可轻闭眼感受微风，严禁千篇一律固定左朝右闭眼！）；极强冷暖光影轮廓勾勒海蓝发丝与眼神情绪，绝不看镜头、不画鲸尾',
+    enCameraDirective: 'Poetic 85mm shallow-DOF emotional side-profile close-up with striking rim lighting on flowing sky-blue hair, gazing thoughtfully off-frame toward the song luminous atmosphere (left or right orientation freely chosen, NOT looking at camera, NO whale tail).',
+  },
+  SILHOUETTE_LIGHT: {
+    shotKey: 'SILHOUETTE_LIGHT',
+    label: '强明暗逆光剪影宽景(28mm)',
+    hasHero: true,
+    useFaceRef: false,
+    allowFrontGaze: false,
+    tailMode: 'natural_back',
+    cnCameraRule: '28mm 强戏剧反差逆光剪影构图；海蓝长发主角完全背对或侧背对镜头（绝不露正脸），直面巨型满月、漫天烽火霞光、破晓万丈云瀑、夏夜烟花海天或车站暖光灯海（严禁千篇一律画成“平地水坑对称倒影”！），轮廓光极具震撼力',
+    enCameraDirective: 'High-contrast 28mm dramatic backlit silhouette wide shot; sky-blue haired anime girl facing completely AWAY from camera against a monumental luminous backdrop unique to this song (giant moon, golden dawn storm, opera firelight, harbor twilight — NOT a generic symmetrical concrete puddle mirror).',
+  },
+  OTS_VISTA: {
+    shotKey: 'OTS_VISTA',
+    label: '过肩共享远景视角(35mm OTS)',
+    hasHero: true,
+    useFaceRef: false,
+    allowFrontGaze: false,
+    tailMode: 'none',
+    cnCameraRule: '35mm 电影过肩镜头 OTS（左肩或右肩自由切换）；前景一侧仅露柔和虚化的海蓝长发背影、一只天蓝小鲸鳍耳与肩线（绝不露正脸、不画鲸尾），焦点清晰落在前方震撼的本曲专属宏景奇观',
+    enCameraDirective: 'Immersive 35mm over-the-shoulder shot from behind the sky-blue haired anime girl blurred hair, light-blue whale-fin ear silhouette, and shoulder (NO face visible, NO whale tail), focused sharply onto an extraordinary song-native vista ahead.',
+  },
+  HIGH_DIAGONAL: {
+    shotKey: 'HIGH_DIAGONAL',
+    label: '45°高位斜俯拍空间几何(28mm)',
+    hasHero: true,
+    useFaceRef: false,
+    allowFrontGaze: false,
+    tailMode: 'subtle_tiny',
+    cnCameraRule: '28mm 45° 高机位斜角俯拍（绝对禁止画成“90°正顶拍圆形水泥观景台”！）；借由斜坡电车街、江南拱桥流水、戏台雕花回廊、雨夜斑马线或山海盘道构建凌厉对角空间构图，海蓝长发主角自然穿梭其间，不看镜头',
+    enCameraDirective: 'Dynamic 28mm 45-degree high-angle diagonal composition over iconic song-native architecture, coastal slope, bridge, or theatrical hall (STRICTLY FORBIDDEN to draw a circular concrete observation platform from straight top-down!), sky-blue haired anime girl candidly in motion below, NOT looking at camera.',
+  },
+  CLIMAX_CENTERPIECE: {
+    shotKey: 'CLIMAX_CENTERPIECE',
+    label: '全片情绪爆发核心奇观(35mm高潮名场面)',
+    hasHero: true,
+    useFaceRef: false,
+    allowFrontGaze: false,
+    tailMode: 'natural_varied',
+    cnCameraRule: '35mm 全片最高情绪张力核心名场面（严禁千篇一律画“女孩从左往右奔跑”！必须紧扣本曲最高潮意象定制独一无二的剧场级大场面——如风雪戏台红袖翻飞火光漫天、万道破晓金光刺穿云海、海滨夏夜烟火仙女棒绽放、蓝调海港灯塔长风等）；全画面严格只有主角 1 位海蓝长发少女，绝不看镜头',
+    enCameraDirective: 'Monumental 35mm emotional climax centerpiece masterpiece tailored strictly to this song peak lyric moment (NOT a generic sideways running pose!); ONLY ONE sky-blue haired anime girl immersed in breathtaking light, weather, and motion energy, completely candid and NOT looking at camera.',
+  },
+};
+
+const MID_SHOT_KEYS = [
+  'GRAND_ESTABLISH',
+  'WORLD_TABLEAU',
+  'SCENERY_ARCHITECTURAL',
+  'SCENERY_ATMOSPHERE',
+  'LOW_HEROIC',
+  'WINDOW_THRESHOLD',
+  'SIDE_TRACKING',
+  'THREE_QUARTER_ACTION',
+  'EMOTIONAL_PROFILE',
+  'SILHOUETTE_LIGHT',
+  'OTS_VISTA',
+  'HIGH_DIAGONAL',
+  'CLIMAX_CENTERPIECE',
 ];
 
-function getCinemaSlotsForCount(n) {
-  const k = Math.max(3, Math.min(12, Number(n) || 12));
-  if (k === 12) return CINEMA_SHOT_SLOTS_12;
-  // 按比例抽取保留首尾封面/谢幕 + 航拍/特写/框景/侧颜/顶拍/过肩/倒影/高潮的最大多样性组合
-  const pickedIdx = new Set([0, CINEMA_SHOT_SLOTS_12.length - 1]);
-  for (let i = 1; i < k - 1; i++) {
-    pickedIdx.add(Math.round((i * (CINEMA_SHOT_SLOTS_12.length - 2)) / (k - 1)));
+function hashStringSeed(str = '') {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
   }
-  return [...pickedIdx].sort((a, b) => a - b).slice(0, k).map((idx, pos) => ({
-    ...CINEMA_SHOT_SLOTS_12[idx],
-    slot: pos + 1,
+  return Math.abs(h >>> 0);
+}
+
+/** 按歌名哈希生成去重复的默认动态机位序列（供 LLM 缺省或局部不合规时兜底，绝不让不同歌套同一 12 格顺序！） */
+function getCinemaSlotsForCount(n, seedTitle = '') {
+  const k = Math.max(3, Math.min(12, Number(n) || 12));
+  const seed = hashStringSeed(String(seedTitle || 'default'));
+  const pool = [...MID_SHOT_KEYS];
+  // 按歌名确定性 Fisher-Yates 洗牌，确保每首歌默认机位节奏都不相同，同时保证包含至少 2 幕纯空镜与高潮幕
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = (seed + i * 2654435761) % (i + 1);
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  const midCount = Math.max(1, k - 2);
+  const chosenMid = [];
+  // 确保必选至少 1 个建筑空镜 + 1 个氛围空镜 + 1 个高潮核心幕（按歌名放在不同位置！）
+  const mustHave = ['SCENERY_ARCHITECTURAL', 'SCENERY_ATMOSPHERE', 'CLIMAX_CENTERPIECE'];
+  for (const key of mustHave) {
+    if (chosenMid.length < midCount) chosenMid.push(key);
+  }
+  for (const key of pool) {
+    if (chosenMid.length >= midCount) break;
+    if (!chosenMid.includes(key)) chosenMid.push(key);
+  }
+  // 将高潮核心幕放到后半程（倒数第 2~3 位），其余中段按歌名洗牌排布
+  const nonClimax = chosenMid.filter((x) => x !== 'CLIMAX_CENTERPIECE');
+  for (let i = nonClimax.length - 1; i > 0; i--) {
+    const j = (seed * 3 + i * 97) % (i + 1);
+    [nonClimax[i], nonClimax[j]] = [nonClimax[j], nonClimax[i]];
+  }
+  if (chosenMid.includes('CLIMAX_CENTERPIECE')) {
+    const insertAt = Math.max(0, nonClimax.length - 1 - (seed % 2));
+    nonClimax.splice(insertAt, 0, 'CLIMAX_CENTERPIECE');
+  }
+  const fullKeys = ['POSTER_HERO', ...nonClimax.slice(0, midCount), 'OUTRO_HERO'].slice(0, k);
+  return fullKeys.map((key, idx) => ({
+    ...(SHOT_GRAMMAR_LIBRARY[key] || SHOT_GRAMMAR_LIBRARY.WORLD_TABLEAU),
+    slot: idx + 1,
   }));
 }
 
-// 6 套剧场级动态画风基调库（按每首歌歌词意象与热梗自动择风，彻底告别所有歌千篇一律套同一画风！）
+// 兼容旧引用（封面默认使用 POSTER_HERO）
+const CINEMA_SHOT_SLOTS_12 = getCinemaSlotsForCount(12, 'classic');
+
+// 8 套视觉质感与色彩逻辑泾渭分明的剧场级画风基调库（对标《琵琶曲》高对比华丽精细度，彻底消灭“所有歌都是同一种淡彩白昼画风”！）
 const STYLE_ARCHETYPES = {
+  guofeng_jewel_opera: {
+    id: 'guofeng_jewel_opera',
+    cnName: '《琵琶曲》黄金美学升级版 · 东方夜色朱砂金箔国漫重彩（深邃夜色×暖金灯火×朱砂红绸强戏剧对比）',
+    enStyleDirective: 'MASTERPIECE 2D Chinese classical theatrical anime film still (luxurious guoman fine cel illustration like high-budget moonlit Tang/Ming opera animation), ultra-crisp delicate black ink lineart, dramatic high-contrast jewel-tone lighting: deep velvet midnight indigo and cold snowy ink-slate shadows violently contrasted against blazing cinnabar-vermilion lacquer curtains, glowing warm amber lantern and candlelight, luminous gold-leaf embroidery and floating golden sparks, hyper-detailed ornate carved eaves and flowing silk drapery, zero washed-out daylight beige, full-bleed 16:9 widescreen.',
+    narrativeArcGuide: '适合史诗国风/戏腔/古风夜色曲目：不要走平淡晨雾散步！以深邃雪夜/红烛古戏台/朱漆宫檐与暖金灯火起势 → 戏台后台与漫天风雪/红绸水袖情绪升温 → 烽火赤金映雪或巨月照古城的极致明暗冲突 → 漫天星火/飞雪初霁的凄美东方余韵。',
+  },
+  citypop_summer_cel: {
+    id: 'citypop_summer_cel',
+    cnName: '90年代日系海滨复古赛璐璐 · 晴空薄荷×柠檬珊瑚夏日剧场版（明亮通透、高饱和阳光质感、零阴郁灰雾）',
+    enStyleDirective: 'VIBRANT 1990s retro Japanese summer theatrical cel-animation film still (inspired by Hiroshi Nagai and classic seaside anime cinema), crisp hand-inked dark contours with clean bold cel-shaded shadow shapes, luminous azure-turquoise summer sky, dazzling sunlit white coastal plaster walls, sparkling emerald-cobalt ocean highlights, cheerful nostalgic coral-red, lemon-yellow, and soda-mint pop accents, crystal-clear crisp summer air with zero gloomy mist or muddy brown wash, full-bleed 16:9 widescreen.',
+    narrativeArcGuide: '适合甜美轻快/夏日海滨/青春恋爱曲目：不要走悲伤灰雾破晓！以盛夏碧海蓝天与老式海滨电车/坡道开场 → 午后冰镇汽水小店、树荫蝉鸣与海岸单车同行 → 绚丽蜜桃橘黄海边落日与旋转木马/海堤笑意 → 温暖夏夜手持仙女棒或海滨灯串的甜蜜心动余韵。',
+  },
+  wongkarwai_analog_film: {
+    id: 'wongkarwai_analog_film',
+    cnName: '35mm复古胶片文艺公路电影 · 靛蓝雨夜×暖琥珀灯影手账美学（CineStill 800T 强冷暖电影感）',
+    enStyleDirective: 'MOODY 35mm analog film theatrical anime still (CineStill 800T and Kodak Portra cinematic color grading), fine organic 35mm film grain, subtle dreamy amber halation glow around practical tungsten lamps, striking warm-vs-cool cinema contrast: deep melancholic teal-indigo twilight and glistening rain-streaked glass contrasted against rich warm amber train compartments, brass cafe lamps, worn paper textures, and intimate European/coastal travel photography framing, full-bleed 16:9 widescreen.',
+    narrativeArcGuide: '适合旅行/文艺/淡淡怅惘/怀旧情歌：拒绝单调阳光草坡！以微雨黄昏的站台/候车室启程 → 暖黄灯光的夜行绿皮火车车厢与窗外流动城市光斑 → 清冷蓝调的异国雨后街角咖啡馆、旧明信片与海岸微风 → 暮蓝海港灯塔或渐远列车的诗意告别余韵。',
+  },
+  kyoto_astral_radiance: {
+    id: 'kyoto_astral_radiance',
+    cnName: '京阿尼×紫罗兰永恒花园 · 史诗云海鎏金光瀑剧场版（华丽通透光影、深蓝星云裂开万道液态金光）',
+    enStyleDirective: 'BREATHTAKING high-budget Kyoto Animation theatrical anime masterpiece still (Violet Evergarden prestige luminous rendering), razor-fine delicate linework, translucent jewel-like atmospheric lighting, monumental deep sapphire-violet storm clouds and starry twilight parting into dazzling liquid-gold cathedral god-rays, iridescent sunlit hair rims, sparkling windborne light motes and luminous air perspective, soaring monumental vertical depth, full-bleed 16:9 widescreen.',
+    narrativeArcGuide: '适合励志/成长/辽阔飞翔/高音史诗曲目：不要画土气灰暗水泥墙！以深邃蓝紫星夜天台/微暗风暴云层蓄力 → 远天第一线裂云金光与逆风微光萌动 → 冲破云层的万丈液态鎏金光瀑、漫天发光羽尘与云海奇观 → 晴朗蔚蓝高空与满目星辉的壮阔释然。',
+  },
+  ghibli_pastoral_gouache: {
+    id: 'ghibli_pastoral_gouache',
+    cnName: '吉卜力田园手绘水粉动画（Kazuo Oga 厚实手绘水粉云海、翡翠山坡与红瓦乡野）',
+    enStyleDirective: 'LUSH traditional hand-painted Studio Ghibli poster-color gouache theatrical film still (Kazuo Oga painterly landscape mastery), expressive opaque watercolor and gouache brushwork on towering sunlit summer cumulus clouds, sweeping emerald grass slopes, rustic red-tile country roofs, warm golden-green sunlit leaves, fine expressive hand-drawn ink character lines, rich painterly texture, full-bleed 16:9 widescreen.',
+    narrativeArcGuide: '适合田园/风/青春奔跑/山野怀旧曲目：围绕盛夏风车山坡、乡野小站、翻涌云海与晚风草浪展开，从清爽晨风起步 → 烈日绿坡与云影驰骋 → 金紫暮霞山巅大风起 → 晚风微凉的温柔成长回眸。',
+  },
   chinese_ink_gongbi: {
     id: 'chinese_ink_gongbi',
-    cnName: '中国古典工笔重彩×水墨青绿动画（大鱼海棠/东方神话美学）',
-    enStyleDirective: '2D Chinese mythic theatrical animation film still (inspired by Big Fish & Begonia and classical Chinese gongbi ink-wash & mineral pigments), delicate dark calligraphic ink contours, luminous mineral turquoise-indigo, warm cinnabar-crimson and gold washes, flowing cloud-sea mist, lush multi-layered painterly depth, full-bleed 16:9 widescreen.',
+    cnName: '东方神话青绿工笔×水墨重彩动画（大鱼海棠美学·石青石绿×朱砂海棠×海天奇观）',
+    enStyleDirective: 'EXQUISITE 2D Chinese mythic theatrical animation film still (inspired by Big Fish & Begonia and Tang-Song mineral pigment gongbi ink painting), delicate calligraphic dark ink contours, luminous mineral azurite-turquoise, jade green, warm cinnabar-vermilion and antique gold washes, swirling sacred clouds, luminous bioluminescent water reflections, lush painterly depth, full-bleed 16:9 widescreen.',
+    narrativeArcGuide: '适合深海奇幻/东方神话/江南婉约曲目：融合青绿山水、朱红圆楼/海棠、幽蓝深海与云天倒影，构建神秘优雅的东方梦境流转。',
   },
-  ghibli_watercolor: {
-    id: 'ghibli_watercolor',
-    cnName: '宫崎骏吉卜力手绘水彩动画（温暖水粉云海与治愈自然肌理）',
-    enStyleDirective: '2D hand-painted Studio Ghibli theatrical anime film still, lush traditional watercolor and gouache painted landscapes, warm natural sunlight filtering through leaves and billowing summer clouds, expressive thin ink linework with gentle painterly texture, rich 3-layer depth, full-bleed 16:9 widescreen.',
+  storybook_oil_nocturne: {
+    id: 'storybook_oil_nocturne',
+    cnName: '星夜厚涂油画童话绘本 · 天鹅绒夜空与暖金提灯（质感笔触与浪漫童话光晕）',
+    enStyleDirective: 'LUXURY illustrated theatrical picture-book gouache & oil-pastel film still, tactile velvety matte-painterly canvas brushwork, deep plum-indigo starry night skies filled with luminous constellations, cozy glowing warm honey-gold brass lanterns and fairy lights, refined charming 2D anime character lineart, enchanted atmospheric depth, full-bleed 16:9 widescreen.',
+    narrativeArcGuide: '适合童话/星夜/温暖治愈民谣曲目：以星辰、暖灯、微光萤火与天鹅绒夜色为主调，营造童话绘本般的静谧奇幻温度。',
   },
-  shinkai_cinema: {
-    id: 'shinkai_cinema',
-    cnName: '新海诚现代剧场版光影电影（都市雨夜、镜面水影与通透云霞）',
-    enStyleDirective: '2D modern theatrical Japanese anime film still (Makoto Shinkai cinematic lighting), crisp thin dark ink contours, luminous cel shading with translucent atmospheric light rays, glistening rain-slick reflections, rich blue-hour or golden-hour urban depth, full-bleed 16:9 widescreen.',
-  },
-  iwai_pastel_film: {
-    id: 'iwai_pastel_film',
-    cnName: '岩井俊二清新日系胶片手绘风（柔和低饱和暖阳与青春日常）',
-    enStyleDirective: '2D poetic Japanese pastel anime film still (Shunji Iwai nostalgic film photography palette), gentle desaturated warm sunlight, subtle 35mm film grain, delicate thin ink outlines, soft airy bokeh and intimate everyday atmosphere, full-bleed 16:9 widescreen.',
-  },
-  storybook_gouache: {
-    id: 'storybook_gouache',
-    cnName: '治愈系厚涂绘本水粉动画（细腻笔触、童话星夜与暖灯氛围）',
-    enStyleDirective: '2D luxury illustrated theatrical storybook gouache film still, soft tactile matte-painterly brushwork, warm glowing lanterns against deep velvet skies, refined delicate character lineart, rich poetic 3-layer depth, full-bleed 16:9 widescreen.',
-  },
-  wuxia_epic_cel: {
-    id: 'wuxia_epic_cel',
-    cnName: '东方史诗国漫剧场版（冷峻风雪山河与强戏剧明暗光影）',
-    enStyleDirective: '2D epic Chinese historical theatrical animation film still, crisp calligraphic ink lineart, dramatic high-contrast chiaroscuro lighting, sweeping snowy mountains or ancient palace silhouettes, rich crimson-gold and cold slate palette, full-bleed 16:9 widescreen.',
+  shinkai_neon_rain: {
+    id: 'shinkai_neon_rain',
+    cnName: '新海诚都市霓虹雨夜 · 赛博玻璃倒影与通透电车光影',
+    enStyleDirective: 'HYPER-VIVID modern urban theatrical Japanese anime film still (Makoto Shinkai nocturnal rain cinema), crisp thin dark ink contours, razor-sharp raindrop streaks, glowing cyan, magenta, and warm amber neon reflections across rain-slick city streets and commuter train windows, lush blue-hour urban skyline bokeh, full-bleed 16:9 widescreen.',
+    narrativeArcGuide: '适合现代都市情感/雨夜/独白曲目：以都会雨夜、电车车厢、天桥霓虹与雨后初霁的城市天际线推进情绪。',
   },
 };
+
+// 向后兼容旧版 styleArchetype 别名，避免已有脚本或缓存报错
+const STYLE_ARCHETYPE_ALIASES = {
+  wuxia_epic_cel: 'guofeng_jewel_opera',
+  ghibli_watercolor: 'ghibli_pastoral_gouache',
+  shinkai_cinema: 'shinkai_neon_rain',
+  iwai_pastel_film: 'wongkarwai_analog_film',
+  storybook_gouache: 'storybook_oil_nocturne',
+};
+
+function resolveStyleArchetype(id = '') {
+  const key = STYLE_ARCHETYPE_ALIASES[id] || id;
+  return STYLE_ARCHETYPES[key] || null;
+}
 
 // 世界观物理常识合约（硬约束：杜绝鲸鱼在马路上走、蓝精灵怪宠等违背常识的 AI 幻觉！）
 const WORLD_PHYSICS_RULES = {
@@ -250,22 +358,31 @@ const WORLD_PHYSICS_RULES = {
 
 function inferDefaultWorldAndStyle({ title = '', artist = '', moodHint = '', lyricSnippet = '' } = {}) {
   const bag = `${title} ${artist} ${moodHint} ${lyricSnippet.slice(0, 420)}`;
-  if (/(大鱼|海底|像鱼|深海|云海|星海|鲲|海棠|沉眠|天空的海底)/i.test(bag)) {
+  if (/(大鱼|海底|像鱼|深海|鲲|海棠|沉眠|天空的海底)/i.test(bag)) {
     return { styleId: 'chinese_ink_gongbi', physicsId: 'dream_fantasy' };
   }
-  if (/(大明|雍正|关山酒|春庭雪|赤伶|琵琶曲|长安|烽烟|边关|霜雪千年|牵丝戏)/i.test(bag)) {
-    return { styleId: 'wuxia_epic_cel', physicsId: 'poetic_ancient' };
+  if (/(赤伶|琵琶曲|关山酒|春庭雪|牵丝戏|霜雪千年|大明|雍正|长安|烽烟|边关|戏台|戏腔|水袖)/i.test(bag)) {
+    return { styleId: 'guofeng_jewel_opera', physicsId: 'poetic_ancient' };
   }
   if (/(咏春|锦鲤抄|吹梦到西洲|九张机|古风|国风|江南|汉服|油纸伞|青瓦)/i.test(bag)) {
     return { styleId: 'chinese_ink_gongbi', physicsId: 'poetic_ancient' };
   }
-  if (/(小手拉大手|宫崎骏|起风了|夏|风车|海滨|单车|绿光|草原|追光者)/i.test(bag)) {
-    return { styleId: 'ghibli_watercolor', physicsId: 'grounded_modern' };
+  if (/(小手拉大手|恋爱循环|夏天的风|告白气球|甜甜的|暖暖|汽水|波子汽水|海滨小镇|游乐园|旋转木马)/i.test(bag)) {
+    return { styleId: 'citypop_summer_cel', physicsId: 'grounded_modern' };
   }
-  if (/(最后一页|书店|校园|小幸运|旅行的意义|暖暖|红豆|胶片|日记|青春|慢慢喜欢你)/i.test(bag)) {
-    return { styleId: 'iwai_pastel_film', physicsId: 'grounded_modern' };
+  if (/(旅行的意义|最后一页|富士山下|十年|后来|我怀念的|慢慢喜欢你|体面|胶片|火车|明信片|咖啡馆|书店|日记)/i.test(bag)) {
+    return { styleId: 'wongkarwai_analog_film', physicsId: 'grounded_modern' };
   }
-  return { styleId: 'shinkai_cinema', physicsId: 'grounded_modern' };
+  if (/(隐形的翅膀|追光者|光年之外|星辰大海|倔强|海阔天空|翅膀|破晓|日出|云海|逆风|光翼)/i.test(bag)) {
+    return { styleId: 'kyoto_astral_radiance', physicsId: 'grounded_modern' };
+  }
+  if (/(起风了|稻香|风吹麦浪|绿光|风车|草坡|田野|宫崎骏)/i.test(bag)) {
+    return { styleId: 'ghibli_pastoral_gouache', physicsId: 'grounded_modern' };
+  }
+  if (/(小幸运|夜空中最亮的星|童话|虫儿飞|星茶会|星夜)/i.test(bag)) {
+    return { styleId: 'storybook_oil_nocturne', physicsId: 'grounded_modern' };
+  }
+  return { styleId: 'shinkai_neon_rain', physicsId: 'grounded_modern' };
 }
 
 // 「底色不变，戏路随歌」三档歌曲情绪演技与口播声线配置（严格闭唇，禁止画张嘴唱歌）
@@ -421,39 +538,47 @@ async function callDraw16x9(prompt, {
   hasHero = false,
   shotSpec = null,
   enStyleDirective = '',
+  enPaletteLighting = '',
+  enSceneVisual = '',
   enWorldPhysics = '',
   fixDirective = '',
   log = console.error,
 } = {}) {
   // 1) 优先尝试免费 Agnes `agnes-image-2.5-flash` 2K 16:9 剧场版二次元绘图
-  // 关键防克隆策略：仅当 shotSpec.useFaceRef === true（清晰正面/近中景，全片仅 2 幕）时绑定纯净中性身份母图；
-  // 背影/航拍/顶拍/过肩/纯侧颜/手部特写/倒影/空镜彻底解绑 I2I 脸部锁，100% 释放镜头语言与构图自由度！
+  // 关键升级：把【专属艺术媒介画风 + 本曲色彩光线逻辑 + 本幕专属画面】放在最靠前的高权重位置，
+  // 彻底解决旧版“千字固定机位套话把画风和画面淹没导致所有歌长得一模一样”的顽疾！
+  // 同时：仅第1/第12幕绑定脸部母图，其余幕全部用强英文发色/鲸耳特征锁确保主角绝不漂移成黑发路人。
   try {
     fs.mkdirSync(DEFAULTS.imageOutDir, { recursive: true });
     const agnesOut = path.join(DEFAULTS.imageOutDir, `agnes-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.jpg`);
     const shouldUseFaceRef = shotSpec ? Boolean(shotSpec.useFaceRef) : Boolean(hasHero);
     const refImg = shouldUseFaceRef && DEFAULTS.refLeadImage && fs.existsSync(DEFAULTS.refLeadImage) ? DEFAULTS.refLeadImage : '';
-    const camHead = shotSpec?.enCameraDirective ? `${shotSpec.enCameraDirective}` : '';
+    const camHead = shotSpec?.enCameraDirective ? `CAMERA & FRAMING: ${shotSpec.enCameraDirective}` : '';
     const antiStare = shotSpec && !shotSpec.allowFrontGaze
-      ? 'CANDID CINEMATIC FILM FRAME (NOT a posed tourist portrait, NOT staring at the camera).'
+      ? 'CANDID FILM STILL: character is completely absorbed in the scene, NEVER looking at the camera.'
       : '';
     const tailRule = shotSpec?.tailMode === 'none'
-      ? 'NO whale tail visible anywhere in frame (tight/scenery/insert shot).'
+      ? 'NO whale tail visible anywhere in frame.'
       : '';
     const styleLine = enStyleDirective
-      || STYLE_ARCHETYPES.shinkai_cinema.enStyleDirective;
+      || STYLE_ARCHETYPES.shinkai_neon_rain.enStyleDirective;
+    const heroIdentityEn = hasHero
+      ? (refImg
+        ? 'PROTAGONIST LOCK: inherit ONLY from Image 1 the cute anime girl face shape, vivid sapphire-blue eyes, long flowing sky-blue gradient hair with wispy bangs, and light-blue scalloped whale-fin ear accessories (DO NOT inherit Image 1 white shirt, neutral studio background, or stiff straight-ahead posture; transform art brushwork, dramatic lighting, pose, and outfit 100% into this film style!).'
+        : 'PROTAGONIST IDENTITY LOCK: strictly the SAME cute anime girl with long flowing sky-blue gradient hair, wispy bangs, sapphire-blue eyes, and light-blue scalloped whale-fin ear accessories (NEVER black hair, NEVER brown hair, NEVER twin clones).')
+      : 'PURE ENVIRONMENT / STILL-LIFE SHOT: strictly ZERO people and ZERO human faces in frame.';
     const agnesPrompt = [
-      fixDirective ? `CRITICAL FIX REQUIREMENT: ${fixDirective}` : '',
+      fixDirective ? `CRITICAL FIX REQUIREMENT: ${fixDirective}.` : '',
+      `ART STYLE & MEDIUM: ${styleLine}`,
+      enPaletteLighting ? `COLOR LOGIC & LIGHTING: ${enPaletteLighting}.` : '',
+      enSceneVisual ? `SCENE SUBJECT & ACTION: ${enSceneVisual}.` : '',
       camHead,
       antiStare,
-      styleLine,
+      heroIdentityEn,
       enWorldPhysics || '',
-      refImg
-        ? 'INHERIT FROM Image 1 ONLY the anime girl face shape, vivid sapphire-blue eyes, sky-blue gradient hair with wispy bangs, and light-blue scalloped whale-fin ears (STRICTLY DO NOT INHERIT Image 1 white shirt, neutral studio background, or stiff straight-ahead posture; adapt pose, head angle, art-style brushwork, and outfit 100% to the scene!).'
-        : '',
-      String(prompt || '').slice(0, 1300),
+      String(prompt || '').slice(0, 750),
       tailRule,
-      'STRICT EXCLUSION: NOT photorealistic, NOT live-action, NOT 3D plastic CG, NEVER empty blank gray/white fog background, NEVER lone dead twigs, strictly CLOSED LIPS (never open mouth singing), NO instrument-playing close-up hands, NO barefoot (always proper footwear or full-length skirt), NO bipedal blue Smurf/blob monsters, NO whales on land/roads/bridges, NO twin cloned anime girls, NO written calligraphy/text/letters/numbers/signs/titles anywhere, NO watermarks, NO borders, NO red boxes, wholesome all-ages respectful framing (strictly NO upskirt or suggestive angles).',
+      'STRICT EXCLUSIONS: NOT photorealistic, NOT 3D plastic CG, NEVER empty gray/white fog, NEVER circular concrete observation platform top-down, NEVER generic hanging wind chimes with birds, NEVER indoor wooden tea desk looking out a window, strictly CLOSED LIPS (never open mouth singing), NO instrument-playing close-up hands, NO barefoot, NO bipedal blue Smurf/blob monsters, NO whales on land/roads/bridges, STRICTLY ZERO Chinese/English/Japanese text, calligraphy, poems, subtitles, signs, letters, numbers, watermarks, borders, or red boxes, wholesome all-ages respectful framing (no upskirt/suggestive angles).',
     ].filter(Boolean).join(' ');
     const got = await generateImageWithAgnes({
       prompt: agnesPrompt,
@@ -534,13 +659,13 @@ function buildHeroClauseForShot(slot, artBible, moodProf) {
     ? `${moodProf.visualActing}`
     : '完全沉浸在当下环境与动作中，自然生动、绝不直视镜头摆拍，唇瓣自然闭合（严禁张嘴唱歌）';
 
-  if (slot.shotKey === 'OTS') {
-    return `前景左侧仅露主角（${BIG_FAT_FISH_FACE_DNA}；本曲服装：${artBible.outfit}）虚化的后脑海蓝长发、一侧天蓝小鲸鳍耳与背肩轮廓，绝不露正脸，不画鲸尾。`;
+  if (slot.shotKey === 'OTS' || slot.shotKey === 'OTS_VISTA') {
+    return `前景一侧仅露主角（${BIG_FAT_FISH_FACE_DNA}；本曲服装：${artBible.outfit}）虚化的后脑海蓝长发、一侧天蓝小鲸鳍耳与背肩轮廓，绝不露正脸，不画鲸尾。`;
   }
-  if (slot.shotKey === 'EWS' || slot.shotKey === 'TOP_DOWN') {
-    return `画面中远处的海蓝长发少女（穿着本曲服饰：${artBible.outfit}，穿得体鞋袜）作为小比例视觉锚点融于宏阔场景之中${tailClause}，完全背对或侧对镜头，绝不看镜头。`;
+  if (slot.shotKey === 'EWS' || slot.shotKey === 'TOP_DOWN' || slot.shotKey === 'GRAND_ESTABLISH' || slot.shotKey === 'HIGH_DIAGONAL') {
+    return `画面中远处的海蓝长发动漫少女（保持醒目海蓝渐变长发与小鲸鳍耳，严禁变成黑发；穿着本曲服饰：${artBible.outfit}，穿得体鞋袜）自然融入宏阔场景之中${tailClause}，完全沉浸不看镜头。`;
   }
-  return `主角为同一位可爱的人类动漫少女（严禁画猫耳或兽耳，${BIG_FAT_FISH_FACE_DNA}${tailClause}；本曲服装：${artBible.outfit}），${gazeClause}，穿得体鞋袜或垂地长裙（严禁赤脚）。`;
+  return `主角为同一位可爱的人类动漫少女（保持海蓝渐变长发，严禁黑发，严禁画猫耳或兽耳，${BIG_FAT_FISH_FACE_DNA}${tailClause}；本曲服装：${artBible.outfit}），${gazeClause}，穿得体鞋袜或垂地长裙（严禁赤脚）。`;
 }
 
 /**
@@ -594,11 +719,11 @@ canvas.save(out_p, "JPEG", quality=86)
       slotListDesc,
       '',
       '请逐一严苛检查每一格画面，只要触犯以下任意一条红线，必须把该格判为 pass: false 并给出明确可执行的英文重画修复指令 fixDirective：',
-      '1. 【物理常识违和】鲸鱼或海洋生物跑在马路/桥面/陆地上；出现像“蓝精灵”一样长着双脚手臂的怪异蓝色人形小怪物；出现与微距手部比例失调的巨大鞋子/断肢/悬浮错位物体；',
-      '2. 【角色翻车】同画面出现两个长得一样的人类蓝发女孩（双胞胎克隆分身）；明显张大嘴唱歌；赤脚光脚；多手多指严重畸形；与本片统一服装明显换装脱节；',
-      '3. 【违禁文字/水印】画面内出现任何多余中文歌名、招牌字、乱码英文、数字水印或边框；',
-      '4. 【机位违规】纯空镜(#3/#9)里混入了人物；微距手部特写(#4)里露出了人脸或鞋子全身；180°纯背影(#10)里却画成了正脸或回眸；非#1/#12幕却正对镜头僵硬摆拍；',
-      '5. 【陈旧老套路】画成“室内木桌+热茶+台灯+从木窗往外看”的老模板画面。',
+      '1. 【物理常识违和】鲸鱼或海洋生物跑在马路/桥面/陆地上；出现像“蓝精灵”一样长着双脚手臂的怪异蓝色人形小怪物；出现与局部特写比例失调的巨大鞋子/断肢/悬浮错位物体；',
+      '2. 【角色与发色翻车】主角出现时头发变成了黑色/棕色/白色路人（主角必须始终保持海蓝/天蓝长发！）；同画面出现两个长得一样的人类蓝发女孩（双胞胎克隆分身）；明显张大嘴唱歌；赤脚光脚；多手多指严重畸形；与本片统一服装明显换装脱节；',
+      '3. 【违禁文字/书法/水印】画面内出现任何中文汉字、诗句书法（如“位卑未敢忘忧国”等任何字幅）、歌名、招牌字、乱码英文、数字水印或边框；',
+      '4. 【机位违规】纯空镜(SCENERY_ARCHITECTURAL / SCENERY_ATMOSPHERE)里混入了人物；纯背影/过肩(SILHOUETTE_LIGHT / OTS_VISTA)里却画成了正脸；非封面/谢幕幕(#1/#12)却正对镜头僵硬摆拍；',
+      '5. 【廉价老套模板】画成“室内木桌+热茶+台灯+从木窗往外看”、“垂直顶拍圆形水泥观景台”、“天空挂一排风铃/古钟配飞鸟”等陈旧克隆套路。',
       '',
       `严格只输出一行合法 JSON（不要 markdown 代码块或解释），results 数组必须完整包含全部 ${items.length} 个指定幕号 [${items.map((it) => it.slot).join(', ')}]，绝不可只输出 1 项或改写幕号：`,
       `{"results":[${items.map((it) => `{"slot":${it.slot},"pass":true,"score":9,"issues":[],"fixDirective":""}`).join(',')}]}`,
@@ -674,11 +799,11 @@ export async function generateStoryboardScenes({
   log = console.error,
 }) {
   const n = Math.max(3, Math.min(12, Number(count) || DEFAULTS.sceneCount));
-  const shotSlots = getCinemaSlotsForCount(n);
+  const defaultSlots = getCinemaSlotsForCount(n, title);
   const preset = lookupSongPreset(title);
   const effectiveMoodHint = [
     String(moodHint || '').trim(),
-    preset?.memeOrigin ? `歌曲热梗出处：${preset.memeOrigin}` : '',
+    preset?.memeOrigin ? `歌曲背景灵感（仅取画面意象，严禁在画面中写任何诗句或文字！）：${preset.memeOrigin}` : '',
     !moodHint && preset?.mvConcept ? `推荐视觉意象：${preset.mvConcept}` : '',
   ].filter(Boolean).join('；');
 
@@ -691,7 +816,7 @@ export async function generateStoryboardScenes({
   const moodKey = SONG_MOOD_PROFILES[songMood] ? songMood : inferSongMood({ title, artist, moodHint: effectiveMoodHint, lyricSnippet });
   const moodProf = SONG_MOOD_PROFILES[moodKey];
   const defaults = inferDefaultWorldAndStyle({ title, artist, moodHint: effectiveMoodHint, lyricSnippet });
-  let styleArch = STYLE_ARCHETYPES[defaults.styleId] || STYLE_ARCHETYPES.shinkai_cinema;
+  let styleArch = resolveStyleArchetype(defaults.styleId) || STYLE_ARCHETYPES.shinkai_neon_rain;
   let worldPhysicsRule = WORLD_PHYSICS_RULES[defaults.physicsId] || WORLD_PHYSICS_RULES.grounded_modern;
 
   let artBible = {
@@ -699,71 +824,77 @@ export async function generateStoryboardScenes({
     worldPhysics: worldPhysicsRule.id,
     artStyle: styleArch.cnName,
     enStyleDirective: styleArch.enStyleDirective,
-    palette: '契合本曲情绪与季节的明暗层次丰富的电影主辅配色',
+    enPaletteLighting: '',
+    palette: '契合本曲情绪与季节的强明暗反差电影主辅配色',
     outfit: '契合本曲时代与氛围的精致主题服饰（配得体鞋袜或垂坠长裙，保留海蓝长发与小鲸鱼耳饰特征）',
     motifKit: [],
     continuityJourney: '',
-    storyArc: `围绕《${title}》歌词意象与情感递进展开的 ${n} 幕微连贯电影级绘本 MV`,
+    storyArc: `围绕《${title}》歌词意象与情感递进展开的 ${n} 幕高辨识度剧场版绘本 MV`,
   };
   let plannedScenes = [];
 
   const key = readDashscopeKey();
   if (key) {
     try {
-      const slotContractLines = shotSlots.map((s) => `  - 第${s.slot}幕 [${s.label}]：${s.cnCameraRule}`).join('\n');
+      const midShotCatalog = MID_SHOT_KEYS
+        .map((k) => `  - "${k}" (${SHOT_GRAMMAR_LIBRARY[k].label}): ${SHOT_GRAMMAR_LIBRARY[k].cnCameraRule}`)
+        .join('\n');
       const styleOptionsDesc = Object.values(STYLE_ARCHETYPES)
         .map((st) => `  - "${st.id}": ${st.cnName}`)
         .join('\n');
       const physicsOptionsDesc = Object.values(WORLD_PHYSICS_RULES)
         .map((wp) => `  - "${wp.id}": ${wp.cnRule}`)
         .join('\n');
+      const styleIdList = Object.keys(STYLE_ARCHETYPES).join('|');
       const ask = [
-        `你现在是顶级动画电影总导演 + 美术指导 + 摄影指导（DP），要为歌曲《${title}》${artist ? `（原唱：${artist}）` : ''}从零设计一套严格 ${n} 幕的 16:9 剧场版绘本 MV 方案！`,
-        effectiveMoodHint ? `歌曲热梗与参考背景：${effectiveMoodHint}` : '',
+        `你现在是《琵琶曲》/京阿尼/宫崎骏/王家卫水准的顶级动画电影总导演 + 美术指导 + 色彩设计师，要为歌曲《${title}》${artist ? `（原唱：${artist}）` : ''}打造一套视觉风格极具辨识度、彻底拒绝流水线模板的 ${n} 幕 16:9 剧场版绘本 MV 方案！`,
+        effectiveMoodHint ? `歌曲背景与灵感参考：${effectiveMoodHint}` : '',
         lyricSnippet ? `歌词全文/节选：\n${lyricSnippet}` : '',
         '',
-        '【第一步：先根据歌词内容与热梗，选定本曲专属画风基调、世界观物理常识与意象库】',
-        '1. 从以下 6 套画风中选 1 套最契合本曲灵魂的 styleArchetype（绝不千篇一律）：',
+        '【核心警训：严禁把不同歌曲画成同一套模板！】',
+        '此前最大的通病是“每首歌都套用同一套淡彩白昼画风 + 同一条晨雾散步上观景台破晓水镜回眸路线 + 同一套固定12格机位（右手摸小物/左90°闭眼/圆形阳台顶拍/挂风铃飞鸟/水坑倒影/向右奔跑）”。本曲必须拥有**一眼就能与其他歌曲截然区分的专属色彩世界、光线基调、剧情节奏与镜头编排**！',
+        '',
+        '【第一步：确定本曲独一无二的美术画风、色彩逻辑与叙事光影弧】',
+        `1. 从以下 8 套视觉质感截然不同的画风中选 1 套最契合本曲灵魂的 styleArchetype（系统根据曲风初步推荐 "${styleArch.id}"，若完全契合请优先采用并深挖其极致美感）：`,
         styleOptionsDesc,
-        '2. 从以下 3 套世界观物理常识中选 1 套最合理的 worldPhysics（现代日常歌必须选 grounded_modern，古典歌选 poetic_ancient，仅《大鱼》《海底》等深海/云海奇幻歌才选 dream_fantasy）：',
+        `   参考本曲画风的光影叙事建议：${styleArch.narrativeArcGuide}`,
+        '2. 用色彩逻辑（主调大面积环境色 + 次级情绪光影色 + 视觉焦点撞色）写出本曲专属中文 palette 与 18~30 词英文 enPaletteLighting（例如极冷靛青雪夜撞灼热朱砂红幕与暖金烛火，或高饱和90s碧蓝海天撞柠檬黄/珊瑚红，或35mm雨夜靛蓝撞暖琥珀车厢灯光——拒绝所有歌都变成平庸的淡灰晨雾+橘黄夕阳！）。',
+        '3. 选择合理的 worldPhysics（现代日常歌选 grounded_modern，古风歌选 poetic_ancient，仅深海/云海奇幻歌选 dream_fantasy）：',
         physicsOptionsDesc,
-        '3. 提炼 4~6 个 100% 源自本曲歌词/热梗的核心视觉意象 motifKit（例如海浪、红海棠、木栈桥、星夜云海、破晓微光等），全片所有画面只围绕这组意象有机组合，绝不乱塞与歌词无关的随机道具（比如海洋梦境歌别乱塞秋季银杏叶）！',
+        '4. 提炼 5~6 个 100% 源自本曲歌词与气质的核心视觉意象 motifKit，并为女主角（海蓝渐变长发 + 天蓝小鲸鳍耳）设计 1 套极具辨识度、全片统一的本曲专属服饰 outfit。',
         '',
-        '【第二步：设计 4 幕 12 镜“微连贯时空旅程”——上一幕和下一幕必须自然接上！】',
-        '不要画 12 张毫无关联的孤立壁纸！全片 12 幕必须串联成一条清晰、温柔、自然可感的连续时间/空间/天气旅程（例如：黄昏某地出发 → 入夜/起风/落雨 → 途中驻足与情绪累积 → 抵达开阔地/云开见光 → 破晓放晴释放与余韵）：',
-        '  - 第1~3幕（起·启程入画）：同一出发地与初始天光，建立空间与季节氛围；',
-        '  - 第4~6幕（承·途中沉浸）：顺着第1~3幕的动线继续前行或驻足，细节触碰核心意象，天色/情绪渐深；',
-        '  - 第7~9幕（转·视野打开与潮涌）：抵达旅程高点/开阔空间，镜头由俯拍→过肩远眺→仰望天际，迎来情绪与光影转折；',
-        '  - 第10~12幕（合·放晴/破晓与余韵）：天光转明或破晓放晴，背影目送→自由释然动态高潮→晨光温暖回眸谢幕。',
-        '每一幕必须写出 timeOfDay（时段）、location（承接上一幕的具体地点）与 connectsFromPrev（如何衔接上一幕）。',
+        '【第二步：按本曲独有情绪设计 4 幕 12 镜微连贯故事旅程（拒绝千篇一律“晨雾→山坡→观景台→水坑破晓”！）】',
+        '12 幕必须围绕本首歌自己的时间线与空间动线自然衔接（比如：戏台雪夜可全程在雪夜→红烛后台→戏台高潮→烽火雪霁展开；夏日甜歌可在晴朗盛夏海滨午后→汽水小店→海边日落→夏夜仙女棒展开；旅行文艺歌可在微雨黄昏站台→暖灯夜车→雨后异国街角咖啡馆→蓝调海港灯塔展开），每幕写出 timeOfDay、location 与 connectsFromPrev。',
         '',
-        '【第三步：严格落实 12 幕电影摄影机位错位合约（彻底杜绝大头照重复）】',
-        slotContractLines,
+        '【第三步：导演自主编排 12 幕电影机位（彻底打散固定模板！）】',
+        `• 第 1 幕固定用 "POSTER_HERO"（封面主视觉），第 ${n} 幕固定用 "OUTRO_HERO"（电影谢幕）；`,
+        `• 中间第 2~${n - 1} 幕，请你像真正导演一样，根据本首歌每一段歌词的情绪起伏，从以下 13 种机位原语中**自主挑选并自由编排顺序**（硬要求：相邻两幕 shotType 严禁重复；至少包含 2 幕纯无人物空镜 SCENERY_ARCHITECTURAL / SCENERY_ATMOSPHERE；至少使用 8 种不同 shotType；禁止强凑“手摸小物/圆形阳台顶拍/挂风铃飞鸟/平地水坑倒影/向右跑”等套路！）：`,
+        midShotCatalog,
         '',
-        '【不可违背的 5 条铁律】',
-        '1. 【严格遵守物理常识！】现代/古风世界观绝对禁止鲸鱼在马路/桥面/陆地上跑或漂浮；即便是 dream_fantasy 奇幻世界观，巨鲸也【只能游在水面之下或遥远云海天际中】，绝对禁止鲸鱼走上陆地/栈桥或被牵着跑，绝对禁止画出双脚站立长着手臂像“蓝精灵”一样的人形蓝色小怪物！',
-        '2. 【第11幕默认纯主角情绪高潮】全画面严格只有主角 1 位人类少女（严禁画双胞胎分身，严禁强塞奇怪小宠物），拍她在破晓/放晴光影中自由轻跑、转身或迎风望天的唯美大远景/全景！（仅《我俩天下第一好》等明确双人热梗曲目除外）',
-        '3. 【严禁陈词滥调 & 严禁盯镜头】绝对禁止画“从屋子里透过木格窗往外看，桌上放一杯冒热气的茶配台灯/蜡烛”！非第1/第12幕严禁写“看向镜头/面对镜头微笑”！',
-        '4. 【零破绽 & 绝对零文字】严禁张嘴唱歌、严禁演奏乐器手部特写、严禁赤脚/裸足、严禁低角度擦边；绝对禁止在分镜描述中写入任何汉字、英文、日文、数字、歌名标题、招牌字、灯牌字、印章或蚀刻字（商店/影院等只准写“无字暖光灯箱/柔焦光斑”）；',
-        '5. 【Seedance 10秒电影运镜英文 motion】每幕配 24~40 词英文 motion，贴合该幕机位且明确强调 character never turns to look at camera (for non-#1/#12), strictly closed lips, rigid undeformed props。',
+        '【不可违背的 5 条红线】',
+        '1. 【严格遵守物理常识 & 绝不画怪宠】严禁鲸鱼上陆地/马路/桥面，严禁蓝精灵人形小怪物，严禁双胞胎分身；全画面有主角时严格只有 1 位海蓝渐变长发少女（切忌写成黑发或古装黑发盘髻，必须明确保留海蓝长发特征！）。',
+        '2. 【严禁任何文字/诗句/书法入画】绝对禁止在 image 或 enVisual 中提及或写入任何汉字、古诗句（例如绝不能写“位卑未敢忘忧国”等字样）、英文、日文、招牌字、灯牌字、牌匾字或印章字！任何建筑/商店/戏台一律无字。',
+        '3. 【严禁套路画面】严禁“室内木桌+热茶+台灯+看木窗”，严禁“90°正顶拍圆形水泥观景台”，严禁“天空挂风铃/古钟配飞鸟”，严禁非第1/第12幕看镜头摆拍！',
+        '4. 【极致画面精致度（对标《琵琶曲》）】每幕必须同时写 vivid 中文 image（65~100字）和高质量英文 enVisual（35~60 words，直接写给画图模型的具体构图、前景/中景/远景材质、光影色温与动作细节，有主角时必须明确写 sky-blue long hair，绝不写任何文字/招牌/诗句！）。',
+        '5. 【Seedance 10秒运镜英文 motion】每幕配 22~38 词英文 motion，贴合该幕机位，明确 character never turns to camera (for non-#1/#12), strictly closed lips, rigid undeformed props。',
         '',
         '严格输出完整合法 JSON（严禁 markdown 代码块以外解释）：',
-        `{"styleArchetype":"chinese_ink_gongbi|ghibli_watercolor|shinkai_cinema|iwai_pastel_film|storybook_gouache|wuxia_epic_cel","worldPhysics":"grounded_modern|poetic_ancient|dream_fantasy","artStyle":"本曲专属画风的详细中文艺术描述","palette":"随4幕时段流转的主辅配色方案","outfit":"主角在本曲全片完全统一的精致服装造型(穿得体鞋袜或长裙)","motifKit":["意象1","意象2","意象3","意象4","意象5"],"continuityJourney":"起(1-3幕)...→承(4-6幕)...→转(7-9幕)...→合(10-12幕)...","storyArc":"一句话总结全片微连贯旅程与光影流转","scenes":[{"timeOfDay":"时段","location":"地点","connectsFromPrev":"与上一幕的时空承接","image":"70~105字中文具象分镜(严格落实机位、画风、意象库、连续地点与物理常识)","motion":"24~40 words English camera & ambient motion"}, ...严格共${n}项]}`,
+        `{"styleArchetype":"${styleIdList}","worldPhysics":"grounded_modern|poetic_ancient|dream_fantasy","artStyle":"本曲专属画风的详细中文艺术描述","enPaletteLighting":"18~30 words English color-logic hierarchy and lighting mood unique to this song","palette":"本曲色彩分工与冷暖光影方案","outfit":"主角在本曲全片完全统一的精致服装造型(明确搭配海蓝长发与得体鞋袜/长裙)","motifKit":["意象1","意象2","意象3","意象4","意象5"],"continuityJourney":"起(1-3幕)...→承(4-6幕)...→转(7-9幕)...→合(10-12幕)...","storyArc":"一句话总结本曲独有世界观与情绪旅程","scenes":[{"shotType":"POSTER_HERO|GRAND_ESTABLISH|WORLD_TABLEAU|SCENERY_ARCHITECTURAL|SCENERY_ATMOSPHERE|LOW_HEROIC|WINDOW_THRESHOLD|SIDE_TRACKING|THREE_QUARTER_ACTION|EMOTIONAL_PROFILE|SILHOUETTE_LIGHT|OTS_VISTA|HIGH_DIAGONAL|CLIMAX_CENTERPIECE|OUTRO_HERO","timeOfDay":"时段","location":"地点","connectsFromPrev":"与上一幕的时空承接","image":"65~100字中文具象分镜(高精致度三层景深，零文字零套路)","enVisual":"35~60 words vivid English visual scene prompt for image generator (foreground/midground/background, lighting, materials, sky-blue long hair if hero present, ZERO text)","motion":"22~38 words English camera & ambient motion"}, ...严格共${n}项]}`,
       ].filter(Boolean).join('\n');
       const res = await fetch('https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', {
         method: 'POST',
         headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
         body: JSON.stringify({
           model: 'qwen-plus-latest',
-          temperature: 0.72,
-          max_tokens: 4600,
+          temperature: 0.78,
+          max_tokens: 6200,
           enable_thinking: false,
           messages: [
-            { role: 'system', content: '你是宫崎骏/新海诚/《大鱼海棠》水准的顶级动画总导演兼摄影指导，极其重视每首歌独有的画风基调、物理常识合理性、12幕微连贯时空旅程与电影机位多样性。只输出严格完整的 JSON 对象。' },
+            { role: 'system', content: '你是顶级动画电影总导演兼色彩美术总监，痛恨千篇一律的流水线模板，坚持“一歌一画风、一歌一色彩宇宙、一歌一专属分镜编排”，画面精致度与戏剧光影对标《琵琶曲》与顶级剧场版动画。只输出严格完整的 JSON 对象。' },
             { role: 'user', content: ask },
           ],
         }),
-        signal: AbortSignal.timeout(95000),
+        signal: AbortSignal.timeout(110000),
       });
       if (res.ok) {
         const j = await res.json();
@@ -774,9 +905,8 @@ export async function generateStoryboardScenes({
         if (s >= 0 && e > s) {
           const parsed = JSON.parse(raw.slice(s, e + 1));
           if (parsed && Array.isArray(parsed.scenes) && parsed.scenes.length >= Math.min(6, n)) {
-            if (parsed.styleArchetype && STYLE_ARCHETYPES[parsed.styleArchetype]) {
-              styleArch = STYLE_ARCHETYPES[parsed.styleArchetype];
-            }
+            const resolvedArch = resolveStyleArchetype(parsed.styleArchetype);
+            if (resolvedArch) styleArch = resolvedArch;
             if (parsed.worldPhysics && WORLD_PHYSICS_RULES[parsed.worldPhysics]) {
               worldPhysicsRule = WORLD_PHYSICS_RULES[parsed.worldPhysics];
             }
@@ -785,6 +915,7 @@ export async function generateStoryboardScenes({
               worldPhysics: worldPhysicsRule.id,
               artStyle: String(parsed.artStyle || styleArch.cnName).trim(),
               enStyleDirective: styleArch.enStyleDirective,
+              enPaletteLighting: String(parsed.enPaletteLighting || '').trim(),
               palette: String(parsed.palette || artBible.palette).trim(),
               outfit: String(parsed.outfit || artBible.outfit).trim(),
               motifKit: Array.isArray(parsed.motifKit) ? parsed.motifKit.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 8) : [],
@@ -795,14 +926,46 @@ export async function generateStoryboardScenes({
               .replace(/(?:微笑着|温柔地|静静地|轻轻地|深情地)?(?:看向镜头|直视镜头|望着镜头|面向镜头|面对镜头|凝视镜头|对着镜头)/g, '望向远方景致')
               .trim();
             const scrubBakedText = (txt) => String(txt || '')
-              .replace(/[，,、；;]*\s*(?:标题|歌名|字样|灯牌|霓虹招牌|招牌)[‘'“"《][^’'”"》]{1,20}[’'”"》][^，。；]*/g, '')
-              .replace(/[‘'“"《][^’'”"》]{1,12}[’'”"》](?:手写灯牌|灯牌|霓虹招牌|招牌|字样|二字|蚀刻字体)/g, '无字暖光灯箱')
+              .replace(/[，,、；;]*\s*(?:标题|歌名|字样|灯牌|霓虹招牌|招牌|牌匾|题字|书法|楹联|字幅)[‘'“"《「]?[^’'”"》」，。；]{1,24}[’'”"》」]?[^，。；]*/g, '')
+              .replace(/[‘'“"《「][^’'”"》」]{2,18}[’'”"》」](?:手写灯牌|灯牌|霓虹招牌|招牌|字样|二字|四字|题字|书法|蚀刻字体|牌匾|横幅)?/g, '')
+              .replace(/(?:位卑未敢忘忧国|台下人走过|不见旧颜色|戏一折)/g, '')
               .trim();
-            plannedScenes = shotSlots.map((slot, idx) => {
+            const scrubEnText = (txt) => String(txt || '')
+              .replace(/(?:calligraphy|inscribed|written|glowing|floating)\s+(?:chinese\s+)?(?:text|characters|words|poem|slogan|title|letters)\s*(?:reading|saying)?\s*["'“][^"'”]{1,40}["'”]?/gi, 'soft glowing atmospheric light')
+              .replace(/["'“][^"'”]{1,24}["'”]\s*(?:sign|neon|text|calligraphy|banner|plaque)/gi, 'unlabeled glowing lantern')
+              .trim();
+
+            // 导演机位动态校验：保留 LLM 自主挑选的 shotType，同时确保首尾锁锚点、中段不相邻重复且严格禁止看镜头
+            let prevMidKey = '';
+            const chosenSlots = Array.from({ length: n }, (_, idx) => {
+              const item = parsed.scenes[idx] || {};
+              let keyPick = String(item?.shotType || '').trim().toUpperCase();
+              if (idx === 0) {
+                keyPick = 'POSTER_HERO';
+              } else if (idx === n - 1) {
+                keyPick = 'OUTRO_HERO';
+              } else {
+                if (!SHOT_GRAMMAR_LIBRARY[keyPick] || keyPick === 'POSTER_HERO' || keyPick === 'OUTRO_HERO' || keyPick === prevMidKey) {
+                  keyPick = defaultSlots[idx]?.shotKey || 'WORLD_TABLEAU';
+                  if (keyPick === prevMidKey) {
+                    keyPick = MID_SHOT_KEYS.find((k) => k !== prevMidKey) || 'WORLD_TABLEAU';
+                  }
+                }
+                prevMidKey = keyPick;
+              }
+              return {
+                ...(SHOT_GRAMMAR_LIBRARY[keyPick] || defaultSlots[idx] || SHOT_GRAMMAR_LIBRARY.WORLD_TABLEAU),
+                slot: idx + 1,
+              };
+            });
+
+            plannedScenes = chosenSlots.map((slot, idx) => {
               const item = parsed.scenes[idx] || {};
               const rawImg = scrubBakedText(String(item?.image || item || '').trim());
+              const rawEn = scrubEnText(String(item?.enVisual || '').trim());
               return {
                 image: slot.allowFrontGaze ? rawImg : scrubLensStare(rawImg),
+                enVisual: rawEn,
                 motion: String(item?.motion || '').trim(),
                 timeOfDay: String(item?.timeOfDay || '').trim(),
                 location: String(item?.location || '').trim(),
@@ -819,68 +982,94 @@ export async function generateStoryboardScenes({
     }
   }
 
+  const shotSlots = plannedScenes.length >= n
+    ? plannedScenes.map((x) => x.shotSpec)
+    : defaultSlots;
+
   if (plannedScenes.length < n) {
     const mood = effectiveMoodHint || `紧扣《${title}》歌词意象的饱满唯美剧场版动画世界`;
-    const isDuoMeme = /(我俩天下第一好|牵手|闺蜜|双人|对唱)/.test(effectiveMoodHint);
     const richFallbackByKey = {
       POSTER_HERO: {
-        image: `35mm 电影海报级中全景开场，${mood}，前景左侧深色阴影木廊与垂落繁花枝叶自然框出右侧亮景，中景碧水亭台与飞燕沐浴晨光；少女站在右侧三分之一处侧身轻回眸，微含闭唇温柔笑意，远景群山云霞层叠`,
-        motion: 'Ultra-gentle slow drifting 35mm camera; blossoms drift across sunlit garden water as breeze ripples her blue hair and sleeves, calm closed-lip smile with soft eye blink.',
+        image: `35mm 剧场版海报级中全景开场，${mood}，光影对比鲜明，前景一侧深色建筑或花影自然留白衬托主体，海蓝长发少女站在画面右侧三分之一处神态松弛自然、闭唇微笑`,
+        enVisual: `Cinematic theatrical poster opening in ${mood}, strong dramatic light and shadow contrast, sky-blue long-haired anime girl positioned off-center on right third with calm closed-lip smile`,
+        motion: 'Ultra-gentle slow drifting 35mm camera; breeze ripples her sky-blue hair and outfit while ambient light particles drift smoothly, calm closed-lip smile with soft eye blink.',
       },
-      EWS: {
-        image: `24mm 广角 45° 高机位航拍大远景，俯瞰整片绵延水乡园林与曲折拱桥花林，薄雾晨光斜切过层叠青瓦飞檐；少女仅占画面极小一角，正以纤细背影独自沿落满花瓣的长桥向远方走去，完全背对镜头`,
-        motion: 'Sweeping slow high-angle aerial crane drift gliding over the vast garden bridges, swaying willow treetops, and drifting clouds while the tiny figure walks calmly away.',
+      GRAND_ESTABLISH: {
+        image: `24mm 广角电影大远景，展现${mood}中最壮阔标志性的建筑与天际奇观，海蓝长发少女仅占画面一隅自然穿行于光影纵深中，完全沉浸不看镜头`,
+        enVisual: `Sweeping 24mm wide establishing film shot of the iconic landmark and dramatic sky in ${mood}, tiny sky-blue haired anime girl naturally walking through the grand space`,
+        motion: 'Sweeping slow 24mm establishing drift gliding over the vast song-native architecture and shifting atmospheric light while the distant figure moves calmly.',
       },
-      SCENERY: [
-        {
-          image: `贴近水面的 50mm 低机位纯风景空镜（无任何人物），前景虚化粉白花瓣轻飘掠过镜头，中景碧波荡漾映出石桥倒影与游弋锦鲤，两岸垂柳拂水、远景飞檐楼阁笼罩在清澈晨光光束之中`,
-          motion: 'Low water-level serene drift across shimmering turquoise ripples, swaying willow fronds, drifting floating petals, and luminous morning light rays.',
-        },
-        {
-          image: `35mm 仰角户外风物空镜（无任何人物，绝非室内看窗！），低角度穿过飞檐下随风轻晃的青铜风铃、垂坠丝带与盛放花枝望向湛蓝转金的暮色云霞，成群飞燕掠过层叠屋瓦与暖光天际，光影通透层次饱满`,
-          motion: 'Gentle upward-angled 35mm camera drift; bronze wind chimes, silk ribbons, and blossoming branches sway softly against glowing twilight clouds and soaring swallows.',
-        },
-      ],
-      INSERT: {
-        image: `100mm 极致浅景深微距细节特写 INSERT（画面中绝不出现人脸与全身！），仅聚焦少女一只纤细白皙的素手与精致刺绣衣袖轻抬于碧波之上，指尖恰好温柔承接一片飘落粉瓣，水珠落入水面荡开一圈清澈涟漪，背景化作璀璨金绿散景光斑`,
-        motion: 'Delicate macro breathing camera with dreamy shallow depth of field; a single pink petal settles softly onto her graceful outstretched hand as concentric water ripples expand below.',
+      WORLD_TABLEAU: {
+        image: `35mm 三层景深华丽叙事全景，围绕${mood}构建极具故事张力的前景、中景与远景光影层次，海蓝长发少女偏置一侧自然融入当下氛围，绝不看镜头`,
+        enVisual: `Lush three-layer theatrical tableau in ${mood} with rich foreground shadow elements, glowing midground architecture, and sky-blue long-haired anime girl absorbed off-center`,
+        motion: 'Smooth slow 35mm parallax camera drift revealing rich layered depth while breeze ripples hair, fabrics, and glowing atmospheric light.',
       },
-      FRAME_IN_FRAME: {
-        image: `50mm 前景遮挡「框中框」偷拍式电影镜头，透过前景虚化的古雅圆形月亮门与摇曳垂柳帘向内望去；少女位于画面左侧三分之一处侧身静坐水榭木栏旁，低头专注凝视水面漂浮落花，神态松弛自然、完全不察觉镜头`,
-        motion: 'Subtle horizontal parallax truck gliding smoothly past blurred foreground moon-gate and willow leaves; the seated girl stays looking down peacefully at floating petals, never looking at camera.',
+      SCENERY_ARCHITECTURAL: {
+        image: `纯宏大建筑与天际光影电影空镜（无任何人物），聚焦${mood}中最具辨识度的地标轮廓、云霞或夜色灯火，冷暖明暗对比强烈如剧场版壁纸`,
+        enVisual: `Pure architectural and sky spectacle still with ZERO people in ${mood}, dramatic warm-vs-cool cinema lighting, luminous atmospheric depth`,
+        motion: 'Serene cinematic drift across dramatic clouds, swaying architectural details, and shimmering ambient light rays with zero people.',
       },
-      PROFILE: {
-        image: `85mm 浅景深金色逆光纯 90° 水平正侧颜中近景，人物位于画面左侧三分之一、面朝正右方（右侧留出开阔花林光影视线空间），微闭双眼仰迎暖阳清风，金色轮廓光勾勒飘逸海蓝发丝与柔和睫毛，绝不看镜头、不画鲸尾`,
-        motion: 'Calm intimate 85mm camera; golden sunlit breeze sweeps strands of sky-blue hair across her peaceful closed-eye 90-degree side profile as glowing petals drift past, never turning toward camera.',
+      SCENERY_ATMOSPHERE: {
+        image: `50mm 电影氛围静物与环境细节空镜（无任何人物，绝非室内茶杯看窗），细腻呈现${mood}中独有的故事小物与光影散景层次`,
+        enVisual: `Poetic atmospheric still-life detail shot with ZERO people showcasing authentic story objects native to ${mood} bathed in rich bokeh light`,
+        motion: 'Delicate slow 50mm breathing camera across shimmering atmospheric light, drifting petals or dust motes, and tactile textures.',
       },
-      TOP_DOWN: {
-        image: `28mm 垂直 90° 正上方上帝视角顶拍（绝不露正脸！），俯瞰青石拱桥与落满粉白花瓣的碧绿河道，少女撑着一把绘有淡雅花卉水波纹样的精致油纸伞缓步过桥，圆形伞面、飞散花雨与水面细雨同心涟漪形成惊艳的几何平面构图`,
-        motion: 'Smooth vertical overhead top-down hover; delicate raindrops create expanding concentric rings on the emerald canal while petals swirl past the completely rigid oil-paper umbrella.',
+      LOW_HEROIC: {
+        image: `28mm 低机位礼貌仰拍全景，高耸建筑轮廓与瑰丽天光在上方铺展，海蓝长发少女迎风抬头远望，构图极具史诗电影张力`,
+        enVisual: `Respectful dramatic low-angle 28mm shot with towering scenery and radiant sky above the sky-blue long-haired anime girl gazing outward`,
+        motion: 'Graceful subtle upward crane drift as billowing sky clouds and flowing sky-blue hair move smoothly in the breeze, never looking at camera.',
       },
-      OTS: {
-        image: `35mm 电影过肩镜头 OTS，机位紧贴少女左后肩外侧（前景左下仅露柔和虚化的海蓝长发背面、一只天蓝鲸鳍耳轮廓与半边背肩，绝不露正脸），焦点清晰投向前方华灯初上的湖面画舫、飘浮河灯与暮色群山，观众与她共享震撼视野`,
-        motion: 'Gentle forward push-in past the softly blurred foreground blue hair and shoulder toward glowing twilight lantern boats drifting across shimmering lake reflections.',
+      WINDOW_THRESHOLD: {
+        image: `50mm 门廊/车窗/帷幕光影边界构图，冷暖光影自然分割空间，海蓝长发少女置身边界处专注望向画外，情绪细腻动人`,
+        enVisual: `Intimate 50mm architectural threshold framing splitting warm interior glow and cool exterior twilight around the sky-blue long-haired anime girl looking outward`,
+        motion: 'Subtle horizontal parallax drift past foreground frame while gentle light and breeze animate her sky-blue hair, never looking at camera.',
       },
-      REFLECTION: {
-        image: `28mm 广角镜面水影与逆光纯背影剪影，低地平线构图；少女以修长优雅的纯背影立于如镜暮色湖畔木台边缘，面朝瑰丽紫金晚霞与升空千盏暖灯，整片天空霞光、灯火与她的背影衣袂在平静水面映出完整对称倒影，绝不回头看镜头`,
-        motion: 'Serene wide breathing drift as twilight clouds, rising sky lanterns, and her calm backlit silhouette shimmer smoothly in mirror-like lake reflections, character stays facing away.',
+      SIDE_TRACKING: {
+        image: `35mm 横向平行电影跟拍镜头，捕捉海蓝长发少女在${mood}世界中的自然动线与层叠背景光影，完全不察觉镜头`,
+        enVisual: `Fluid 35mm lateral tracking film shot of the sky-blue long-haired anime girl moving naturally along a rich layered background in ${mood}`,
+        motion: 'Smooth lateral 35mm tracking glide matching her natural pace as rich parallax scenery drifts calmly behind, never looking at camera.',
       },
-      CLIMAX_WIDE: {
-        image: `35mm 动态情绪高潮广角全景（全画面严格只有主角 1 位少女），漫天发光花瓣与金色晨雾在开阔水岸与天际铺展，少女轻盈迎风小跑转身、仰望渐亮的天际霞光，海蓝长发与飘逸衣袂在风中划出优美弧线，绝不呆板盯镜头`,
-        motion: 'Graceful wide cinematic drift through swirling luminous petals and golden dawn mist as her flowing blue hair and outfit billow in the breeze while she gazes toward the brightening horizon, never looking at camera.',
+      THREE_QUARTER_ACTION: {
+        image: `50mm 四分之三身自然动作叙事中景，捕捉海蓝长发少女与${mood}标志性元素优雅互动的生动瞬间，光影华丽通透`,
+        enVisual: `Expressive 50mm three-quarter medium shot of the sky-blue long-haired anime girl gracefully interacting with signature elements of ${mood} in dramatic cinema light`,
+        motion: 'Calm cinematic 50mm drift capturing gentle fabric ripple, drifting atmospheric particles, and natural candid motion without looking at camera.',
+      },
+      EMOTIONAL_PROFILE: {
+        image: `85mm 浅景深电影情绪侧颜近景，强烈轮廓光勾勒飘逸海蓝发丝与微动睫毛，神情温柔专注望向画外光影，绝不看镜头、不画鲸尾`,
+        enVisual: `Poetic 85mm shallow-DOF side-profile portrait with luminous rim light tracing flowing sky-blue hair as she gazes thoughtfully off-frame`,
+        motion: 'Intimate steady 85mm camera as soft breeze sweeps sunlit strands of sky-blue hair across her expressive side profile, never turning to camera.',
+      },
+      SILHOUETTE_LIGHT: {
+        image: `28mm 强戏剧反差逆光剪影宽景，海蓝长发少女完全背对镜头直面${mood}中最震撼的发光天际或灯火奇观，轮廓光华丽通透`,
+        enVisual: `High-contrast 28mm dramatic backlit rear silhouette wide shot of the sky-blue long-haired anime girl facing completely away toward a breathtaking luminous backdrop`,
+        motion: 'Serene wide breathing drift as luminous sky light, drifting particles, and her backlit hair ripple gently while she remains facing away.',
+      },
+      OTS_VISTA: {
+        image: `35mm 电影过肩镜头 OTS，前景一侧仅露虚化海蓝长发背影与小鲸鳍耳轮廓，焦点清晰投向前方${mood}最具震撼力的宏阔远景`,
+        enVisual: `Immersive 35mm over-the-shoulder shot past blurred sky-blue hair and light-blue whale-fin ear onto a breathtaking vista in ${mood}`,
+        motion: 'Gentle forward push-in past softly blurred foreground hair toward the luminous vista expanding ahead.',
+      },
+      HIGH_DIAGONAL: {
+        image: `28mm 45° 高位斜角俯拍（绝非圆形阳台顶拍），借助${mood}独有的斜坡、长桥或庭院对角纵深构建凌厉电影空间构图，海蓝长发少女穿行其中`,
+        enVisual: `Dynamic 28mm 45-degree high-angle diagonal film shot across iconic architecture and pathways in ${mood} with the sky-blue long-haired anime girl below`,
+        motion: 'Smooth diagonal high-angle crane glide over the layered pathways and swaying foliage below.',
+      },
+      CLIMAX_CENTERPIECE: {
+        image: `35mm 全片情绪高潮核心奇观大场面（全画面严格只有主角 1 位海蓝长发少女），围绕${mood}最燃最美的高潮意象呈现极致光影爆发与动态气韵`,
+        enVisual: `Monumental 35mm emotional climax masterpiece centerpiece in ${mood} with ONLY ONE sky-blue long-haired anime girl surrounded by breathtaking peak light and swirling atmosphere`,
+        motion: 'Sweeping smooth 35mm cinematic drift through swirling luminous atmospheric particles and dramatic peak lighting as hair and fabrics flow gracefully, never looking at camera.',
       },
       OUTRO_HERO: {
-        image: `50mm 柔和晨光电影谢幕中近景，前景右侧点缀粉金虚焦盛开花枝，少女位于画面略偏左三分之一（与开场构图遥相呼应），双肩松弛微侧、轻柔转眸露出全片最温柔明媚的闭唇微笑，晨光洒满眼眸与随风微扬的天蓝发丝，不画鲸尾`,
-        motion: 'Gentle slow pull-back 50mm epilogue camera; warm dawn particles and blossoms drift softly upward while the girl blinks naturally with a tender serene closed-lip smile.',
+        image: `50mm 柔和余韵电影谢幕中近景，前景点缀虚焦氛围光影，海蓝长发少女位于画面偏左三分之一，双肩松弛微侧露出温柔闭唇微笑，不画鲸尾`,
+        enVisual: `Warm poetic 50mm theatrical epilogue close-up with soft foreground bokeh, sky-blue long-haired anime girl off-center on left third with tender relaxed closed-lip smile`,
+        motion: 'Gentle slow pull-back 50mm epilogue camera; luminous particles drift softly while the girl blinks naturally with a tender serene closed-lip smile.',
       },
     };
-    let sceneryCounter = 0;
-    plannedScenes = shotSlots.map((slot) => {
-      const fb = slot.shotKey === 'SCENERY'
-        ? richFallbackByKey.SCENERY[(sceneryCounter++) % richFallbackByKey.SCENERY.length]
-        : (richFallbackByKey[slot.shotKey] || richFallbackByKey.POSTER_HERO);
+    plannedScenes = defaultSlots.map((slot) => {
+      const fb = richFallbackByKey[slot.shotKey] || richFallbackByKey.WORLD_TABLEAU;
       return {
         image: fb.image,
+        enVisual: fb.enVisual,
         motion: fb.motion,
         hasHero: slot.hasHero,
         shotSpec: slot,
@@ -888,7 +1077,7 @@ export async function generateStoryboardScenes({
     });
   }
 
-  log(`[mv-maker] 🎬 《${title}》绘本美术圣经已定稿 (${plannedScenes.length} 幕微连贯构图 | 择风:${artBible.styleArchetype} | 常识:${artBible.worldPhysics}) | 意象库:[${(artBible.motifKit || []).join('·')}] | 旅程:${artBible.continuityJourney || artBible.storyArc}`);
+  log(`[mv-maker] 🎬 《${title}》绘本美术圣经已定稿 (${plannedScenes.length} 幕自由编排 | 择风:${artBible.styleArchetype} | 常识:${artBible.worldPhysics}) | 机位链:[${plannedScenes.map((x) => x.shotSpec?.shotKey).join('→')}] | 意象库:[${(artBible.motifKit || []).join('·')}]`);
   const useAgnes = Boolean(readAgnesApiKey());
   const concurrency = useAgnes ? 1 : Math.min(2, plannedScenes.length);
   const pauseMs = useAgnes ? 3000 : 900;
@@ -897,26 +1086,25 @@ export async function generateStoryboardScenes({
 
   const buildShotPrompt = (i, fixDirective = '') => {
     const sc = plannedScenes[i];
-    const slot = sc.shotSpec || shotSlots[i] || CINEMA_SHOT_SLOTS_12[0];
+    const slot = sc.shotSpec || shotSlots[i] || SHOT_GRAMMAR_LIBRARY.WORLD_TABLEAU;
     const heroClause = buildHeroClauseForShot(slot, artBible, moodProf);
-    const continuityLine = [sc.timeOfDay ? `时段：${sc.timeOfDay}` : '', sc.location ? `地点：${sc.location}` : '', sc.connectsFromPrev ? `承接：${sc.connectsFromPrev}` : '']
+    const continuityLine = [sc.timeOfDay ? `时段：${sc.timeOfDay}` : '', sc.location ? `地点：${sc.location}` : '']
       .filter(Boolean)
       .join('｜');
     return [
-      fixDirective ? `【必须立即修正的质检问题】${fixDirective}。` : '',
-      `【电影机位与构图要求】${slot.cnCameraRule}。`,
-      `【画风与配色】${artBible.artStyle}，色调：${artBible.palette}，16:9 满幅全屏电影级构图（严禁上下黑边或画框，严禁大片空白灰雾背景）。`,
-      `【物理世界观红线】${worldPhysicsRule.cnRule}`,
-      continuityLine ? `【连续时空坐标】${continuityLine}。` : '',
+      fixDirective ? `【必须修正】${fixDirective}。` : '',
+      `【本幕核心画面】${sc.image}。`,
+      continuityLine ? `【时空】${continuityLine}。` : '',
+      `【专属画风与配色】${artBible.artStyle}；色彩：${artBible.palette}。`,
       heroClause,
-      `本幕剧情分镜：${sc.image}。`,
-      '严格遵守：角色嘴唇自然闭合（绝不张嘴唱歌）、不画演奏乐器手部特写、严禁赤脚；全年龄健康尊重构图，严禁仰拍裙底或擦边元素；画面内严禁出现任何文字/汉字/英文/数字/招牌字/水印或边框。',
+      `【机位参考】${slot.cnCameraRule}。`,
+      '闭唇不唱歌、不赤脚、全画面绝对零文字/零书法/零招牌/零水印。',
     ].filter(Boolean).join('');
   };
 
   const drawSingleShot = async (i, fixDirective = '') => {
     const sc = plannedScenes[i];
-    const slot = sc.shotSpec || shotSlots[i] || CINEMA_SHOT_SLOTS_12[0];
+    const slot = sc.shotSpec || shotSlots[i] || SHOT_GRAMMAR_LIBRARY.WORLD_TABLEAU;
     const p = buildShotPrompt(i, fixDirective);
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
@@ -925,6 +1113,8 @@ export async function generateStoryboardScenes({
           hasHero: Boolean(sc.hasHero),
           shotSpec: slot,
           enStyleDirective: artBible.enStyleDirective || styleArch.enStyleDirective,
+          enPaletteLighting: artBible.enPaletteLighting || '',
+          enSceneVisual: sc.enVisual || '',
           enWorldPhysics: worldPhysicsRule.enRule,
           fixDirective,
           log,
@@ -2457,6 +2647,55 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         workers: flags.workers ? Number(flags.workers) : 3,
       });
       console.log(JSON.stringify(res, null, 2));
+    } else if (cmd === 'storyboard') {
+      const sb = await generateStoryboardScenes({
+        title: flags.song || flags.title || '',
+        artist: flags.artist || '',
+        original: flags.original === 'true',
+        moodHint: flags.mood || '',
+        lrcPath: flags.lrc || '',
+        songMood: flags['song-mood'] || '',
+        count: flags['scene-count'] ? Number(flags['scene-count']) : DEFAULTS.sceneCount,
+        style: flags['draw-style'] || 'none',
+        enableVlmQa: flags['no-vlm-qa'] !== 'true',
+      });
+      if (flags['out-json']) {
+        fs.mkdirSync(path.dirname(path.resolve(flags['out-json'])), { recursive: true });
+        fs.writeFileSync(flags['out-json'], JSON.stringify(sb, null, 2));
+      }
+      if (flags['out-grid'] && Array.isArray(sb.scenes) && sb.scenes.length) {
+        fs.mkdirSync(path.dirname(path.resolve(flags['out-grid'])), { recursive: true });
+        const py = `
+import sys, json
+from PIL import Image, ImageDraw
+scenes = json.loads(sys.argv[1])
+specs = json.loads(sys.argv[2])
+out_p = sys.argv[3]
+cols = 4 if len(scenes) >= 4 else len(scenes)
+rows = (len(scenes) + cols - 1) // cols
+tw, th = 640, 360
+canvas = Image.new("RGB", (cols * tw, rows * th), (12, 16, 24))
+draw = ImageDraw.Draw(canvas)
+for idx, p in enumerate(scenes):
+    im = Image.open(p).convert("RGB").resize((tw, th), Image.Resampling.LANCZOS)
+    r, c = divmod(idx, cols)
+    canvas.paste(im, (c * tw, r * th))
+    sk = (specs[idx] or {}).get("shotKey", "") if idx < len(specs) else ""
+    tag = f"#{idx + 1} {sk}".strip()
+    draw.rectangle([c * tw + 10, r * th + 10, c * tw + 10 + len(tag) * 7 + 16, r * th + 34], fill=(0, 0, 0))
+    draw.text((c * tw + 18, r * th + 16), tag, fill=(255, 255, 255))
+canvas.save(out_p, "JPEG", quality=88)
+`;
+        await new Promise((resolve, reject) => {
+          execFile(
+            DEFAULTS.pythonBin,
+            ['-c', py, JSON.stringify(sb.scenes), JSON.stringify(sb.sceneShotSpecs || []), flags['out-grid']],
+            { timeout: 45000 },
+            (err) => (err ? reject(err) : resolve()),
+          );
+        });
+      }
+      console.log(JSON.stringify(sb, null, 2));
     } else {
       console.error([
         '用法:',
@@ -2464,6 +2703,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         '     node templates/mv-maker.mjs render --audio <wav> --title <歌名> [--artist <原唱>] [--lrc <lrc>] [--cover <图>] [--scenes a.png,b.png] [--video-mode auto|video|image] [--theme storybook|vinyl|cassette] --out <out.mp4>',
         '  2) 端到端演唱 + 自动 MV:',
         '     node templates/mv-maker.mjs produce --song <歌名> [--artist <原唱>] [--duet-mode auto|solo|duet] [--video-mode auto|video|image] [--length full|half] [--theme storybook|vinyl|cassette] [--draw] --out <out.mp4>',
+        '  3) 仅生成 12 幕专属绘本与预览拼图（不渲染视频）:',
+        '     node templates/mv-maker.mjs storyboard --song <歌名> [--artist <原唱>] [--lrc <lrc>] [--mood <意象>] [--out-json <sb.json>] [--out-grid <grid.jpg>]',
       ].join('\n'));
       process.exit(2);
     }

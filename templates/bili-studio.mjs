@@ -957,7 +957,8 @@ function startProduceJob({
 }) {
   const cleanName = String(title || song || '').replace(/[《》]/g, '').trim();
   if (!cleanName) throw new Error('歌名不能为空');
-  if (activeJobs.size >= 2) throw new Error('已有正在进行中的制片任务，请稍候完成后再新建');
+  const runningCount = [...activeJobs.values()].filter((j) => j.status === 'running').length;
+  if (runningCount >= 2) throw new Error('已有正在进行中的制片任务，请稍候完成后再新建');
 
   const resolvedTheme = ['storybook', 'cassette', 'vinyl'].includes(theme) ? theme : 'storybook';
   const jobId = 'job_' + crypto.randomBytes(5).toString('hex');

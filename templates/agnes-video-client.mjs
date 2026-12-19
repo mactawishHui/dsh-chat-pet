@@ -279,16 +279,29 @@ export function buildCinematicMotionPrompt({
 
   const cameraMoveByScale = {
     EWS: 'Ultra-smooth wide panoramic aerial crane drift gliding slowly across the vast landscape.',
+    GRAND_ESTABLISH: 'Ultra-smooth wide panoramic establishing drift gliding slowly across the grand song-native architecture and sky.',
+    WORLD_TABLEAU: 'Fluid slow 35mm theatrical parallax drift across rich foreground, midground, and background layers.',
     TOP_DOWN: 'Steady high overhead vertical drift floating gently above the symmetrical scene.',
+    HIGH_DIAGONAL: 'Smooth 45-degree high-angle diagonal crane glide over layered streets, bridges, or courtyards.',
     INSERT: 'Subtle macro breathing camera with delicate shallow depth-of-field shimmer on petals and water ripples.',
     OTS: 'Gentle forward push-in past the softly blurred foreground shoulder toward the luminous vista ahead.',
+    OTS_VISTA: 'Gentle forward push-in past softly blurred foreground sky-blue hair and shoulder toward the expansive vista ahead.',
     FRAME_IN_FRAME: 'Subtle horizontal parallax truck shot gliding smoothly past foreground frame pillars or willow branches.',
+    WINDOW_THRESHOLD: 'Intimate subtle parallax drift across the luminous window, doorway, or curtain threshold.',
+    SIDE_TRACKING: 'Smooth lateral 35mm tracking glide matching her natural pace across the layered background.',
+    THREE_QUARTER_ACTION: 'Calm cinematic 50mm drift capturing gentle fabric ripple, drifting light particles, and natural candid motion.',
     PROFILE: 'Calm steady intimate camera as gentle breeze sweeps sunlit hair strands across the pure 90-degree side profile.',
+    EMOTIONAL_PROFILE: 'Poetic intimate 85mm camera as soft breeze sweeps luminous sky-blue hair strands across her expressive side profile.',
     BACK: 'Smooth gentle trailing drift from behind as flowing hair, fabrics, and drifting petals move naturally in the breeze.',
     REFLECTION: 'Serene slow drift as mirror-like water ripples and glowing light reflections shimmer softly.',
-    SCENERY: 'Poetic slow cinematic drift across shifting light rays, swaying branches, drifting petals or clouds, wind chimes, or shimmering water ripples.',
+    SILHOUETTE_LIGHT: 'Serene wide breathing drift as dramatic backlighting, glowing sky or firelight, and flowing hair ripple gently.',
+    SCENERY: 'Poetic slow cinematic drift across shifting light rays, swaying branches, drifting petals or clouds, or shimmering water ripples.',
+    SCENERY_ARCHITECTURAL: 'Majestic slow cinematic drift across iconic architecture, shifting sky clouds, drifting snow or glowing lantern light.',
+    SCENERY_ATMOSPHERE: 'Delicate slow 50mm breathing camera across shimmering bokeh light, drifting motes, and atmospheric textures.',
+    LOW_HEROIC: 'Graceful subtle upward crane drift against towering sky clouds, stage curtains, or architecture.',
     TWO_SHOT: 'Warm gentle camera drift capturing the two companions side-by-side as blossoms and soft breeze flow around them.',
-    CLIMAX_WIDE: 'Sweeping smooth wide 35mm cinematic camera drift following the lone anime girl striding gracefully in golden light, wind flowing through her sky-blue hair and outfit, never looking at camera.',
+    CLIMAX_WIDE: 'Sweeping smooth wide 35mm cinematic camera drift following the lone anime girl in golden light, wind flowing through her sky-blue hair and outfit, never looking at camera.',
+    CLIMAX_CENTERPIECE: 'Sweeping smooth 35mm theatrical centerpiece drift through peak atmospheric light, drifting petals, snow, or sparks, never looking at camera.',
   };
   const scaleKey = spec?.shotKey || '';
   const camBit = cameraMoveByScale[scaleKey] ? `${cameraMoveByScale[scaleKey]} ` : '';

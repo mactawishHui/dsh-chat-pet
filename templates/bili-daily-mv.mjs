@@ -1,19 +1,15 @@
 #!/usr/bin/env node
 /**
- * bili-daily-mv.mjs — 每日定时自动制作 1 首完整版 MV，自动 F0 音质自检通过后上传至 B 站定时发布队列（默认 18:00 放出）
+ * bili-daily-mv.mjs — 每日无人值守自动制作 2 首完整 1080p MV 并入待发队列（默认每天 10:00 Asia/Beijing 触发）
  *
- * 触发方式：
- *   - systemd timer（默认每天 18:00 Asia/Beijing 执行：当天定时稿件 18:00 放出的同时开始创作明天这一首，当晚 ~18:30 即可在管理后台与 B 站后台审核）
- *   - 或手工执行：node /opt/qq-cover/bili-daily-mv.mjs [--force] [--no-schedule]
- *
- * 安全护栏：
+ * 工作流：
  *   1. 检查磁盘剩余空间 >= minFreeDiskMb（默认 3 GB），不足自动跳过防撑爆服务器；
- *   2. 读取 /opt/qq-bridge/state/bili-studio/mv-queue.json，检查 enabled===true 且当日尚未执行（--force 可忽略）；
- *   3. 调用本机 127.0.0.1:3380 /api/bili/queue/run-next 启动 studio_mv 高保真全曲制作任务；
- *   4. 若开启 autoScheduleDaily（默认 true）：制片完成且通过自动音质自检（无严重八度跳频/卡顿）后，
- *      自动通过 B 站官方定时发布（--dtime 下一空闲日期的 18:00 CST）上传，白天提前转码过审，
- *      主人随时可在 B 站创作中心 → 内容管理 → 稿件管理 → 定时发布 预览或取消；
- *      若质检未通过则严格拦截留在本地草稿箱，绝不把瑕疵音频传上 B 站！
+ *   2. 读取 /opt/qq-bridge/state/bili-studio/mv-queue.json，检查 enabled===true；
+ *   3. 调用本机 127.0.0.1:3380 POST /api/bili/queue/run-daily-batch：
+ *      - 自动从单人女声舒适区曲库补货（严格排除戏腔/男女对唱/高风险曲目）；
+ *      - 串行产出 2 首通过三重硬门禁（音频防跑调防空唱 + 字幕对齐 + VLM人物一致性）的完整 1080p MV；
+ *      - 每首通过即默认进入 queued_publish 待发队列并把成片发到主人 QQ（不回复即默认通过，回复「不通过」秒移出）；
+ *      - 单首质检不通过则静默丢弃并自动补试下一首，不打扰主人。
  */
 
 import fs from 'node:fs';
@@ -23,18 +19,8 @@ import { execFileSync } from 'node:child_process';
 const STATE_DIR = process.env.QQ_BRIDGE_STATE_DIR || '/opt/qq-bridge/state';
 const STUDIO_DIR = process.env.BILI_STUDIO_DIR || path.join(STATE_DIR, 'bili-studio');
 const QUEUE_FILE = path.join(STUDIO_DIR, 'mv-queue.json');
-const DRAFTS_FILE = path.join(STUDIO_DIR, 'drafts.json');
 const CONSOLE_TOKEN_PATH = process.env.CONSOLE_TOKEN_PATH || path.join(STATE_DIR, 'console-token');
 const STUDIO_BASE = (process.env.BILI_STUDIO_URL || 'http://127.0.0.1:3380').replace(/\/+$/, '');
-
-function countReadyStorybookReserve() {
-  const drafts = readJson(DRAFTS_FILE, []);
-  if (!Array.isArray(drafts)) return 0;
-  return drafts.filter((d) =>
-    ['audio_review', 'pending_review', 'scheduled'].includes(d?.status)
-    && (d?.status === 'audio_review' || d?.meta?.theme === 'storybook' || String(d?.assets?.video || '').includes('-storybook.mp4'))
-  ).length;
-}
 
 function getFreeDiskMb(targetDir) {
   try {
@@ -59,8 +45,7 @@ function readJson(p, fallback) {
 
 async function main() {
   const force = process.argv.includes('--force');
-  const noSchedule = process.argv.includes('--no-schedule');
-  const q = readJson(QUEUE_FILE, { enabled: false, autoScheduleDaily: true, minFreeDiskMb: 3072, items: [] });
+  const q = readJson(QUEUE_FILE, { enabled: false, minFreeDiskMb: 3072, items: [] });
 
   if (!force && !q.enabled) {
     console.log('[bili-daily-mv] 每日定时出片开关已关闭 (enabled=false)，本次跳过。');
@@ -74,26 +59,15 @@ async function main() {
     process.exit(0);
   }
 
-  // 常备库存兜底策略（默认 targetReserveCount=3）：只要待审+定时中的现代绘本 MV 存货不足 3 首，就自动补做 1 首入库兜底！
-  const targetReserve = Math.max(1, Number(q.targetReserveCount) || 3);
-  const readyReserve = countReadyStorybookReserve();
-  const needTopUp = readyReserve < targetReserve;
-  if (!force && !needTopUp) {
-    console.log(`[bili-daily-mv] ✅ 当前常备绘本 MV 库存已满 (${readyReserve}/${targetReserve} 首待审或定时中)，本次跳过补库。`);
-    return;
-  }
-
   const token = readText(CONSOLE_TOKEN_PATH);
   const headers = { 'content-type': 'application/json' };
   if (token) headers['x-console-token'] = token;
 
-  const autoSchedule = !noSchedule && q.autoScheduleDaily === true;
-  const audioOnly = q.audioFirst !== false;
-  const res = await fetch(`${STUDIO_BASE}/api/bili/queue/run-next`, {
+  const res = await fetch(`${STUDIO_BASE}/api/bili/queue/run-daily-batch`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ force: Boolean(force || needTopUp), autoSchedule, audioOnly }),
-    signal: AbortSignal.timeout(20000),
+    body: JSON.stringify({ force }),
+    signal: AbortSignal.timeout(30000),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data?.ok) {
@@ -106,11 +80,8 @@ async function main() {
     return;
   }
 
-  const modeDesc = autoSchedule
-    ? '制片+质检通过后自动上传 B 站定时发布(18:00)'
-    : '仅存本地草稿箱';
   console.log(
-    `[bili-daily-mv] ✅ 已启动今日定时 MV 制片（${modeDesc}）: 《${data.item?.song}》(${data.item?.artist || '原唱自动识别'}) | job=${data.job?.id} | freeDisk=${freeMb}MB`
+    `[bili-daily-mv] ✅ 已启动今日无人值守双首批次（首曲）：《${data.item?.song}》(${data.item?.artist || '原唱自动识别'}) | job=${data.job?.id} | queuedNow=${data.queuedNow ?? 0} | freeDisk=${freeMb}MB`
   );
 }
 

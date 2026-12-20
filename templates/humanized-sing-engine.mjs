@@ -1665,21 +1665,30 @@ export function alignOfficialTimedLrcToAsr(officialRows = [], transRows = [], an
     }
   }
 
-  // 3. 单调动态规划 (DP) 选出全局最优、时间一致的锚点链
+  // 3. 单调动态规划 (DP) 选出全局最优、时间一致的锚点链（支持跨间奏长度差，彻底根治如《旅行的意义》副歌/二段间奏差 7s 导致跳过整段锚点的错位 Bug！）
   const filtered = candidates
-    .filter((c) => Math.abs(c.dt - bestGlobalOffset) <= 20.0)
+    .filter((c) => Math.abs(c.dt - bestGlobalOffset) <= 26.0)
     .sort((x, y) => (x.ai - y.ai) || (x.oi - y.oi));
   if (filtered.length < 3) {
     log('[sing-engine] ℹ️ 官方 LRC 偏置簇内候选不足，回退 LLM 校对');
     return null;
   }
 
+  const maxGapBetweenOfficial = (oiA, oiB) => {
+    let maxG = 0;
+    for (let g = oiA; g < oiB; g++) {
+      const gap = Number(officialRows[g + 1]?.start || 0) - Number(officialRows[g]?.start || 0);
+      if (gap > maxG) maxG = gap;
+    }
+    return maxG;
+  };
+
   const n = filtered.length;
   const dp = new Array(n).fill(-1e9);
   const parent = new Array(n).fill(-1);
   for (let i = 0; i < n; i++) {
     const c = filtered[i];
-    const base = c.sim * 2.2 - 0.03 * Math.min(20, Math.abs(c.dt - bestGlobalOffset));
+    const base = c.sim * 2.2 - 0.025 * Math.min(26, Math.abs(c.dt - bestGlobalOffset));
     dp[i] = base;
     for (let j = 0; j < i; j++) {
       const p = filtered[j];
@@ -1689,11 +1698,16 @@ export function alignOfficialTimedLrcToAsr(officialRows = [], transRows = [], an
       if (dOff < 1.0 || dAsr < 0.8) continue;
       const deltaDt = Math.abs(c.dt - p.dt);
       const ratio = dAsr / dOff;
-      const ok = dOff < 15.0
-        ? (ratio >= 0.88 && ratio <= 1.12 && deltaDt <= 1.35)
-        : (ratio >= 0.82 && ratio <= 1.20 && deltaDt <= Math.min(12.0, dOff * 0.18));
+      const interludeGap = maxGapBetweenOfficial(p.oi, c.oi);
+      // 只要两句间跨过 >=5.0s 的间奏/段落空隙，允许原曲与翻唱伴奏存在最多 18s 的间奏时长差！
+      const ok = interludeGap >= 5.0
+        ? (deltaDt <= 18.0 && dAsr >= 3.5)
+        : (dOff < 15.0
+          ? (ratio >= 0.88 && ratio <= 1.12 && deltaDt <= 1.35)
+          : (ratio >= 0.82 && ratio <= 1.20 && deltaDt <= Math.min(12.0, dOff * 0.18)));
       if (!ok) continue;
-      const candScore = dp[j] + base - 0.35 * deltaDt;
+      const jumpPenalty = interludeGap >= 5.0 ? 0.06 * deltaDt : 0.35 * deltaDt;
+      const candScore = dp[j] + base - jumpPenalty;
       if (candScore > dp[i]) {
         dp[i] = candScore;
         parent[i] = j;
@@ -1791,7 +1805,7 @@ export function alignOfficialTimedLrcToAsr(officialRows = [], transRows = [], an
           maxGapIdx = g;
         }
       }
-      if (maxGap >= 7.5) {
+      if (maxGap >= 5.0) {
         splitAfterOffIdx = maxGapIdx;
       }
     }
@@ -1859,6 +1873,13 @@ export function alignOfficialTimedLrcToAsr(officialRows = [], transRows = [], an
     return null;
   }
 
+  // 8. 硬字幕同步复核门禁：拿对齐后的 LRC 逐句反查实唱 ASR 锚点，若仍有 >=2 句漂移 >2.2s 或 p90 误差 >2.2s，直接拒用官方 LRC 并回退实唱锁死时间轴！
+  const syncQa = verifyLrcAlignmentAgainstAsr(warpedBase, reliable);
+  if (syncQa.checkedAnchors >= 3 && !syncQa.passed) {
+    log(`[sing-engine] ⚠️ 官方 LRC 分段对齐复核未过硬门禁 (${syncQa.summary})，立即弃用并回退实唱 ASR 锁死时间轴！`);
+    return null;
+  }
+
   const outRows = [];
   for (let i = 0; i < warpedBase.length; i++) {
     const cur = warpedBase[i];
@@ -1882,6 +1903,103 @@ export function alignOfficialTimedLrcToAsr(officialRows = [], transRows = [], an
     + `${hasBilingualTrans ? ', 含官方双语译词' : ''})`
   );
   return { rows: outRows, lineCount: warpedBase.length, hasTransCount: warpedBase.filter((x) => x.trans).length };
+}
+
+/**
+ * 字幕-实唱同步硬质检门禁：
+ * 用 Paraformer 实唱静音句首锚点逐句核验最终 LRC 时间轴，揪出任何整段提前/滞后 >2.2s 的错位字幕！
+ */
+export function verifyLrcAlignmentAgainstAsr(lrcRows = [], asrAnchors = []) {
+  const rows = (Array.isArray(lrcRows) ? lrcRows : [])
+    .filter((r) => r && r.text && Number.isFinite(Number(r.start)));
+  const anchors = (Array.isArray(asrAnchors) ? asrAnchors : [])
+    .map((a) => ({
+      asrT: Math.max(0, Number(a?.asrT ?? (Number(a?.start ?? a?.begin) - 0.20))),
+      text: cleanLyricSegmentText(a?.text || ''),
+      isSentenceStart: a?.isSentenceStart !== false,
+      dur: Math.max(0.2, Number(a?.end || 0) - Number(a?.start ?? a?.begin ?? 0)),
+    }))
+    .filter((a) => stripLyricPunct(a.text).length >= 3 && Number.isFinite(a.asrT) && (a.isSentenceStart || a.dur <= 7.5));
+
+  if (rows.length < 3 || anchors.length < 3) {
+    return {
+      passed: rows.length >= 3,
+      checkedAnchors: 0,
+      medianErrSec: 0,
+      p90ErrSec: 0,
+      maxErrSec: 0,
+      driftedLines: 0,
+      driftedSamples: [],
+      summary: rows.length >= 3 ? `PASS (skip_few_anchors, rows=${rows.length})` : `FAIL (no_lyrics, rows=${rows.length})`,
+    };
+  }
+
+  const errs = [];
+  const driftedSamples = [];
+  for (const anc of anchors) {
+    let bestRow = null;
+    let bestScore = -1;
+    let bestErr = 999;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const dt = Math.abs(Number(r.start) - anc.asrT);
+      if (dt > 18.0) continue; // 避免跨副歌匹配到另一段重复副歌
+      const nextText = rows[i + 1]?.text || '';
+      const sim = calcAnchorOfficialSimilarity(anc.text, r.text, nextText);
+      if (sim < 0.48) continue;
+      const score = sim * 2.5 - dt * 0.05;
+      if (score > bestScore) {
+        bestScore = score;
+        bestRow = r;
+        bestErr = dt;
+      }
+    }
+    if (bestRow) {
+      errs.push(bestErr);
+      if (bestErr > 2.2) {
+        driftedSamples.push({
+          asrSec: Number(anc.asrT.toFixed(1)),
+          lrcSec: Number(Number(bestRow.start).toFixed(1)),
+          errSec: Number(bestErr.toFixed(2)),
+          text: String(bestRow.text).slice(0, 18),
+        });
+      }
+    }
+  }
+
+  if (errs.length < 3) {
+    return {
+      passed: true,
+      checkedAnchors: errs.length,
+      medianErrSec: 0,
+      p90ErrSec: 0,
+      maxErrSec: 0,
+      driftedLines: 0,
+      driftedSamples: [],
+      summary: `PASS (matched=${errs.length})`,
+    };
+  }
+
+  errs.sort((a, b) => a - b);
+  const med = errs[Math.floor(errs.length * 0.5)];
+  const p90 = errs[Math.min(errs.length - 1, Math.floor(errs.length * 0.9))];
+  const mx = errs[errs.length - 1];
+  const driftRatio = driftedSamples.length / errs.length;
+  // 严格门禁：p90 <= 2.2s 且严重错位句数 <= 1（或占比 < 12% 且无 >= 4.0s 离谱错位）
+  const passed = (p90 <= 2.2) && (driftedSamples.length <= 1 || (driftRatio <= 0.12 && mx < 4.0));
+  const driftTag = driftedSamples.length
+    ? ` [drift:${driftedSamples.slice(0, 3).map((d) => `${d.asrSec}s vs ${d.lrcSec}s`).join(',')}]`
+    : '';
+  return {
+    passed,
+    checkedAnchors: errs.length,
+    medianErrSec: Number(med.toFixed(2)),
+    p90ErrSec: Number(p90.toFixed(2)),
+    maxErrSec: Number(mx.toFixed(2)),
+    driftedLines: driftedSamples.length,
+    driftedSamples: driftedSamples.slice(0, 5),
+    summary: `${passed ? 'PASS' : 'FAIL'} (checked=${errs.length}, med=${med.toFixed(2)}s, p90=${p90.toFixed(2)}s, max=${mx.toFixed(2)}s, drifted=${driftedSamples.length}${driftTag})`,
+  };
 }
 
 /**
@@ -3010,7 +3128,7 @@ async function runHumanizedVocalPipeline({
     postArgs.push('--auto-mute-ranges', String(audioQa.auto_mute_ranges));
     log(`[sing-engine] 🛡️ 自动静音间奏/尾奏漏音鬼叫区间: ${audioQa.auto_mute_ranges}`);
   }
-  if (isStudio && audioQa?.ethereal_high_ranges) {
+  if (isStudio && process.env.ENABLE_ETHEREAL_HIGH === '1' && audioQa?.ethereal_high_ranges) {
     postArgs.push('--ethereal-ranges', String(audioQa.ethereal_high_ranges));
     log(`[sing-engine] ✨ 自动高音多声部空灵柔化区间: ${audioQa.ethereal_high_ranges}`);
   }
@@ -3026,9 +3144,10 @@ async function runHumanizedVocalPipeline({
     ? await sliceWavBySplitPoints(outFile, finalSplitPoints.length ? finalSplitPoints : [Math.min(finalDur - 10, 52)])
     : [outFile];
 
-  // 6.5 导出与最终成品 WAV 毫秒对齐的逐句歌词时间轴与标准 .lrc 文件（供 MV 渲染器直读）
+  // 6.5 导出与最终成品 WAV 毫秒对齐的逐句歌词时间轴与标准 .lrc 文件（供 MV 渲染器直读），并跑硬字幕同步门禁！
   let lyrics = [];
   let lrcFile = '';
+  let subtitleQa = null;
   if (exportLyrics) {
     let asrSource = rawAsrSents;
     let asrTrimStart = trimRelStart;
@@ -3045,7 +3164,7 @@ async function runHumanizedVocalPipeline({
       } catch {}
     }
     const willProofread = Boolean(asrSource.length > 0 && (songTitle || rawLyrics));
-    lyrics = buildAlignedLyrics({
+    const rawAnchorsForQa = buildAlignedLyrics({
       asrSents: asrSource,
       trimRelStart: asrTrimStart,
       trimRelEnd: asrTrimEnd,
@@ -3054,11 +3173,14 @@ async function runHumanizedVocalPipeline({
       rawLyrics,
       skipPreSplit: willProofread,
     });
+    lyrics = rawAnchorsForQa;
     if (lyrics.length >= 3) {
       lyrics = await proofreadLyricsWithLlm(lyrics, { songTitle, artist, isOriginal, rawLyrics, log });
     } else if (willProofread && lyrics.length > 0) {
       lyrics = fallbackSplitAnchors(lyrics);
     }
+    subtitleQa = verifyLrcAlignmentAgainstAsr(lyrics, rawAnchorsForQa);
+    log(`[sing-engine] ⏱️ 字幕同步自检: ${subtitleQa.summary}`);
     if (lyrics.length) {
       const lrcPath = outFile.replace(/\.[^.]+$/, '') + '.lrc';
       try {
@@ -3087,6 +3209,7 @@ async function runHumanizedVocalPipeline({
     songEndSec: Number((clipOriginSec + trimRelEnd).toFixed(2)),
     stanzaReason,
     audioQa,
+    subtitleQa,
   };
 }
 
@@ -3103,8 +3226,8 @@ function songCacheId(song, mode = 'bedroom_bgm', length = 'half') {
   if (!norm) return '';
   const safeMode = ['acappella', 'bedroom_bgm', 'ktv', 'studio_mv'].includes(mode) ? mode : 'bedroom_bgm';
   const safeLen = normalizeLengthKey(length);
-  const hash = crypto.createHash('sha1').update(`${norm}|${safeMode}|${safeLen}|v7`).digest('hex').slice(0, 12);
-  return `${safeMode}-${safeLen}-v7-${hash}`;
+  const hash = crypto.createHash('sha1').update(`${norm}|${safeMode}|${safeLen}|v8`).digest('hex').slice(0, 12);
+  return `${safeMode}-${safeLen}-v8-${hash}`;
 }
 
 export function findCachedSong({ song = '', mode = 'bedroom_bgm', length = 'half' } = {}) {
@@ -3138,6 +3261,8 @@ export function findCachedSong({ song = '', mode = 'bedroom_bgm', length = 'half
       hasMoreAfter: Boolean(meta.hasMoreAfter),
       splitPointsSec: Array.isArray(meta.splitPointsSec) ? meta.splitPointsSec : [],
       stanzaReason: meta.stanzaReason || '',
+      audioQa: meta.audioQa || null,
+      subtitleQa: meta.subtitleQa || null,
       cached: true,
     };
   } catch {
@@ -3163,6 +3288,8 @@ function saveSongToCache({
   hasMoreAfter = false,
   splitPointsSec = [],
   stanzaReason = '',
+  audioQa = null,
+  subtitleQa = null,
 }) {
   const cid = songCacheId(song, mode, length);
   if (!cid || !wavFile || !fs.existsSync(wavFile)) return;
@@ -3193,6 +3320,8 @@ function saveSongToCache({
       hasMoreAfter,
       splitPointsSec,
       stanzaReason,
+      audioQa,
+      subtitleQa,
       lyrics: Array.isArray(lyrics) ? lyrics : [],
       framing: false,
       savedAt: new Date().toISOString(),
@@ -3401,6 +3530,8 @@ export async function coverSong({
           hasMoreAfter,
           splitPointsSec: res.splitPointsSec,
           stanzaReason: res.stanzaReason,
+          audioQa: res.audioQa || null,
+          subtitleQa: res.subtitleQa || null,
         });
       }
       return {

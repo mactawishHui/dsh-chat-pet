@@ -64,17 +64,47 @@ function execFileAsync(bin, args, opts = {}) {
   });
 }
 
-function countReadyStorybookReserve() {
+function countQueuedPublishDrafts() {
   const drafts = loadDrafts();
   return drafts.filter((d) =>
-    ['audio_review', 'pending_review', 'scheduled'].includes(d?.status)
-    && (d?.status === 'audio_review' || d?.meta?.theme === 'storybook' || String(d?.assets?.video || '').includes('-storybook.mp4'))
+    d?.status === 'queued_publish'
+    && d?.assets?.video
+    && fs.existsSync(d.assets.video)
   ).length;
 }
 
-/** 24/7 主动推送通知至主人 QQ 私聊（经本机 qq-bridge /api/bili-admin/push，不设夜间免打扰） */
+function countReadyStorybookReserve() {
+  const drafts = loadDrafts();
+  return drafts.filter((d) =>
+    ['queued_publish', 'audio_review', 'pending_review', 'scheduled'].includes(d?.status)
+    && (d?.status === 'audio_review' || d?.status === 'queued_publish' || d?.meta?.theme === 'storybook' || String(d?.assets?.video || '').includes('-storybook.mp4'))
+  ).length;
+}
+
+function hasPublishedToday() {
+  const today = todayBeijing();
+  const q = loadQueue();
+  if (q.lastPublishDate === today) return true;
+  const pub = loadPublished();
+  return pub.some((p) => {
+    if (p?.status !== 'published') return false;
+    const ts = Date.parse(String(p.publishedAt || p.uploadedAt || ''));
+    if (!Number.isFinite(ts)) return false;
+    return new Date(ts + 8 * 3600 * 1000).toISOString().slice(0, 10) === today;
+  });
+}
+
+const QUIET_MODE_ALLOWED_KINDS = new Set(['draft_ready', 'queue_empty_alert']);
+
+/** 24/7 主动推送通知至主人 QQ 私聊（经本机 qq-bridge /api/bili-admin/push；quietMode 下仅放行成品 MV 与断粮提醒） */
 async function notifyOwnerQQ(event) {
   try {
+    const q = loadQueue();
+    const kind = String(event?.kind || 'notice');
+    if (q.quietMode !== false && event?.forceNotify !== true && !QUIET_MODE_ALLOWED_KINDS.has(kind)) {
+      log(`[qq-push] 静默模式跳过非关键提醒: ${kind} (${event?.song || event?.bvid || '-'})`);
+      return { ok: true, suppressed: true, kind };
+    }
     const token = readTextSafe(CONSOLE_TOKEN_PATH);
     const headers = { 'content-type': 'application/json' };
     if (token) headers['x-console-token'] = token;
@@ -88,7 +118,7 @@ async function notifyOwnerQQ(event) {
       const txt = await res.text().catch(() => '');
       log(`[qq-push] 推送跳过 HTTP ${res.status}: ${txt.slice(0, 120)}`);
     } else {
-      log(`[qq-push] ✅ 已推送事件到主人 QQ: ${event?.kind || 'notice'}`);
+      log(`[qq-push] ✅ 已推送事件到主人 QQ: ${kind}`);
     }
   } catch (e) {
     log(`[qq-push] 推送跳过(${e?.message || e})`);
@@ -227,29 +257,55 @@ function saveInbox(list) { writeJsonAtomic(INBOX_FILE, list.slice(0, 250)); }
 
 const DEFAULT_QUEUE = {
   enabled: true,
-  scheduleTime: '18:00',
+  scheduleTime: '10:00',
   publishHour: 18,
   publishMinute: 0,
-  autoScheduleDaily: true, // 每天 18:00 自动创作下一首 + F0 音质自检通过后上传至 B 站次日 18:00 定时发布，当晚即可在管理后台与 B 站后台审核
-  autoPublish: false,      // 铁律：绝不跳过定时发布预览窗口直接秒发
+  dailyProduceTarget: 2,   // 每日无人值守默认产出 2 首全质检通过的完整 1080p MV
+  maxDailyAttempts: 4,     // 每日最多尝试 4 首（某首质检拦截时静默补试下一首）
+  maxReserveCount: 10,     // 待发队列上限（防止长期堆积撑爆磁盘；用户拒绝后次日自动补齐）
+  targetReserveCount: 4,
+  audioFirst: false,       // 关闭音频先审，直接产出完整 MV 推送 QQ（不回复默认通过）
+  autoScheduleDaily: false,// 关闭旧版提前上传 B 站定时发布，改由本地 queued_publish 队列每日 18:00 放出
+  autoPublishQueue: true,  // 开启默认通过待发队列：每天 18:00 自动发布 1 首，主人回复不通过则移出
+  quietMode: true,         // 静默模式：仅推送成品 MV 与断粮提醒，不发任何多余打扰消息
+  autoPublish: false,
   minFreeDiskMb: 3072,
   lastRunDate: '',
   lastRunAt: '',
   lastRunItemId: '',
   lastRunError: '',
+  dailyStats: { date: '', produced: 0, attempts: 0, failed: 0 },
+  lastPublishDate: '',
+  lastEmptyAlertDate: '',
+  lastEmptyAlertReason: '',
   items: [],
 };
 
 function loadQueue() {
   const raw = readJsonSafe(QUEUE_FILE, null);
-  if (!raw || typeof raw !== 'object') return { ...DEFAULT_QUEUE, items: [] };
-  return {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_QUEUE, dailyStats: { ...DEFAULT_QUEUE.dailyStats }, items: [] };
+  const merged = {
     ...DEFAULT_QUEUE,
     ...raw,
     autoPublish: false,
-    autoScheduleDaily: raw.autoScheduleDaily !== false,
+    audioFirst: raw.audioFirst === true,
+    autoScheduleDaily: raw.autoScheduleDaily === true,
+    autoPublishQueue: raw.autoPublishQueue !== false,
+    quietMode: raw.quietMode !== false,
+    dailyProduceTarget: Math.max(1, Math.min(5, Math.floor(Number(raw.dailyProduceTarget) || DEFAULT_QUEUE.dailyProduceTarget))),
+    maxDailyAttempts: Math.max(2, Math.min(8, Math.floor(Number(raw.maxDailyAttempts) || DEFAULT_QUEUE.maxDailyAttempts))),
+    maxReserveCount: Math.max(2, Math.min(20, Math.floor(Number(raw.maxReserveCount) || DEFAULT_QUEUE.maxReserveCount))),
+    dailyStats: (raw.dailyStats && typeof raw.dailyStats === 'object')
+      ? {
+          date: String(raw.dailyStats.date || ''),
+          produced: Number(raw.dailyStats.produced) || 0,
+          attempts: Number(raw.dailyStats.attempts) || 0,
+          failed: Number(raw.dailyStats.failed) || 0,
+        }
+      : { ...DEFAULT_QUEUE.dailyStats },
     items: Array.isArray(raw.items) ? raw.items : [],
   };
+  return merged;
 }
 
 function saveQueue(q) {
@@ -257,7 +313,18 @@ function saveQueue(q) {
     ...DEFAULT_QUEUE,
     ...q,
     autoPublish: false,
-    autoScheduleDaily: q.autoScheduleDaily !== false,
+    audioFirst: q.audioFirst === true,
+    autoScheduleDaily: q.autoScheduleDaily === true,
+    autoPublishQueue: q.autoPublishQueue !== false,
+    quietMode: q.quietMode !== false,
+    dailyStats: (q.dailyStats && typeof q.dailyStats === 'object')
+      ? {
+          date: String(q.dailyStats.date || ''),
+          produced: Number(q.dailyStats.produced) || 0,
+          attempts: Number(q.dailyStats.attempts) || 0,
+          failed: Number(q.dailyStats.failed) || 0,
+        }
+      : { ...DEFAULT_QUEUE.dailyStats },
     items: (Array.isArray(q.items) ? q.items : []).slice(0, 200),
   };
   writeJsonAtomic(QUEUE_FILE, clean);
@@ -930,7 +997,134 @@ function getSongRecommendations({ category = 'all', limit = 4, includeDone = fal
   };
 }
 
-/** 后台启动完整全曲 MV 制片任务（length=full，默认 studio_mv + storybook 多幕绘本 MV；autoSchedule=true 时质检通过自动上传 B 站定时发布） */
+const AUTO_UNSAFE_SONG_RE = /(赤伶|琵琶曲|关山酒|春庭雪|牵丝戏|吹梦到西洲|霜雪千年|戏腔|昆曲|京剧|戏曲|男女|混唱|对唱|合唱|说唱|rap|dj版?|加速版?|慢摇|串烧)/i;
+
+function isSafeAutonomousSong(item) {
+  if (!item) return false;
+  if (item.priority === 'owner_manual') return true;
+  const hay = [item.song, item.title, item.tag, item.reason, item.moodHint].filter(Boolean).join(' ');
+  if (AUTO_UNSAFE_SONG_RE.test(hay)) return false;
+  if (String(item.duetMode || '').toLowerCase() === 'duet') return false;
+  if (item.vocalType && item.vocalType !== 'female_orig') return false;
+  if (item.qaStatus === 'rejected') return false;
+  return true;
+}
+
+/** 自动从单人女声舒适区曲库补货到待制作列表（严格排除戏腔/男女对唱/已发/已驳回曲目） */
+function autoRefillComfortQueue(minPending = 6) {
+  const q = loadQueue();
+  const doneKeys = new Set();
+  for (const p of loadPublished()) {
+    const k1 = normalizeSongKey(p?.song || '');
+    if (k1) doneKeys.add(k1);
+    const m = String(p?.title || '').match(/《([^》]+)》/g) || [];
+    for (const t of m) {
+      const kt = normalizeSongKey(t);
+      if (kt) doneKeys.add(kt);
+    }
+  }
+  for (const d of loadDrafts()) {
+    if (['queued_publish', 'audio_review', 'pending_review', 'uploading', 'scheduled', 'published', 'rejected', 'auto_rejected'].includes(d?.status)) {
+      const kd = normalizeSongKey(d?.meta?.song || '');
+      if (kd) doneKeys.add(kd);
+    }
+  }
+  for (const it of q.items) {
+    const ki = normalizeSongKey(it?.song || '');
+    if (ki) doneKeys.add(ki);
+  }
+
+  const safePending = q.items.filter((x) => x.status === 'pending' && isSafeAutonomousSong(x));
+  const need = Math.max(0, Number(minPending) - safePending.length);
+  if (need <= 0) return { added: [], safePendingCount: safePending.length };
+
+  const { comfort } = loadRecommendationPools();
+  const added = [];
+  for (const cand of comfort) {
+    if (added.length >= need) break;
+    if (!isSafeAutonomousSong(cand)) continue;
+    const key = normalizeSongKey(cand.song);
+    if (!key || doneKeys.has(key)) continue;
+    doneKeys.add(key);
+    const item = {
+      id: 'q_auto_' + crypto.randomBytes(4).toString('hex'),
+      song: cand.song,
+      artist: String(cand.artist || '').trim(),
+      bvid: String(cand.bvid || '').trim(),
+      theme: 'storybook',
+      duetMode: 'solo',
+      videoStyleMode: 'ambient',
+      videoMode: 'auto',
+      moodHint: String(cand.mvConcept || '').trim().slice(0, 240),
+      priority: 'default',
+      source: 'auto_comfort_pool',
+      requestedBy: '',
+      requestedByUid: '',
+      titleHook: '',
+      coverHook: '',
+      status: 'pending',
+      attempts: 0,
+      draftId: '',
+      error: '',
+      addedAt: new Date().toISOString(),
+    };
+    q.items.push(item);
+    added.push(item);
+  }
+  if (added.length) {
+    saveQueue(q);
+    log(`[auto-refill] 已自动从单人女声舒适区曲库补入 ${added.length} 首待制曲目: ${added.map((x) => `《${x.song}》`).join('、')}`);
+  }
+  return { added, safePendingCount: safePending.length + added.length };
+}
+
+/** 三重硬门禁综合判定（音质/防跑调/防空唱 + 字幕对齐 + 人物一致性 VLM） */
+function evaluateDraftHardQa(draft) {
+  const reasons = [];
+  const aqa = draft?.meta?.audioQa || null;
+  const sqa = draft?.meta?.subtitleQa || null;
+  const vqa = draft?.meta?.vlmQa || null;
+  const audioOk = !(aqa && aqa.passed === false);
+  const subtitleOk = !(sqa && sqa.passed === false);
+  const vlmOk = !(vqa && vqa.enabled && vqa.passed === false);
+  if (!audioOk) reasons.push(`音频自检未过(${aqa.summary || '跑调/跳频'})`);
+  if (!subtitleOk) reasons.push(`字幕对齐未过(${sqa.summary || '歌词漂移'})`);
+  if (!vlmOk) reasons.push(`画面人物一致性未过(${vqa.passedCount ?? 0}/${vqa.totalAudited ?? 0} PASS)`);
+  return {
+    passed: audioOk && subtitleOk && vlmOk,
+    audioOk,
+    subtitleOk,
+    vlmOk,
+    reasons,
+  };
+}
+
+/** 唯一允许主动打扰主人的断粮提醒：仅当待发队列已空（今天或明天无歌可发）时触发，每日同原因去重 */
+async function maybeSendQueueEmptyAlert(reasonCode = 'today_empty', detail = '', { force = false } = {}) {
+  const remaining = countQueuedPublishDrafts();
+  if (!force && remaining > 0) return { alerted: false, remaining };
+  const today = todayBeijing();
+  const q = loadQueue();
+  if (!force && q.lastEmptyAlertDate === today && q.lastEmptyAlertReason === reasonCode) {
+    return { alerted: false, deduped: true, remaining };
+  }
+  q.lastEmptyAlertDate = today;
+  q.lastEmptyAlertReason = reasonCode;
+  saveQueue(q);
+  const publishedToday = hasPublishedToday();
+  log(`[queue-alert] ⚠️ 触发断粮提醒: reason=${reasonCode} remaining=${remaining} publishedToday=${publishedToday}`);
+  await notifyOwnerQQ({
+    kind: 'queue_empty_alert',
+    reasonCode,
+    detail: String(detail || '').trim(),
+    remainingQueued: remaining,
+    publishedToday,
+    forceNotify: true,
+  });
+  return { alerted: true, remaining, publishedToday };
+}
+
+/** 后台启动完整全曲 MV 制片任务（length=full，默认 studio_mv + storybook 多幕绘本 MV；autoQueuePublish=true 时全质检通过进本地待发队列并推送成片 QQ） */
 function startProduceJob({
   song = '',
   artist = '',
@@ -954,6 +1148,10 @@ function startProduceJob({
   cleanupWav = false,
   queueItemId = '',
   autoSchedule = false,
+  autoQueuePublish = false,
+  strictQa = false,
+  dailyBatch = false,
+  forceNotify = false,
 }) {
   const cleanName = String(title || song || '').replace(/[《》]/g, '').trim();
   if (!cleanName) throw new Error('歌名不能为空');
@@ -975,6 +1173,10 @@ function startProduceJob({
     requestedBy: String(requestedBy || '').trim(),
     queueItemId: String(queueItemId || ''),
     autoSchedule: Boolean(autoSchedule),
+    autoQueuePublish: Boolean(autoQueuePublish),
+    strictQa: Boolean(strictQa),
+    dailyBatch: Boolean(dailyBatch),
+    forceNotify: Boolean(forceNotify),
     status: 'running',
     startedAt: new Date().toISOString(),
     finishedAt: null,
@@ -1000,6 +1202,7 @@ function startProduceJob({
   ];
   if (videoStyleMode) args.push('--video-style', videoStyleMode);
   if (skipCache) args.push('--skip-cache');
+  if (strictQa) args.push('--strict-qa');
   if (original) {
     args.push('--original', '--title', cleanName, '--lyrics', String(lyrics || ''));
   } else {
@@ -1018,7 +1221,7 @@ function startProduceJob({
     updateQueueItem(queueItemId, { status: 'running', jobId, error: '', lastRunAt: new Date().toISOString() });
   }
 
-  log(`[produce] 启动完整版 MV 制片任务 ${jobId}: 《${cleanName}》(${job.theme}, ${mode || 'studio_mv'}, full)`);
+  log(`[produce] 启动完整版 MV 制片任务 ${jobId}: 《${cleanName}》(${job.theme}, ${mode || 'studio_mv'}, full, strictQa=${job.strictQa}, autoQueue=${job.autoQueuePublish})`);
   const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '';
   const pushLog = (line) => {
@@ -1029,6 +1232,22 @@ function startProduceJob({
   };
   child.stdout.on('data', (d) => { stdout += d.toString(); });
   child.stderr.on('data', (d) => { for (const ln of d.toString().split(/\r?\n/)) pushLog(ln); });
+
+  const recordDailyAttempt = (succeeded) => {
+    if (!job.dailyBatch) return;
+    const q = loadQueue();
+    const today = todayBeijing();
+    if (q.dailyStats.date !== today) {
+      q.dailyStats = { date: today, produced: 0, attempts: 0, failed: 0 };
+    }
+    q.dailyStats.attempts += 1;
+    if (succeeded) q.dailyStats.produced += 1;
+    else q.dailyStats.failed += 1;
+    q.lastRunDate = today;
+    q.lastRunAt = new Date().toISOString();
+    saveQueue(q);
+  };
+
   child.on('error', (err) => {
     job.status = 'failed';
     job.error = err.message;
@@ -1044,6 +1263,10 @@ function startProduceJob({
       }
       q.lastRunError = err.message;
       saveQueue(q);
+    }
+    if (job.dailyBatch) {
+      recordDailyAttempt(false);
+      setTimeout(() => { maybeChainNextDailyJob().catch(() => {}); }, 5000).unref();
     }
   });
   child.on('close', (code) => {
@@ -1100,13 +1323,74 @@ function startProduceJob({
           q.lastRunError = '';
           saveQueue(q);
         }
-        // 若启用每日定时发布流程：自动 F0 音质自检通过后上传至 B 站定时发布队列（下一空闲 18:00 CST）；未通过则严格拦截在本地待审核草稿箱！
+
         const qa = draft.meta?.audioQa || null;
-        const qaFailed = Boolean(qa && qa.passed === false);
+        const subtitleQa = draft.meta?.subtitleQa || null;
+        const vlmQa = draft.meta?.vlmQa || null;
+        const qaEval = evaluateDraftHardQa(draft);
+        const qaFailed = !qaEval.passed;
+
+        if (job.autoQueuePublish) {
+          if (qaFailed) {
+            const allDrafts = loadDrafts();
+            const dRef = allDrafts.find((x) => x.id === draft.id);
+            if (dRef) {
+              dRef.status = 'auto_rejected';
+              dRef.error = qaEval.reasons.join('；');
+              dRef.updatedAt = new Date().toISOString();
+              saveDrafts(allDrafts);
+            }
+            log(`[produce] 🚫 无人值守硬门禁自动拦截 ${draft.id}《${cleanName}》: ${qaEval.reasons.join('；')}（静默丢弃不打扰主人，自动补试下一首）`);
+            recordDailyAttempt(false);
+            setTimeout(() => { maybeChainNextDailyJob().catch(() => {}); }, 5000).unref();
+            return;
+          }
+          // 全部硬门禁通过 -> 自动进入待发队列（默认通过，不回复每天 18:00 放出 1 首）
+          const allDrafts = loadDrafts();
+          const dRef = allDrafts.find((x) => x.id === draft.id);
+          if (dRef) {
+            dRef.status = 'queued_publish';
+            dRef.queuedPublishAt = new Date().toISOString();
+            dRef.updatedAt = dRef.queuedPublishAt;
+            saveDrafts(allDrafts);
+          }
+          recordDailyAttempt(true);
+          const queuedCount = countQueuedPublishDrafts();
+          const qSnap = loadQueue();
+          log(`[produce] ✅ 硬门禁全通过，已自动加入待发队列: ${draft.id}《${cleanName}》(当前待发共 ${queuedCount} 首)`);
+          notifyOwnerQQ({
+            kind: 'draft_ready',
+            queuedPublish: true,
+            quietMode: qSnap.quietMode !== false,
+            draftId: draft.id,
+            song: draft.meta?.song || cleanName,
+            artist: draft.meta?.artist || job.artist || '',
+            title: draft.title,
+            titleCandidates: draft.meta?.titleCandidates || [],
+            tags: draft.tags || [],
+            durationSec: draft.meta?.durationSec || 0,
+            requestedBy: draft.requestedBy || '',
+            audioQa: qa,
+            subtitleQa,
+            vlmQa,
+            qaFailed: false,
+            queuedCount,
+            videoModeUsed: draft.meta?.videoModeUsed || 'exquisite_image',
+            videoFallbackReason: draft.meta?.videoFallbackReason || '',
+            sceneCount: (draft.assets?.scenes || []).length || Number(draft.meta?.sceneCount) || 12,
+            animatedSceneCount: Number(draft.meta?.animatedSceneCount) || 0,
+            reserveCount: queuedCount,
+            targetReserveCount: Number(qSnap.targetReserveCount) || 4,
+          });
+          setTimeout(() => { maybeChainNextDailyJob().catch(() => {}); }, 5000).unref();
+          return;
+        }
+
+        // 旧版手工/非队列模式兼容路径
         let autoScheduledInfo = '';
         if (job.autoSchedule) {
           if (qaFailed) {
-            log(`[produce] ⚠️ 草稿 ${draft.id} 自动 F0 音质自检未通过 (${qa.summary || '异常跳频'})，已拦截不上传 B 站，保留在本地待审草稿箱`);
+            log(`[produce] ⚠️ 草稿 ${draft.id} 质检未通过 (${qaEval.reasons.join('；')})，已拦截不上传 B 站`);
           } else {
             const qCfg = loadQueue();
             const slot = computeNextFreeScheduleSlot({
@@ -1120,10 +1404,12 @@ function startProduceJob({
             });
           }
         }
-        // 24/7 主动推送成片审看包（封面 + 分镜拼图 + 可播放预览视频 + 拟定标题候选/标签）到主人 QQ 私聊
         const qSnap = loadQueue();
         notifyOwnerQQ({
           kind: 'draft_ready',
+          queuedPublish: false,
+          quietMode: qSnap.quietMode !== false,
+          forceNotify: job.forceNotify,
           draftId: draft.id,
           song: draft.meta?.song || cleanName,
           artist: draft.meta?.artist || job.artist || '',
@@ -1133,6 +1419,8 @@ function startProduceJob({
           durationSec: draft.meta?.durationSec || 0,
           requestedBy: draft.requestedBy || '',
           audioQa: qa,
+          subtitleQa,
+          vlmQa,
           qaFailed,
           videoModeUsed: draft.meta?.videoModeUsed || 'exquisite_image',
           videoFallbackReason: draft.meta?.videoFallbackReason || '',
@@ -1140,13 +1428,18 @@ function startProduceJob({
           animatedSceneCount: Number(draft.meta?.animatedSceneCount) || 0,
           autoScheduledInfo,
           reserveCount: countReadyStorybookReserve(),
-          targetReserveCount: Number(qSnap.targetReserveCount) || 3,
+          targetReserveCount: Number(qSnap.targetReserveCount) || 4,
         });
       } catch (e) {
         job.status = 'failed';
         job.error = `产物入库失败: ${e.message}`;
         if (queueItemId) updateQueueItem(queueItemId, { status: 'failed', error: job.error });
-        notifyOwnerQQ({ kind: 'job_failed', jobId, song: cleanName, error: job.error });
+        if (job.dailyBatch) {
+          recordDailyAttempt(false);
+          setTimeout(() => { maybeChainNextDailyJob().catch(() => {}); }, 5000).unref();
+        } else {
+          notifyOwnerQQ({ kind: 'job_failed', jobId, song: cleanName, error: job.error, forceNotify: job.forceNotify });
+        }
       }
     } else {
       job.status = 'failed';
@@ -1164,7 +1457,12 @@ function startProduceJob({
         q.lastRunError = job.error;
         saveQueue(q);
       }
-      notifyOwnerQQ({ kind: 'job_failed', jobId, song: cleanName, error: job.error });
+      if (job.dailyBatch) {
+        recordDailyAttempt(false);
+        setTimeout(() => { maybeChainNextDailyJob().catch(() => {}); }, 5000).unref();
+      } else {
+        notifyOwnerQQ({ kind: 'job_failed', jobId, song: cleanName, error: job.error, forceNotify: job.forceNotify });
+      }
     }
     // 1 小时后从内存活跃表清理已完成记录
     setTimeout(() => activeJobs.delete(jobId), 3600 * 1000).unref();
@@ -1173,7 +1471,171 @@ function startProduceJob({
   return job;
 }
 
-/** 从每日歌单队列认领下一首待制作曲目并启动制片（默认音频先审：先出音频推 QQ 审核，通过后再渲 1080p 视频！） */
+/** 每日 2 首串行自动接力：前 1 首完成或被硬门禁拦截后，自动接续下一首，直到当日产满 2 首或触达单日尝试上限 */
+async function maybeChainNextDailyJob() {
+  const q = loadQueue();
+  if (!q.enabled) return { ok: true, skipped: true, reason: 'disabled' };
+  const today = todayBeijing();
+  const ds = q.dailyStats?.date === today ? q.dailyStats : { date: today, produced: 0, attempts: 0, failed: 0 };
+  const target = Math.max(1, Number(q.dailyProduceTarget) || 2);
+  const maxAttempts = Math.max(target, Number(q.maxDailyAttempts) || 4);
+  const maxReserve = Math.max(target, Number(q.maxReserveCount) || 10);
+  const queuedNow = countQueuedPublishDrafts();
+
+  if (queuedNow >= maxReserve) {
+    log(`[daily-batch] 待发队列已达上限 (${queuedNow}/${maxReserve} 首)，今日暂停继续补产`);
+    return { ok: true, skipped: true, reason: 'max_reserve_reached', queuedNow };
+  }
+  if (ds.produced >= target) {
+    log(`[daily-batch] ✅ 今日自动出片已达标 (${ds.produced}/${target} 首通过全门禁，当前待发共 ${queuedNow} 首)`);
+    return { ok: true, skipped: true, reason: 'daily_target_reached', ds, queuedNow };
+  }
+  if (ds.attempts >= maxAttempts) {
+    log(`[daily-batch] ⚠️ 今日尝试已达上限 (${ds.attempts}/${maxAttempts} 次，通过 ${ds.produced} 首，当前待发 ${queuedNow} 首)`);
+    if (queuedNow === 0) {
+      await maybeSendQueueEmptyAlert('daily_production_empty', `今日自动尝试 ${ds.attempts} 首均未过质检，且待发队列已空`);
+    }
+    return { ok: true, skipped: true, reason: 'max_attempts_reached', ds, queuedNow };
+  }
+  return await runDailyAutonomousBatch({ force: false, fromChain: true });
+}
+
+/** 启动每日无人值守 2 首完整 MV 自动生产批次（自动补舒适区歌单 + 三重硬门禁 + 通过自动进待发队列） */
+async function runDailyAutonomousBatch({ force = false, fromChain = false } = {}) {
+  const q0 = loadQueue();
+  if (!force && !q0.enabled) {
+    return { ok: true, skipped: true, reason: '每日自动制片开关已关闭' };
+  }
+  if ([...activeJobs.values()].some((j) => j.status === 'running')) {
+    return { ok: true, skipped: true, reason: '已有正在进行中的制片任务，跳过并发' };
+  }
+  const today = todayBeijing();
+  if (q0.dailyStats?.date !== today) {
+    q0.dailyStats = { date: today, produced: 0, attempts: 0, failed: 0 };
+    saveQueue(q0);
+  }
+  const target = Math.max(1, Number(q0.dailyProduceTarget) || 2);
+  const maxAttempts = Math.max(target, Number(q0.maxDailyAttempts) || 4);
+  const maxReserve = Math.max(target, Number(q0.maxReserveCount) || 10);
+  const queuedNow = countQueuedPublishDrafts();
+  if (!force && queuedNow >= maxReserve) {
+    return { ok: true, skipped: true, reason: `待发队列库存已满 (${queuedNow}/${maxReserve} 首)` };
+  }
+  if (!force && q0.dailyStats.produced >= target) {
+    return { ok: true, skipped: true, reason: `今日 (${today}) 已产出 ${q0.dailyStats.produced}/${target} 首合格 MV` };
+  }
+  if (!force && q0.dailyStats.attempts >= maxAttempts) {
+    if (queuedNow === 0) {
+      await maybeSendQueueEmptyAlert('daily_production_empty', `今日尝试 ${q0.dailyStats.attempts} 首均未通过质检，且待发队列已空`);
+    }
+    return { ok: true, skipped: true, reason: `今日 (${today}) 已达最大尝试次数 (${q0.dailyStats.attempts}/${maxAttempts})` };
+  }
+
+  await syncViewerQueueHeatBeforeSing().catch(() => {});
+  autoRefillComfortQueue(Math.max(4, target * 2));
+  const q = loadQueue();
+  let next = null;
+  for (const it of q.items) {
+    if (it.status !== 'pending') continue;
+    if (!isSafeAutonomousSong(it)) {
+      it.status = 'skipped_unsafe_auto';
+      it.error = '无人值守模式自动跳过戏腔/男女对唱/高风险曲目';
+      it.updatedAt = new Date().toISOString();
+      continue;
+    }
+    next = it;
+    break;
+  }
+  saveQueue(q);
+
+  if (!next) {
+    if (queuedNow === 0) {
+      await maybeSendQueueEmptyAlert('song_pool_exhausted', '安全单人女声曲库已全部制作完成，待发队列为空');
+    }
+    return { ok: true, skipped: true, reason: '暂无可自动制作的安全单人女声曲目' };
+  }
+
+  const reqNames = getRequesterNameList(next).join(',');
+  const job = startProduceJob({
+    song: next.song,
+    artist: next.artist || '',
+    bvid: next.bvid || '',
+    moodHint: next.moodHint || '',
+    theme: next.theme || 'storybook',
+    mode: next.mode || 'studio_mv',
+    level: 'studio',
+    duetMode: next.duetMode || 'solo',
+    videoStyleMode: next.videoStyleMode || 'ambient',
+    videoMode: next.videoMode || 'auto',
+    requestedBy: reqNames,
+    titleHook: next.titleHook || '',
+    coverHook: next.coverHook || '',
+    drawCover: true,
+    cleanupWav: true,
+    queueItemId: next.id,
+    autoSchedule: false,
+    autoQueuePublish: true,
+    strictQa: true,
+    dailyBatch: true,
+    forceNotify: false,
+  });
+  log(`[daily-batch] 🚀 已启动今日第 ${(q.dailyStats.attempts || 0) + 1} 首自动制片${fromChain ? '(串行接力)' : ''}: 《${next.song}》(${job.id})`);
+  return { ok: true, skipped: false, item: next, job, dailyStats: q.dailyStats, queuedNow };
+}
+
+/** 每日 18:00 自动从 queued_publish 队列发布 1 首（FIFO，静默发布；仅队列断粮时发唯一提醒） */
+async function runDailyQueuePublish({ force = false } = {}) {
+  const q = loadQueue();
+  if (!force && !q.autoPublishQueue) {
+    return { ok: true, skipped: true, reason: '自动待发队列发布开关已关闭 (autoPublishQueue=false)' };
+  }
+  const today = todayBeijing();
+  const publishedToday = hasPublishedToday();
+  if (!force && publishedToday) {
+    const rem = countQueuedPublishDrafts();
+    if (rem === 0) {
+      await maybeSendQueueEmptyAlert('tomorrow_empty', '今日已发完，但待发队列已空（0 首），明天 18:00 面临断更');
+    }
+    return { ok: true, skipped: true, reason: `今日 (${today}) 已发布过稿件`, remainingQueued: rem };
+  }
+
+  const drafts = loadDrafts();
+  const candidates = drafts
+    .filter((d) => d?.status === 'queued_publish' && d?.assets?.video && fs.existsSync(d.assets.video))
+    .sort((a, b) => Date.parse(a.queuedPublishAt || a.createdAt || 0) - Date.parse(b.queuedPublishAt || b.createdAt || 0));
+
+  if (!candidates.length) {
+    await maybeSendQueueEmptyAlert('today_empty', '当前待发队列剩余 0 首，今天 18:00 已无歌可发');
+    return { ok: true, empty: true, alerted: true, remainingQueued: 0 };
+  }
+
+  const target = candidates[0];
+  log(`[daily-publish] 🚀 18:00 自动发布待发队列队首: ${target.id} 《${target.meta?.song || target.title}》(余 ${candidates.length - 1} 首)`);
+  const res = await publishDraftById(target.id, {
+    dtime: 0,
+    autoSlot: false,
+    async: false,
+    notifyQQ: false,
+  });
+  const q2 = loadQueue();
+  q2.lastPublishDate = today;
+  saveQueue(q2);
+
+  const remaining = countQueuedPublishDrafts();
+  if (remaining === 0) {
+    await maybeSendQueueEmptyAlert('tomorrow_empty', `今日刚发出《${target.meta?.song || target.title}》，待发队列现已清零（0 首），明天 18:00 目前无备播歌曲`);
+  }
+  return {
+    ok: true,
+    published: true,
+    draftId: target.id,
+    song: target.meta?.song || target.title,
+    bvid: res.bvid || '',
+    remainingQueued: remaining,
+  };
+}
+
+/** 从每日歌单队列认领下一首待制作曲目并启动制片（支持默认完整 MV 直出进待发队列，或显式 audioOnly） */
 async function runNextQueueItem({ force = false, autoSchedule = undefined, audioOnly = undefined } = {}) {
   const q0 = loadQueue();
   if (!force && !q0.enabled) {
@@ -1188,9 +1650,11 @@ async function runNextQueueItem({ force = false, autoSchedule = undefined, audio
   }
   // 开唱前先刷新一次自有视频下的最新点赞与讨论呼声，确保选出当前综合分/呼声最高的那首
   await syncViewerQueueHeatBeforeSing().catch(() => {});
+  autoRefillComfortQueue(4);
   const q = loadQueue();
   // 优先取待制作 pending；若无 pending 则允许重试失败次数 <2 的条目
-  const next = q.items.find((x) => x.status === 'pending')
+  const next = q.items.find((x) => x.status === 'pending' && isSafeAutonomousSong(x))
+    || q.items.find((x) => x.status === 'pending')
     || q.items.find((x) => x.status === 'failed' && (Number(x.attempts) || 0) < 2);
   if (!next) {
     return { ok: true, skipped: true, reason: '唱歌列表已全部制作完成，请添加新歌' };
@@ -1198,7 +1662,7 @@ async function runNextQueueItem({ force = false, autoSchedule = undefined, audio
   // 若选中的是粉丝点歌且有原评论，先回一句「好的，下一首就唱这首！」
   await notifySelectedSongRequester(next).catch(() => {});
   const reqNames = getRequesterNameList(next).join(',');
-  const useAudioFirst = audioOnly !== undefined ? Boolean(audioOnly) : (q.audioFirst !== false);
+  const useAudioFirst = audioOnly !== undefined ? Boolean(audioOnly) : (q.audioFirst === true);
   if (useAudioFirst) {
     const job = studioTools.startAudioProduceJob({
       song: next.song,
@@ -1215,7 +1679,8 @@ async function runNextQueueItem({ force = false, autoSchedule = undefined, audio
     });
     return { ok: true, skipped: false, audioOnly: true, item: next, job };
   }
-  const shouldAutoSchedule = autoSchedule !== undefined ? Boolean(autoSchedule) : (q.autoScheduleDaily !== false);
+  const shouldAutoQueue = q.autoPublishQueue !== false && autoSchedule !== true;
+  const shouldAutoSchedule = autoSchedule !== undefined ? Boolean(autoSchedule) : (q.autoScheduleDaily === true);
   const job = startProduceJob({
     song: next.song,
     artist: next.artist || '',
@@ -1224,6 +1689,9 @@ async function runNextQueueItem({ force = false, autoSchedule = undefined, audio
     theme: next.theme || 'storybook',
     mode: next.mode || 'studio_mv',
     level: 'studio',
+    duetMode: next.duetMode || 'solo',
+    videoStyleMode: next.videoStyleMode || 'ambient',
+    videoMode: next.videoMode || 'auto',
     requestedBy: reqNames,
     titleHook: next.titleHook || '',
     coverHook: next.coverHook || '',
@@ -1231,8 +1699,12 @@ async function runNextQueueItem({ force = false, autoSchedule = undefined, audio
     cleanupWav: true,
     queueItemId: next.id,
     autoSchedule: shouldAutoSchedule,
+    autoQueuePublish: shouldAutoQueue,
+    strictQa: true,
+    dailyBatch: false,
+    forceNotify: Boolean(force),
   });
-  return { ok: true, skipped: false, audioOnly: false, item: next, job, autoSchedule: shouldAutoSchedule };
+  return { ok: true, skipped: false, audioOnly: false, item: next, job, autoSchedule: shouldAutoSchedule, autoQueuePublish: shouldAutoQueue };
 }
 
 /** 严格在自有新稿件下自动发首评并尝试置顶（严格走 allowedOids 白名单 + 防火墙，绝不触碰他人视频） */
@@ -1425,6 +1897,7 @@ async function publishDraftById(draftId, { dtime = 0, autoSlot = false, async: r
     if (!chk.ok) throw new Error(`隐私防火墙拦截 ${field}: ${chk.reasons.join('、')}`);
   }
 
+  const prevStatus = draft.status;
   draft.status = 'uploading';
   draft.error = '';
   draft.updatedAt = new Date().toISOString();
@@ -1534,6 +2007,7 @@ async function publishDraftById(draftId, { dtime = 0, autoSlot = false, async: r
       if (notifyQQ) {
         notifyOwnerQQ({
           kind: 'publish_done',
+          forceNotify: true,
           draftId,
           song: draftSnapshot.meta?.song || '',
           title: draftSnapshot.title,
@@ -1551,8 +2025,8 @@ async function publishDraftById(draftId, { dtime = 0, autoSlot = false, async: r
       const latest = loadDrafts();
       const cur = latest.find((d) => d.id === draftId);
       if (cur && cur.status === 'uploading') {
-        // 仅网络/上传失败时恢复回 pending_review（成片本身完好），方便用户直接重新 /bili pub 重试
-        cur.status = 'pending_review';
+        // 仅网络/上传失败时恢复回上传前状态（保留 queued_publish 或 pending_review）
+        cur.status = prevStatus === 'queued_publish' ? 'queued_publish' : 'pending_review';
         cur.error = `上传失败: ${errMsg}`;
         cur.updatedAt = new Date().toISOString();
         saveDrafts(latest);
@@ -1560,6 +2034,7 @@ async function publishDraftById(draftId, { dtime = 0, autoSlot = false, async: r
       if (notifyQQ) {
         notifyOwnerQQ({
           kind: 'publish_failed',
+          forceNotify: true,
           draftId,
           song: draftSnapshot.meta?.song || '',
           title: draftSnapshot.title,
@@ -2247,11 +2722,15 @@ const server = http.createServer(async (req, res) => {
         poll: pollState,
         jobs: [...activeJobs.values()],
         counts: {
+          queuedPublishDrafts: countQueuedPublishDrafts(),
+          autoRejectedDrafts: drafts.filter((d) => d.status === 'auto_rejected').length,
           audioReviewDrafts: drafts.filter((d) => d.status === 'audio_review').length,
           pendingDrafts: drafts.filter((d) => d.status === 'pending_review').length,
           scheduledDrafts: drafts.filter((d) => d.status === 'scheduled').length,
           reserveCount: countReadyStorybookReserve(),
-          targetReserveCount: Number(loadQueue().targetReserveCount) || 3,
+          targetReserveCount: Number(loadQueue().targetReserveCount) || 4,
+          dailyStats: loadQueue().dailyStats || { date: '', produced: 0, attempts: 0, failed: 0 },
+          publishedToday: hasPublishedToday(),
           totalDrafts: drafts.length,
           pendingInbox: inbox.filter((i) => i.status === 'pending_review').length,
           published: published.length,
@@ -2357,8 +2836,11 @@ const server = http.createServer(async (req, res) => {
         skipCache: Boolean(body.skipCache),
         drawCover: true,
         autoSchedule: false,
+        autoQueuePublish: body.autoQueuePublish !== undefined ? Boolean(body.autoQueuePublish) : (loadQueue().autoPublishQueue !== false),
+        strictQa: Boolean(body.strictQa),
+        forceNotify: true,
       };
-      const audioOnly = body.audioOnly !== false;
+      const audioOnly = body.audioOnly !== undefined ? Boolean(body.audioOnly) : (loadQueue().audioFirst === true);
       const job = audioOnly
         ? studioTools.startAudioProduceJob(merged)
         : startProduceJob(merged);
@@ -2387,7 +2869,18 @@ const server = http.createServer(async (req, res) => {
       const q = loadQueue();
       if (typeof body.enabled === 'boolean') q.enabled = body.enabled;
       if (typeof body.autoScheduleDaily === 'boolean') q.autoScheduleDaily = body.autoScheduleDaily;
+      if (typeof body.autoPublishQueue === 'boolean') q.autoPublishQueue = body.autoPublishQueue;
+      if (typeof body.quietMode === 'boolean') q.quietMode = body.quietMode;
       if (typeof body.audioFirst === 'boolean') q.audioFirst = body.audioFirst;
+      if (Number.isFinite(Number(body.dailyProduceTarget))) {
+        q.dailyProduceTarget = Math.max(1, Math.min(5, Math.floor(Number(body.dailyProduceTarget))));
+      }
+      if (Number.isFinite(Number(body.maxDailyAttempts))) {
+        q.maxDailyAttempts = Math.max(2, Math.min(8, Math.floor(Number(body.maxDailyAttempts))));
+      }
+      if (Number.isFinite(Number(body.maxReserveCount))) {
+        q.maxReserveCount = Math.max(2, Math.min(20, Math.floor(Number(body.maxReserveCount))));
+      }
       if (Number.isFinite(Number(body.targetReserveCount))) {
         q.targetReserveCount = Math.max(1, Math.min(10, Math.floor(Number(body.targetReserveCount))));
       }
@@ -2401,6 +2894,24 @@ const server = http.createServer(async (req, res) => {
       }
       saveQueue(q);
       return sendJson(res, { ok: true, queue: q });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/bili/queue/refill') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const r = autoRefillComfortQueue(Number(body.minPending) || 6);
+      return sendJson(res, { ok: true, ...r, queue: loadQueue() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/bili/queue/run-daily-batch') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const r = await runDailyAutonomousBatch({ force: Boolean(body.force) });
+      return sendJson(res, r);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/bili/publish-queue/run-daily') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const r = await runDailyQueuePublish({ force: Boolean(body.force) });
+      return sendJson(res, r);
     }
 
     if (req.method === 'POST' && pathname === '/api/bili/queue/add') {
@@ -2593,7 +3104,12 @@ const server = http.createServer(async (req, res) => {
         cur.status = 'rejected';
         cur.updatedAt = new Date().toISOString();
         saveDrafts(drafts);
-        return sendJson(res, { ok: true, draft: cur });
+        return sendJson(res, {
+          ok: true,
+          draft: cur,
+          remainingQueued: countQueuedPublishDrafts(),
+          publishedToday: hasPublishedToday(),
+        });
       }
       if (act === 'publish') {
         const useAsync = Boolean(body.async);

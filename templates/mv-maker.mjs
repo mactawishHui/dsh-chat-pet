@@ -679,10 +679,11 @@ function buildHeroClauseForShot(slot, artBible, moodProf) {
  * ③ 零多余文字与水印；④ 机位合约合规性；⑤ 严禁室内桌茶窗老套路；⑥ 画风与时空连贯性。
  * 返回每幕 pass/score/issues/fixDirective，供调用方自动重画不合格单帧！
  */
-async function auditBatchGridWithVlm(items, { title, artBible, worldPhysicsRule, log = console.error } = {}) {
+async function auditBatchGridWithVlm(items, { title, artBible, worldPhysicsRule, canonicalRefPath = '', log = console.error } = {}) {
   const key = readDashscopeKey();
   if (!key || !items.length) return [];
   const tmpGrid = path.join(os.tmpdir(), `vlm-qa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.jpg`);
+  const tmpRef = path.join(os.tmpdir(), `vlm-ref-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.jpg`);
   try {
     const py = `
 import sys, json
@@ -711,27 +712,50 @@ canvas.save(out_p, "JPEG", quality=86)
       });
     });
     const b64 = fs.readFileSync(tmpGrid).toString('base64');
+    let refB64 = '';
+    if (canonicalRefPath && fs.existsSync(canonicalRefPath)) {
+      try {
+        const refPy = `
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB").resize((640, 360), Image.Resampling.LANCZOS)
+im.save(sys.argv[2], "JPEG", quality=85)
+`;
+        await new Promise((resolve, reject) => {
+          execFile(DEFAULTS.pythonBin, ['-c', refPy, canonicalRefPath, tmpRef], { timeout: 15000 }, (err) => (err ? reject(err) : resolve()));
+        });
+        if (fs.existsSync(tmpRef)) refB64 = fs.readFileSync(tmpRef).toString('base64');
+      } catch {}
+    }
     const slotListDesc = items
       .map((it) => `- #${it.slot} [${it.shotKey}]: 预期=${it.expectedSummary}`)
       .join('\n');
     const prompt = [
-      `你是严格的剧场版动画美术总监与质检官，正在审片《${title}》的 ${items.length} 幕分镜图（图中每格左上角标有 #幕号 与机位类型）。`,
+      refB64
+        ? `你是极其严格的剧场版动画美术总监与人物一致性审片官。第一张图是本片【标准主角基准图 (#1)】（可爱二次元海蓝渐变长发少女 + 天蓝小鲸鳍耳 + 本片统一服饰）；第二张图是待检的 ${items.length} 幕分镜拼图（每格左上角标有 #幕号 与机位类型）。`
+        : `你是极其严格的剧场版动画美术总监与质检官，正在审片《${title}》的 ${items.length} 幕分镜图（图中每格左上角标有 #幕号 与机位类型）。`,
       `本片画风基调：${artBible.artStyle}`,
       `本片统一服装：${artBible.outfit}`,
       `本片世界观物理常识红线：${worldPhysicsRule.cnRule}`,
       '待检分镜清单：',
       slotListDesc,
       '',
-      '请逐一严苛检查每一格画面，只要触犯以下任意一条红线，必须把该格判为 pass: false 并给出明确可执行的英文重画修复指令 fixDirective：',
-      '1. 【物理常识违和】鲸鱼或海洋生物跑在马路/桥面/陆地上；出现像“蓝精灵”一样长着双脚手臂的怪异蓝色人形小怪物；出现与局部特写比例失调的巨大鞋子/断肢/悬浮错位物体；',
-      '2. 【角色与发色翻车】主角出现时头发变成了黑色/棕色/白色路人（主角必须始终保持海蓝/天蓝长发！）；同画面出现两个长得一样的人类蓝发女孩（双胞胎克隆分身）；明显张大嘴唱歌；赤脚光脚；多手多指严重畸形；与本片统一服装明显换装脱节；',
-      '3. 【违禁文字/书法/水印】画面内出现任何中文汉字、诗句书法（如“位卑未敢忘忧国”等任何字幅）、歌名、招牌字、乱码英文、数字水印或边框；',
-      '4. 【机位违规】纯空镜(SCENERY_ARCHITECTURAL / SCENERY_ATMOSPHERE)里混入了人物；纯背影/过肩(SILHOUETTE_LIGHT / OTS_VISTA)里却画成了正脸；非封面/谢幕幕(#1/#12)却正对镜头僵硬摆拍；',
-      '5. 【廉价老套模板】画成“室内木桌+热茶+台灯+从木窗往外看”、“垂直顶拍圆形水泥观景台”、“天空挂一排风铃/古钟配飞鸟”等陈旧克隆套路。',
+      '请逐一严苛检查每一格画面，只要触犯以下任意一条红线，必须把该格判为 pass: false（score <= 5）并给出明确可执行的英文重画修复指令 fixDirective：',
+      '1. 【最高一票否决 · 人物形象与画风一致性】把每格出现的主角与基准图对比：必须一看就是同一个 2D 二次元少女！若突然变成半写实/厚涂油画成熟女性脸、发色变成黑发/灰黑发/棕发/银白发（必须是醒目海蓝/天蓝长发！）、脸型画风和其余幕格格不入、或服装明显变成现代普通白T恤/完全不同的衣服，直接一票否决 pass: false！',
+      '2. 【物理常识与画面完整度】严禁多宫格拼图套娃（单帧内裂成多张小图）；严禁鲸鱼跑在马路/陆地上或蓝精灵人形怪宠；严禁巨人症比例失调、双胞胎克隆分身、赤脚光脚、张大嘴唱歌或严重畸形手；',
+      '3. 【违禁文字/书法/水印】画面内出现任何中文汉字、诗句书法、歌名、招牌字、乱码英文、数字水印或边框；',
+      '4. 【机位违规】纯空镜(SCENERY_ARCHITECTURAL / SCENERY_ATMOSPHERE)里混入了人物；纯背影/过肩(SILHOUETTE_LIGHT / OTS_VISTA)里画成正脸；非封面/谢幕幕(#1/#12)正对镜头僵硬摆拍；',
+      '5. 【廉价老套模板】室内木桌茶杯看木窗、垂直顶拍圆形水泥观景台、天空挂风铃配飞鸟。',
       '',
       `严格只输出一行合法 JSON（不要 markdown 代码块或解释），results 数组必须完整包含全部 ${items.length} 个指定幕号 [${items.map((it) => it.slot).join(', ')}]，绝不可只输出 1 项或改写幕号：`,
       `{"results":[${items.map((it) => `{"slot":${it.slot},"pass":true,"score":9,"issues":[],"fixDirective":""}`).join(',')}]}`,
     ].join('\n');
+
+    const msgContent = [
+      ...(refB64 ? [{ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${refB64}` } }] : []),
+      { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${b64}` } },
+      { type: 'text', text: prompt },
+    ];
 
     for (let vlmTry = 1; vlmTry <= 2; vlmTry++) {
       const resp = await fetch('https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', {
@@ -743,10 +767,7 @@ canvas.save(out_p, "JPEG", quality=86)
           max_tokens: 1400,
           messages: [{
             role: 'user',
-            content: [
-              { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${b64}` } },
-              { type: 'text', text: prompt },
-            ],
+            content: msgContent,
           }],
         }),
         signal: AbortSignal.timeout(50000),
@@ -766,7 +787,6 @@ canvas.save(out_p, "JPEG", quality=86)
       const expectedSet = new Set(items.map((it) => it.slot));
       const matched = rows.filter((r) => expectedSet.has(Number(r?.slot)));
       if (matched.length >= items.length || vlmTry === 2) {
-        // 若模型返回条数等于 items.length 但幕号写成了 1..N，则按顺序自动映射回真实幕号
         if (matched.length < items.length && rows.length === items.length) {
           return rows.map((r, idx) => ({ ...r, slot: items[idx].slot }));
         }
@@ -779,6 +799,7 @@ canvas.save(out_p, "JPEG", quality=86)
     return [];
   } finally {
     try { if (fs.existsSync(tmpGrid)) fs.unlinkSync(tmpGrid); } catch {}
+    try { if (fs.existsSync(tmpRef)) fs.unlinkSync(tmpRef); } catch {}
   }
 }
 
@@ -1199,13 +1220,14 @@ export async function generateStoryboardScenes({
       const out = [];
       for (let k = 0; k < validItems.length; k += 4) {
         const chunk = validItems.slice(k, k + 4);
-        const resChunk = await auditBatchGridWithVlm(chunk, { title, artBible, worldPhysicsRule, log });
+        const canonicalRefPath = results[0] && fs.existsSync(results[0]) ? results[0] : '';
+        const resChunk = await auditBatchGridWithVlm(chunk, { title, artBible, worldPhysicsRule, canonicalRefPath, log });
         for (const r of resChunk) {
           const sl = Number(r?.slot);
           if (Number.isFinite(sl) && sl >= 1 && sl <= plannedScenes.length) {
             scoreBySlot.set(sl, {
               slot: sl,
-              pass: Boolean(r.pass) && Number(r.score ?? 8) >= 7,
+              pass: Boolean(r.pass) && Number(r.score ?? 8) >= 8,
               score: Number(r.score ?? 8),
               issues: Array.isArray(r.issues) ? r.issues.map(String) : [],
               fixDirective: String(r.fixDirective || '').trim(),
@@ -1249,8 +1271,9 @@ export async function generateStoryboardScenes({
       vlmQa.details = [...scoreBySlot.values()].sort((a, b) => a.slot - b.slot);
       vlmQa.totalAudited = vlmQa.details.length;
       vlmQa.passedCount = vlmQa.details.filter((d) => d.pass).length;
+      vlmQa.passed = vlmQa.totalAudited > 0 && vlmQa.passedCount === vlmQa.totalAudited;
       const repHint = vlmQa.repairedSlots.length ? `，自动修补 ${vlmQa.repairedSlots.length} 幕(#${vlmQa.repairedSlots.join(',#')})` : '，首轮零修补';
-      log(`[mv-maker] ✅ VLM 视觉常识质检完成: ${vlmQa.passedCount}/${vlmQa.totalAudited} PASS${repHint}`);
+      log(`[mv-maker] ✅ VLM 人物一致性与常识质检完成: ${vlmQa.passedCount}/${vlmQa.totalAudited} PASS${repHint}`);
     }
   }
 
@@ -1794,6 +1817,8 @@ export function buildBilibiliMetadata({
   sceneCount = DEFAULTS.sceneCount,
   isBilingual = false,
   audioQa = null,
+  subtitleQa = null,
+  vlmQa = null,
   videoModeUsed = 'exquisite_image',
   videoFallbackReason = '',
   animatedSceneCount = 0,
@@ -1936,6 +1961,8 @@ export function buildBilibiliMetadata({
       ...(resolvedMemeOrigin ? { memeOrigin: resolvedMemeOrigin } : {}),
       ...(artBible ? { artBible } : {}),
       ...(audioQa ? { audioQa } : {}),
+      ...(subtitleQa ? { subtitleQa } : {}),
+      ...(vlmQa ? { vlmQa: { passed: vlmQa.passed !== false, passedCount: vlmQa.passedCount || 0, totalAudited: vlmQa.totalAudited || 0, repairedSlots: vlmQa.repairedSlots || [] } } : {}),
       createdAt: new Date().toISOString(),
     },
   };
@@ -2021,6 +2048,8 @@ export async function renderMusicVideo({
   coverLayout = '',
   cleanupClips = true,
   audioQa = null,
+  subtitleQa = null,
+  strictQa = false,
   writeBiliMeta = true,
   log = console.error,
 }) {
@@ -2089,6 +2118,7 @@ export async function renderMusicVideo({
   let sceneMotionPrompts = [];
   let sceneShotSpecs = [];
   let artBible = null;
+  let vlmQaRes = null;
   let inferredMood = inferSongMood({ title: resolvedTitle, artist, moodHint });
 
   // 若传入预审分镜 JSON（--storyboard-json），精准恢复每幕的摄影合约(shotSpec)、运动提示词与美术圣经，保证后续动画 100% 锁定机位与视线！
@@ -2127,11 +2157,17 @@ export async function renderMusicVideo({
       sceneMotionPrompts = sb.sceneMotionPrompts || [];
       sceneShotSpecs = sb.sceneShotSpecs || [];
       artBible = sb.artBible || null;
+      vlmQaRes = sb.vlmQa || null;
       inferredMood = sb.moodKey || inferredMood;
       if (resolvedScenes.length > 0 && !resolvedCover) {
         resolvedCover = resolvedScenes[0];
       }
+      if (strictQa && vlmQaRes?.enabled && vlmQaRes?.passed === false) {
+        const badSlots = (vlmQaRes.details || []).filter((d) => !d.pass).map((d) => `#${d.slot}(${(d.issues || []).join(';') || 'score=' + d.score})`).join(' | ');
+        throw new Error(`HARD_QA_REJECTED: VLM人物一致性与画面质检未通过 (${vlmQaRes.passedCount}/${vlmQaRes.totalAudited} PASS; ${badSlots})`);
+      }
     } catch (e) {
+      if (String(e?.message || '').includes('HARD_QA_REJECTED:')) throw e;
       log(`[mv-maker] 多幕剧情分镜绘制失败(${e.message})，回退单张主视觉`);
     }
   }
@@ -2389,6 +2425,8 @@ export async function renderMusicVideo({
       sceneCount: resolvedScenes.length || sceneCount,
       isBilingual,
       audioQa,
+      subtitleQa,
+      vlmQa: vlmQaRes,
       videoModeUsed,
       videoFallbackReason,
       animatedSceneCount,
@@ -2456,6 +2494,7 @@ export async function produceMusicVideo({
   spectrum = DEFAULTS.spectrum,
   lyricScale = 1.0,
   cleanupWav = false,
+  strictQa = false,
   out = '',
   workDir = os.tmpdir(),
   width = 1920,
@@ -2504,6 +2543,18 @@ export async function produceMusicVideo({
     resolvedTitle = singRes.song || resolvedTitle;
   }
 
+  // 无人值守严格硬门禁：若唱歌音质或字幕同步未过硬门禁，立即早退，绝不白耗 20 分钟画图渲染次品！
+  if (strictQa) {
+    const aqa = singRes?.audioQa || null;
+    const sqa = singRes?.subtitleQa || null;
+    if (aqa && aqa.passed === false) {
+      throw new Error(`HARD_QA_REJECTED: 音频质检未通过 (${aqa.summary || 'audioQa fail'})`);
+    }
+    if (sqa && sqa.passed === false) {
+      throw new Error(`HARD_QA_REJECTED: 字幕对齐未通过 (${sqa.summary || 'subtitleQa fail'})`);
+    }
+  }
+
   const outMp4 = out || path.join(workDir, `${resolvedTitle.replace(/[^\w\u4e00-\u9fa5\-]+/g, '_')}-${resolvedTheme}.mp4`);
   const rendered = await renderMusicVideo({
     audio: singRes.file,
@@ -2542,6 +2593,8 @@ export async function produceMusicVideo({
     cleanCinema,
     coverLayout,
     audioQa: singRes?.audioQa || null,
+    subtitleQa: singRes?.subtitleQa || null,
+    strictQa,
     bvid: singRes.bvid || bvid || '',
     log,
   });
@@ -2662,6 +2715,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         spectrum: flags.spectrum === 'true',
         lyricScale: flags['lyric-scale'] ? Number(flags['lyric-scale']) : 1.0,
         cleanupWav: flags['cleanup-wav'] === 'true',
+        strictQa: flags['strict-qa'] === 'true',
         out: flags.out || '',
         workDir: flags.workDir || os.tmpdir(),
         width: flags.width ? Number(flags.width) : 1920,

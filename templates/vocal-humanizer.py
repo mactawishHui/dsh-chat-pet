@@ -476,18 +476,23 @@ def run_f0_qa_gate(rvc_vocal_path, orig_vocal_path, pitch_shift=0, sr=44100, sta
     vocal_coverage_pct = float(100.0 * np.mean(rvc_active[ref_active])) if n_ref_active >= 25 else 100.0
 
     missing_windows = []
+    total_dur_sec = n / float(sr)
     if n_ref_active >= 25:
         miss_win_f = int(3.0 / 0.02)
         miss_stride_f = int(1.0 / 0.02)
         for sf_i in range(0, m_len, miss_stride_f):
             ef_i = min(m_len, sf_i + miss_win_f)
+            s_sec_c = sf_i * 0.02
             sl_ref = ref_active[sf_i:ef_i]
             n_ra = int(np.sum(sl_ref))
             if n_ra < int(0.55 * (ef_i - sf_i)) or n_ra < 45:
                 continue
+            # 忽略末尾最后 12 秒里的极弱伴奏/淡出尾音误报（仅当原唱能量明显低于 p90*0.35 时放过，主唱实唱段绝不放过）
+            if s_sec_c >= max(0.0, total_dur_sec - 12.0) and float(np.percentile(e_ref[sf_i:ef_i], 80)) < max(0.025, ref_p90 * 0.35):
+                continue
             sl_cov = float(100.0 * np.mean(rvc_active[sf_i:ef_i][sl_ref]))
             if sl_cov < 28.0:
-                s_sec = int(round(sf_i * 0.02))
+                s_sec = int(round(s_sec_c))
                 e_sec = int(round(ef_i * 0.02))
                 if missing_windows and s_sec <= missing_windows[-1]['end_sec']:
                     missing_windows[-1]['end_sec'] = max(missing_windows[-1]['end_sec'], e_sec)
@@ -616,7 +621,7 @@ def run_f0_qa_gate(rvc_vocal_path, orig_vocal_path, pitch_shift=0, sr=44100, sta
                 dur_s = (tj - ti) * 0.02
                 gl = ((ti - r_isls[k_i - 1][1]) if k_i > 0 else ti) * 0.02
                 gr = ((r_isls[k_i + 1][0] - tj) if (k_i + 1) < len(r_isls) else (m_len - tj)) * 0.02
-                if gl >= 1.2 and gr >= 1.2:
+                if gl >= 0.9 and gr >= 0.9:
                     med_v = float(np.median(vbr_o[ti:tj]))
                     p90_v = float(np.percentile(vbr_o[ti:tj], 90))
                     p90_eo = float(np.percentile(e_o_sm[ti:tj], 90))
@@ -637,50 +642,57 @@ def run_f0_qa_gate(rvc_vocal_path, orig_vocal_path, pitch_shift=0, sr=44100, sta
     phantom_windows = phantom_windows[:12]
     auto_mute_ranges = ','.join(f"{w['start_sec']}:{w['end_sec']}" for w in phantom_windows)
 
-    # 4) 持续超高音/多声部叠唱吟唱段识别（ethereal_high_ranges）：
-    #    自动定位如《大鱼》4:07-4:35 这类持续高音(>460Hz)且伴随高多声部重叠(poly_50>=0.45)或原声低 HNR(<13.5dB)的华彩段，
-    #    交由 post_rvc 自动施加动态响度收敛(-3.2dB)+刺耳高频柔化+空灵大厅润色，彻底告别干刺突兀！
+    # 4) 高音空灵/包房混响切换默认关闭（用户明确反馈在 445Hz 边界来回切换会像反复进出闷沉的 KTV 包房，保持全曲一致干净音色！）
+    #    仅在显式设置环境变量 ENABLE_ETHEREAL_HIGH=1 时才启用旧版高音大厅柔化
     ethereal_windows = []
-    try:
-        harm_o = snd_o.to_harmonicity(time_step=0.02, minimum_pitch=65.0)
-        hnr_o = harm_o.values[0][:m_len]
-        if len(hnr_o) < m_len:
-            hnr_o = np.pad(hnr_o, (0, m_len - len(hnr_o)), constant_values=20.0)
-        win_eh = int(4.0 / 0.02)
-        stride_eh = int(1.0 / 0.02)
-        for sf_i in range(0, max(1, m_len - win_eh + 1), stride_eh):
-            ef_i = min(m_len, sf_i + win_eh)
-            fr_sl = f_r[sf_i:ef_i]
-            er_sl = e_r[sf_i:ef_i]
-            v_mask = (fr_sl > 80.0) & (er_sl >= max(0.020, rvc_p90 * 0.20))
-            if int(np.sum(v_mask)) < int(0.60 * (ef_i - sf_i)):
-                continue
-            p75_f = float(np.percentile(fr_sl[v_mask], 75))
-            p90_f = float(np.percentile(fr_sl[v_mask], 90))
-            poly_mean = float(np.mean(poly_50[sf_i:ef_i][v_mask])) if poly_50 is not None else 0.0
-            valid_hnr = hnr_o[sf_i:ef_i][v_mask & (hnr_o[sf_i:ef_i] > -40.0)]
-            med_hnr = float(np.median(valid_hnr)) if len(valid_hnr) >= 10 else 18.0
-            is_poly_high = (
-                (poly_mean >= 0.55 and p75_f >= 395.0)
-                or (poly_mean >= 0.45 and p75_f >= 445.0 and p90_f >= 525.0)
-                or (med_hnr < 13.5 and p75_f >= 445.0 and p90_f >= 550.0)
-                or (p90_f >= 640.0)
-            )
-            if is_poly_high:
-                s_sec = round(sf_i * 0.02, 2)
-                e_sec = round(ef_i * 0.02, 2)
-                if ethereal_windows and s_sec <= ethereal_windows[-1]['end_sec'] + 1.5:
-                    ethereal_windows[-1]['end_sec'] = max(ethereal_windows[-1]['end_sec'], e_sec)
-                    ethereal_windows[-1]['p90_hz'] = max(ethereal_windows[-1]['p90_hz'], round(p90_f, 1))
-                else:
-                    ethereal_windows.append({'start_sec': s_sec, 'end_sec': e_sec, 'p90_hz': round(p90_f, 1), 'poly': round(poly_mean, 2)})
-        # 过滤掉 < 5s 的偶然高音单字，仅保留持续 >= 5.5s 的高音多声部吟唱段
-        ethereal_windows = [w for w in ethereal_windows if (w['end_sec'] - w['start_sec']) >= 5.5][:6]
-    except Exception:
-        ethereal_windows = []
-    ethereal_high_ranges = ','.join(f"{max(0.0, w['start_sec'] - 0.3):.2f}:{w['end_sec'] + 0.4:.2f}" for w in ethereal_windows)
+    ethereal_high_ranges = ''
+    if os.environ.get('ENABLE_ETHEREAL_HIGH') == '1':
+        try:
+            harm_o = snd_o.to_harmonicity(time_step=0.02, minimum_pitch=65.0)
+            hnr_o = harm_o.values[0][:m_len]
+            if len(hnr_o) < m_len:
+                hnr_o = np.pad(hnr_o, (0, m_len - len(hnr_o)), constant_values=20.0)
+            win_eh = int(4.0 / 0.02)
+            stride_eh = int(1.0 / 0.02)
+            for sf_i in range(0, max(1, m_len - win_eh + 1), stride_eh):
+                ef_i = min(m_len, sf_i + win_eh)
+                fr_sl = f_r[sf_i:ef_i]
+                er_sl = e_r[sf_i:ef_i]
+                v_mask = (fr_sl > 80.0) & (er_sl >= max(0.020, rvc_p90 * 0.20))
+                if int(np.sum(v_mask)) < int(0.60 * (ef_i - sf_i)):
+                    continue
+                p75_f = float(np.percentile(fr_sl[v_mask], 75))
+                p90_f = float(np.percentile(fr_sl[v_mask], 90))
+                poly_mean = float(np.mean(poly_50[sf_i:ef_i][v_mask])) if poly_50 is not None else 0.0
+                valid_hnr = hnr_o[sf_i:ef_i][v_mask & (hnr_o[sf_i:ef_i] > -40.0)]
+                med_hnr = float(np.median(valid_hnr)) if len(valid_hnr) >= 10 else 18.0
+                is_poly_high = (
+                    (poly_mean >= 0.55 and p75_f >= 395.0)
+                    or (poly_mean >= 0.45 and p75_f >= 445.0 and p90_f >= 525.0)
+                    or (med_hnr < 13.5 and p75_f >= 445.0 and p90_f >= 550.0)
+                    or (p90_f >= 640.0)
+                )
+                if is_poly_high:
+                    s_sec = round(sf_i * 0.02, 2)
+                    e_sec = round(ef_i * 0.02, 2)
+                    if ethereal_windows and s_sec <= ethereal_windows[-1]['end_sec'] + 1.5:
+                        ethereal_windows[-1]['end_sec'] = max(ethereal_windows[-1]['end_sec'], e_sec)
+                        ethereal_windows[-1]['p90_hz'] = max(ethereal_windows[-1]['p90_hz'], round(p90_f, 1))
+                    else:
+                        ethereal_windows.append({'start_sec': s_sec, 'end_sec': e_sec, 'p90_hz': round(p90_f, 1), 'poly': round(poly_mean, 2)})
+            ethereal_windows = [w for w in ethereal_windows if (w['end_sec'] - w['start_sec']) >= 5.5][:6]
+        except Exception:
+            ethereal_windows = []
+        ethereal_high_ranges = ','.join(f"{max(0.0, w['start_sec'] - 0.3):.2f}:{w['end_sec'] + 0.4:.2f}" for w in ethereal_windows)
 
-    passed = (octave_glitch_pct < 4.5) and (excess_jump_pct < 3.5) and (vocal_coverage_pct >= 78.0) and (not has_long_missing)
+    # 收紧硬质检门禁：零八度跳变窗口 + 低全局跳变 + 人声覆盖 >= 84% + 无长丢声段
+    passed = (
+        (octave_glitch_pct < 2.2)
+        and (excess_jump_pct < 2.0)
+        and (vocal_coverage_pct >= 84.0)
+        and (not has_long_missing)
+        and (len(glitch_windows) == 0)
+    )
     win_hint = ''
     if glitch_windows:
         win_tags = ','.join(f"{w['start_sec']}-{w['end_sec']}s" for w in glitch_windows[:4])
@@ -2549,8 +2561,8 @@ def main():
                     w[-rn:] = c[::-1]
                 mute_env[i0:i1] *= (1.0 - w)
             vox_st = vox_st * mute_env[:, None]
-        # 自动空灵高音/多声部华彩润色（仅作用于持续高音多声部吟唱段：收敛 -3.2dB 响度 + 柔化 3~6kHz 毛刺 + 立体声空灵大厅混响）
-        if args.ethereal_ranges:
+        # 默认关闭高音 KTV 闷沉包房切换效果（保持全曲音色完全一致）；仅显式开启 ENABLE_ETHEREAL_HIGH=1 且传参时才生效
+        if args.ethereal_ranges and os.environ.get('ENABLE_ETHEREAL_HIGH') == '1':
             n_vox = len(vox_st)
             ramp_e = int(0.80 * sr)
             eth_env = np.zeros(n_vox, dtype=np.float64)

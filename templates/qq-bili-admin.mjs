@@ -37,6 +37,8 @@ function fmtDur(sec) {
 
 function statusBadge(st) {
   const map = {
+    queued_publish: '✅待发队列',
+    auto_rejected: '🚫质检拦截',
     audio_review: '🎧待审音频',
     pending_review: '🎬待审视频',
     uploading: '⬆️上传中',
@@ -75,6 +77,7 @@ export function createQqBiliAdmin(deps) {
 
   /** @type {Map<string, { code: string, kind: string, payload: any, summary: string, expiresAt: number }>} */
   const pendingConfirms = new Map();
+  let lastPushedDraftId = '';
 
   function getOwnerQQ() {
     return cfg?.ownerQQ ? String(cfg.ownerQQ).trim() : '';
@@ -190,17 +193,30 @@ export function createQqBiliAdmin(deps) {
     return { code, summary };
   }
 
-  async function resolveDraftRef(ref) {
+  async function resolveDraftRef(ref, { activeOnly = false } = {}) {
     const { drafts } = await studioApi('/api/bili/drafts');
-    const clean = String(ref || '').replace(/[《》]/g, '').trim();
+    const activeStatuses = ['queued_publish', 'pending_review', 'audio_review', 'scheduled'];
+    const sortedActive = drafts
+      .filter((d) => activeStatuses.includes(d.status))
+      .sort((a, b) => Date.parse(b.queuedPublishAt || b.updatedAt || b.createdAt || 0) - Date.parse(a.queuedPublishAt || a.updatedAt || a.createdAt || 0));
+    const clean = String(ref || '').replace(/[《》「」]/g, '').trim();
     if (!clean) {
-      return drafts.find((d) => ['audio_review', 'pending_review'].includes(d.status)) || drafts[0] || null;
+      if (lastPushedDraftId) {
+        const hit = sortedActive.find((d) => d.id === lastPushedDraftId);
+        if (hit) return hit;
+      }
+      return sortedActive[0] || (activeOnly ? null : (drafts[0] || null));
     }
     const low = clean.toLowerCase();
-    return drafts.find((d) => d.id === clean || d.id.startsWith(clean))
-      || drafts.find((d) => ['audio_review', 'pending_review', 'scheduled'].includes(d.status) && (String(d.meta?.song || '').toLowerCase() === low || String(d.meta?.song || '').toLowerCase().includes(low) || String(d.title || '').toLowerCase().includes(low)))
-      || drafts.find((d) => String(d.meta?.song || '').toLowerCase().includes(low) || String(d.title || '').toLowerCase().includes(low))
-      || null;
+    const matchFn = (d) =>
+      d.id === clean
+      || d.id.startsWith(clean)
+      || String(d.meta?.song || '').toLowerCase() === low
+      || String(d.meta?.song || '').toLowerCase().includes(low)
+      || String(d.title || '').toLowerCase().includes(low);
+    const activeHit = sortedActive.find(matchFn);
+    if (activeHit || activeOnly) return activeHit || null;
+    return drafts.find(matchFn) || null;
   }
 
   async function resolveQueueItemRef(ref) {
@@ -221,14 +237,15 @@ export function createQqBiliAdmin(deps) {
     ]);
     const c = st.counts || {};
     const q = qRes.queue || {};
-    const drafts = (dRes.drafts || []).filter((d) => ['audio_review', 'pending_review', 'uploading', 'scheduled'].includes(d.status));
+    const drafts = (dRes.drafts || []).filter((d) => ['queued_publish', 'audio_review', 'pending_review', 'uploading', 'scheduled'].includes(d.status));
     const running = (st.jobs || []).filter((j) => j.status === 'running');
     const pendingQ = (q.items || []).filter((x) => x.status === 'pending').slice(0, 5);
+    const ds = c.dailyStats || q.dailyStats || {};
 
     const lines = [
-      `📺 B 站创作台总览（音频先审模式：${q.audioFirst !== false ? '开启' : '关闭'}）`,
-      `• 常备库存：${c.reserveCount ?? drafts.length}/${c.targetReserveCount ?? q.targetReserveCount ?? 3} 首（🎧待审音频 ${c.audioReviewDrafts ?? 0} | 🎬待审视频 ${c.pendingDrafts ?? 0} | 🕒定时 ${c.scheduledDrafts ?? 0}）`,
-      `• 已发稿件：${c.published ?? 0} 首 | 待处理评论/私信：${c.pendingInbox ?? 0}`,
+      `📺 B 站全自动创作台（每日 ${q.scheduleTime || '10:00'} 自动出 ${q.dailyProduceTarget || 2} 首 · ${String(q.publishHour ?? 18).padStart(2, '0')}:${String(q.publishMinute ?? 0).padStart(2, '0')} 自动发 1 首）`,
+      `• 待发队列：${c.queuedPublishDrafts ?? 0} 首（默认通过）| 今日已产 ${ds.produced ?? 0}/${q.dailyProduceTarget || 2} 首 | 今日已发：${c.publishedToday ? '是' : '否'}`,
+      `• 静默模式：${q.quietMode !== false ? '开（仅发成品MV与断粮提醒）' : '关'} | 音频先审：${q.audioFirst === true ? '开' : '关'} | 已发稿件：${c.published ?? 0} 首`,
     ];
     if (running.length) {
       lines.push(`• 进行中任务：${running.map((j) => `《${j.title}》(${j.kind})`).join('、')}`);
@@ -511,7 +528,7 @@ export function createQqBiliAdmin(deps) {
     if (act === 'make_song' || act === 'make') {
       const song = String(params.song || params.title || '').replace(/[《》]/g, '').trim();
       if (!song) throw new Error('请指定要制作的歌名，例如：/bili make 兰亭序');
-      const audioOnly = params.audioOnly !== false;
+      const audioOnly = params.audioOnly === true;
       const r = await studioApi('/api/bili/make', {
         method: 'POST',
         body: {
@@ -713,14 +730,14 @@ export function createQqBiliAdmin(deps) {
     }
 
     if (act === 'queue_run') {
-      const audioOnly = params.audioOnly !== undefined ? Boolean(params.audioOnly) : true;
+      const audioOnly = params.audioOnly === true;
       const r = await studioApi('/api/bili/queue/run-next', {
         method: 'POST',
         body: { force: true, autoSchedule: false, audioOnly },
       });
       const text = r.skipped
         ? `ℹ️ 已跳过：${r.reason}`
-        : `🚀 已启动《${r.item?.song}》${audioOnly ? '音频先审制作（~3-4 分钟出完整 MP3 自动发你 QQ）' : '全流程制片'} | 任务 ${r.job?.id}`;
+        : `🚀 已启动《${r.item?.song}》${audioOnly ? '音频先审制作' : '全流程 1080p MV 直出（过检自动进待发队列）'} | 任务 ${r.job?.id}`;
       if (directSendToQQ) await sendOwnerText(text);
       return { ok: true, ...r, text };
     }
@@ -791,13 +808,19 @@ export function createQqBiliAdmin(deps) {
       return { ok: true, needsConfirm: true, confirmCode: code, text };
     }
 
-    if (act === 'request_reject') {
-      const draft = await resolveDraftRef(params.draft || params.song || params.id);
-      if (!draft) throw new Error(`找不到对应草稿: ${params.draft || params.song || ''}`);
-      const { code } = createConfirm('reject', { draftId: draft.id, song: draft.meta?.song || draft.title }, `废弃草稿 《${draft.meta?.song || draft.id}》`);
-      const text = `⚠️ 【废弃草稿确认】\n将废弃草稿：《${draft.meta?.song || draft.title}》(${draft.id})\n确认请回复：/bili confirm ${code}，取消请回复：/bili cancel`;
+    if (act === 'reject_now' || act === 'request_reject') {
+      const draft = await resolveDraftRef(params.draft || params.song || params.id, { activeOnly: true });
+      if (!draft) throw new Error(`待发队列/草稿中找不到可驳回的曲目: ${params.draft || params.song || '（最近一条）'}`);
+      const r = await studioApi(`/api/bili/drafts/${encodeURIComponent(draft.id)}/reject`, { method: 'POST', body: {} });
+      const rem = Number(r.remainingQueued ?? 0);
+      const songName = draft.meta?.song || draft.title || draft.id;
+      if (lastPushedDraftId === draft.id) lastPushedDraftId = '';
+      let text = `🗑️ 已将《${songName}》标记为不通过并移出待发队列（剩余待发：${rem} 首）。`;
+      if (rem === 0) {
+        text += `\n⚠️ 【断粮提醒】待发队列现在已经空了（0 首），${r.publishedToday ? '明天' : '今天'} 18:00 目前已无歌可发！`;
+      }
       if (directSendToQQ) await sendOwnerText(text);
-      return { ok: true, needsConfirm: true, confirmCode: code, text };
+      return { ok: true, draftId: draft.id, song: songName, remainingQueued: rem, text };
     }
 
     if (act === 'request_dynamic') {
@@ -874,7 +897,7 @@ export function createQqBiliAdmin(deps) {
         let videoMode = 'auto';
         let videoStyleMode = 'ambient';
         let duetMode = 'auto';
-        let audioOnly = true;
+        let audioOnly = false;
         for (const tk of args.slice(1)) {
           const low = tk.toLowerCase();
           if (/^bv[0-9a-z]{8,14}$/i.test(tk)) bvid = tk;
@@ -889,6 +912,7 @@ export function createQqBiliAdmin(deps) {
           else if (['video', 'vid', '动态', '视频'].includes(low)) videoMode = 'video';
           else if (['duet', '混唱', '男女'].includes(low)) duetMode = 'duet';
           else if (['solo', '独唱', '单人'].includes(low)) duetMode = 'solo';
+          else if (['audio', 'mp3', '仅音频', '先审音频'].includes(low)) audioOnly = true;
           else if (['full', 'mv', '全流程', '直出'].includes(low)) audioOnly = false;
           else artistParts.push(tk);
         }
@@ -959,7 +983,7 @@ export function createQqBiliAdmin(deps) {
       } else if (sub === 'boost') {
         await handleAgentAction(key, 'queue_boost', { song: args[0] || '' }, { directSendToQQ: true });
       } else if (sub === 'run' || sub === 'next') {
-        await handleAgentAction(key, 'queue_run', { audioOnly: args[0] !== 'full' }, { directSendToQQ: true });
+        await handleAgentAction(key, 'queue_run', { audioOnly: args[0] === 'audio' }, { directSendToQQ: true });
       } else if (sub === 'comments' || sub === 'inbox') {
         await handleAgentAction(key, 'comments', {}, { directSendToQQ: true });
       } else if (sub === 'stats' || sub === 'data') {
@@ -967,12 +991,16 @@ export function createQqBiliAdmin(deps) {
       } else if (sub === 'pub' || sub === 'publish') {
         const mode = (args[1] || 'schedule').toLowerCase() === 'now' ? 'now' : 'schedule';
         await handleAgentAction(key, 'request_publish', { draft: args[0] || '', mode }, { directSendToQQ: true });
-      } else if (sub === 'reject' || sub === 'drop') {
-        await handleAgentAction(key, 'request_reject', { draft: args[0] || '' }, { directSendToQQ: true });
+      } else if (sub === 'reject' || sub === 'drop' || sub === 'del' || sub === 'delete' || sub === '不通过' || sub === '没通过') {
+        await handleAgentAction(key, 'reject_now', { draft: args.join(' ').trim() }, { directSendToQQ: true });
       } else if (sub === 'confirm' || sub === 'yes') {
         await handleAgentAction(key, 'confirm', { code: args[0] || '' }, { directSendToQQ: true });
       } else if (sub === 'cancel' || sub === 'no') {
-        await handleAgentAction(key, 'cancel', {}, { directSendToQQ: true });
+        if (sub === 'no' && args.length) {
+          await handleAgentAction(key, 'reject_now', { draft: args.join(' ').trim() }, { directSendToQQ: true });
+        } else {
+          await handleAgentAction(key, 'cancel', {}, { directSendToQQ: true });
+        }
       } else {
         await sendOwnerText(`未知子命令「${sub}」，发送 /bili 查看全部快捷命令。`);
       }
@@ -1032,8 +1060,34 @@ export function createQqBiliAdmin(deps) {
     }
 
     if (kind === 'draft_ready') {
+      if (event.draftId) lastPushedDraftId = String(event.draftId);
       const qaStr = qaBadge(event.audioQa);
       const visStr = visualModeBadge(event.videoModeUsed, event.animatedSceneCount, event.videoFallbackReason, event.sceneCount);
+      if (event.queuedPublish || event.quietMode) {
+        const sqaOk = !(event.subtitleQa && event.subtitleQa.passed === false);
+        const vqaOk = !(event.vlmQa && event.vlmQa.enabled && event.vlmQa.passed === false);
+        const aqaOk = !(event.audioQa && event.audioQa.passed === false);
+        const qCount = Number(event.queuedCount ?? event.reserveCount ?? 1);
+        const lines = [
+          `🎬 《${event.song}》MV 已做好，已默认加入待发队列（队列共 ${qCount} 首，每天 18:00 自动发 1 首）`,
+          `⏱️ ${fmtDur(event.durationSec)} | 音质${aqaOk ? '✅' : '⚠️'} 字幕${sqaOk ? '✅' : '⚠️'} 画面${vqaOk ? '✅' : '⚠️'} | ${visStr}`,
+          `👉 不回复即默认通过；有问题直接回复「不通过」或「不通过 ${event.song}」即可移出队列`,
+        ];
+        await sendOwnerText(lines.join('\n'));
+        if (event.draftId) {
+          try {
+            const prev = await studioApi(`/api/bili/drafts/${encodeURIComponent(event.draftId)}/preview`, {
+              method: 'POST',
+              body: { want: ['video'] },
+              timeoutMs: 200000,
+            });
+            if (prev.files?.video) await sendOwnerVideo(prev.files.video, prev.files.videoName);
+          } catch (e) {
+            log(`[bili-admin] 推送静默预览视频失败(${e?.message || e})`);
+          }
+        }
+        return { ok: true, pushed: 'draft_ready_quiet' };
+      }
       const cands = Array.isArray(event.titleCandidates) ? event.titleCandidates.filter(Boolean) : [];
       const tags = Array.isArray(event.tags) ? event.tags.filter(Boolean) : [];
       const lines = [
@@ -1046,7 +1100,7 @@ export function createQqBiliAdmin(deps) {
         event.requestedBy ? `粉丝点歌：${event.requestedBy}` : '',
         event.autoScheduledInfo ? `🕒 已自动排入定时发布：${event.autoScheduledInfo}` : '',
         event.note ? `备注：${event.note}` : '',
-        event.reserveCount !== undefined ? `常备库存：${event.reserveCount}/${event.targetReserveCount || 3} 首` : '',
+        event.reserveCount !== undefined ? `常备库存：${event.reserveCount}/${event.targetReserveCount || 4} 首` : '',
         '',
         `👉 审核与修改：`,
         `• 改标题/选备选：/bili title ${event.song} 2（或直接跟新标题）`,
@@ -1071,6 +1125,20 @@ export function createQqBiliAdmin(deps) {
         }
       }
       return { ok: true, pushed: 'draft_ready' };
+    }
+
+    if (kind === 'queue_empty_alert') {
+      const slotHint = event.reasonCode === 'today_empty' || !event.publishedToday
+        ? '今天 18:00 已经发不出来任何歌了'
+        : '明天 18:00 目前已经没有可发的歌了';
+      const lines = [
+        `⚠️ 【断粮提醒 · 待发队列已空】`,
+        `当前待发队列剩余 ${Number(event.remainingQueued ?? 0)} 首，${slotHint}！`,
+        event.detail ? `说明：${event.detail}` : '',
+        `👉 可发 /bili run 立即补做一首，或发 /bili status 查看状态。`,
+      ].filter(Boolean).join('\n');
+      await sendOwnerText(lines);
+      return { ok: true, pushed: 'queue_empty_alert' };
     }
 
     if (kind === 'song_request') {
@@ -1154,9 +1222,38 @@ export function createQqBiliAdmin(deps) {
     return { ok: true, pushed: 'noop' };
   }
 
+  /** 主人私聊极简自然语言秒驳回拦截（如「没通过」「不通过」「《某某》没通过」「不通过 某某」），免去斜杠命令和验证码 */
+  async function tryHandleNaturalQuickAction(key, rawText) {
+    if (!isOwnerPrivateKey(key)) return false;
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed || trimmed.startsWith('/') || trimmed.length > 42) return false;
+
+    let songRef = null;
+    if (/^(这首|这个|上一首|刚才那首|最新这首|最新那首)?(没通过|不通过|不通过呀|不过|不合格|不行|删掉|删除|撤回|毙掉|不要发|别发|不用发)[！!。.~～]*$/.test(trimmed)) {
+      songRef = '';
+    } else {
+      const m1 = trimmed.match(/^[《「]?([\u4e00-\u9fa5A-Za-z0-9·\-]{1,20})[》」]?\s*(这首|这个)?(没通过|不通过|不合格|不行|删掉|删除|毙掉|不要发|别发)[！!。.~～]*$/);
+      const m2 = trimmed.match(/^(没通过|不通过|删掉|删除|毙掉|不要发|别发)\s*[：: ]?\s*[《「]?([\u4e00-\u9fa5A-Za-z0-9·\-]{1,20})[》」]?[！!。.~～]*$/);
+      if (m1) songRef = m1[1].trim();
+      else if (m2) songRef = m2[2].trim();
+    }
+    if (songRef === null) return false;
+
+    try {
+      const draft = await resolveDraftRef(songRef, { activeOnly: true });
+      if (!draft) return false;
+      await handleAgentAction(key, 'reject_now', { id: draft.id }, { directSendToQQ: true });
+      return true;
+    } catch (e) {
+      log(`[bili-admin] 自然语言快捷驳回跳过(${e?.message || e})`);
+      return false;
+    }
+  }
+
   return {
     isOwnerPrivateKey,
     handleSlashCommand,
+    tryHandleNaturalQuickAction,
     handleAgentAction,
     handlePushEvent,
   };

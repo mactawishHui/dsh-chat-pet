@@ -56,6 +56,15 @@ function qaBadge(qa) {
   return `✅PASS(${qa.octave_glitch_pct ?? 0}%/${qa.excess_jump_pct ?? 0}%)`;
 }
 
+function committeeBadge(comm) {
+  if (!comm) return '';
+  const a = comm.agents?.audio || {};
+  const v = comm.agents?.visual || {};
+  const s = comm.agents?.subtitle || {};
+  const flag = comm.passed ? '✅通过' : '🚫拦截';
+  return `${flag} ${comm.overallScore ?? '-'}/10（音${a.passed ? '✅' : '❌'}${a.score ?? '-'} 画${v.passed ? '✅' : '❌'}${v.score ?? '-'} 字${s.passed ? '✅' : '❌'}${s.score ?? '-'}）`;
+}
+
 function visualModeBadge(mode, animCount = 0, reason = '', totalScenes = 0) {
   const tot = Number(totalScenes) || 0;
   const ratio = tot > 0 ? `${animCount}/${tot}幕` : `${animCount || '全'}幕`;
@@ -245,7 +254,7 @@ export function createQqBiliAdmin(deps) {
     const lines = [
       `📺 B 站全自动创作台（每日 ${q.scheduleTime || '10:00'} 自动出 ${q.dailyProduceTarget || 2} 首 · ${String(q.publishHour ?? 18).padStart(2, '0')}:${String(q.publishMinute ?? 0).padStart(2, '0')} 自动发 1 首）`,
       `• 待发队列：${c.queuedPublishDrafts ?? 0} 首（默认通过）| 今日已产 ${ds.produced ?? 0}/${q.dailyProduceTarget || 2} 首 | 今日已发：${c.publishedToday ? '是' : '否'}`,
-      `• 静默模式：${q.quietMode !== false ? '开（仅发成品MV与断粮提醒）' : '关'} | 音频先审：${q.audioFirst === true ? '开' : '关'} | 已发稿件：${c.published ?? 0} 首`,
+      `• 静默模式：${q.quietMode !== false ? '开（推成品MV / 观众评论 / 质检拦截 / 断粮提醒）' : '关'} | 音频先审：${q.audioFirst === true ? '开' : '关'} | 已发稿件：${c.published ?? 0} 首`,
     ];
     if (running.length) {
       lines.push(`• 进行中任务：${running.map((j) => `《${j.title}》(${j.kind})`).join('、')}`);
@@ -277,6 +286,7 @@ export function createQqBiliAdmin(deps) {
       '/bili title <歌名> [序号|新标题] — 查看/审核/切换拟定标题',
       '/bili tags <歌名> [标签1,标签2 或 +追加标签] — 查看/修改 B 站标签',
       '/bili preview <歌名> — 发封面+12幕分镜拼图+预览视频',
+      '/bili qa <歌名> — 启动 3+1 终审检查 Agent（音频+画面+字幕盲读OCR）',
       '/bili pub <歌名> [now|schedule] — 投稿（需二次确认）',
       '/bili run — 按队列制作下一首（先出音频推 QQ）',
       '💡 也可以直接私聊自然语言吩咐小鲸鲸（如“推荐几首有梗的歌”“帮我做一首《兰亭序》”“0:16-0:33还原原曲”）！'
@@ -289,7 +299,7 @@ export function createQqBiliAdmin(deps) {
     if (kind === 'publish_now') {
       const r = await studioApi(`/api/bili/drafts/${encodeURIComponent(payload.draftId)}/publish`, {
         method: 'POST',
-        body: { dtime: 0, autoSlot: false, async: true, notifyQQ: true },
+        body: { dtime: 0, autoSlot: false, async: true, notifyQQ: true, allowQaOverride: true },
         timeoutMs: 30000,
       });
       if (r.async) {
@@ -300,7 +310,7 @@ export function createQqBiliAdmin(deps) {
     if (kind === 'publish_schedule') {
       const r = await studioApi(`/api/bili/drafts/${encodeURIComponent(payload.draftId)}/publish`, {
         method: 'POST',
-        body: { autoSlot: true, async: true, notifyQQ: true },
+        body: { autoSlot: true, async: true, notifyQQ: true, allowQaOverride: true },
         timeoutMs: 30000,
       });
       if (r.async) {
@@ -742,6 +752,36 @@ export function createQqBiliAdmin(deps) {
       return { ok: true, ...r, text };
     }
 
+    if (act === 'qa') {
+      const draft = await resolveDraftRef(params.draft || params.song || params.id);
+      if (!draft) throw new Error(`找不到对应草稿: ${params.draft || params.song || ''}`);
+      const songName = draft.meta?.song || draft.title || draft.id;
+      if (directSendToQQ) {
+        await sendOwnerText(`🔍 正在对《${songName}》启动 3+1 成片终审检查 Agent（音频轨+动画画面/封面+烧录字幕盲读 OCR），约 15~25 秒出评分卡…`);
+      }
+      const r = await studioApi(`/api/bili/drafts/${encodeURIComponent(draft.id)}/qa`, {
+        method: 'POST',
+        body: { force: true },
+        timeoutMs: 180000,
+      });
+      const c = r.qaCommittee || {};
+      const a = c.agents?.audio || {};
+      const v = c.agents?.visual || {};
+      const s = c.agents?.subtitle || {};
+      const lines = [
+        `${c.passed ? '✅ 【成片多 Agent 终审通过】' : '🚫 【成片多 Agent 终审拦截】'}《${songName}》（${draft.id}）`,
+        `总评：${c.overallScore ?? '-'}/10 | 结论：${c.verdict || (c.passed ? 'APPROVE' : 'REJECT')}`,
+        `1️⃣ 音质检查 Agent：${a.passed ? '✅' : '❌'} ${a.score ?? '-'}/10 — ${a.summary || ''}`,
+        `2️⃣ 画面检查 Agent：${v.passed ? '✅' : '❌'} ${v.score ?? '-'}/10 — ${v.summary || ''}`,
+        `3️⃣ 字幕检查 Agent：${s.passed ? '✅' : '❌'} ${s.score ?? '-'}/10 — ${s.summary || ''}`,
+        ...(Array.isArray(c.blockers) && c.blockers.length ? ['', '🚨 拦截项：', ...c.blockers.map((b) => `• ${b}`)] : []),
+        ...(Array.isArray(c.warnings) && c.warnings.length ? ['', '⚠️ 提示项：', ...c.warnings.slice(0, 4).map((w) => `• ${w}`)] : []),
+      ];
+      const text = lines.join('\n');
+      if (directSendToQQ) await sendOwnerText(text);
+      return { ok: true, draftId: draft.id, qaCommittee: c, text };
+    }
+
     if (act === 'comments') {
       const { inbox } = await studioApi('/api/bili/inbox');
       const recent = (inbox || []).slice(0, 8);
@@ -799,6 +839,8 @@ export function createQqBiliAdmin(deps) {
         `标题：${draft.title}`,
         Array.isArray(draft.tags) && draft.tags.length ? `标签：${draft.tags.map((t) => `#${t}`).join(' ')}` : '',
         `草稿：${draft.id} | 时长：${fmtDur(draft.meta?.durationSec)} | 音质：${qaBadge(draft.meta?.audioQa)}`,
+        draft.meta?.qaCommittee ? `终审委员会：${committeeBadge(draft.meta.qaCommittee)}` : '终审委员会：尚未检查（建议先跑 /bili qa）',
+        draft.meta?.qaCommittee?.passed === false ? `⚠️ 警告：该稿件被多 Agent 终审拦截，若确认码放行将强制覆盖门禁！` : '',
         draft.requestedBy ? `点歌致谢：${draft.requestedBy}` : '',
         '',
         `👉 确认请回复：/bili confirm ${code}（或直接说「确认 ${code}」）`,
@@ -984,6 +1026,8 @@ export function createQqBiliAdmin(deps) {
         await handleAgentAction(key, 'queue_boost', { song: args[0] || '' }, { directSendToQQ: true });
       } else if (sub === 'run' || sub === 'next') {
         await handleAgentAction(key, 'queue_run', { audioOnly: args[0] === 'audio' }, { directSendToQQ: true });
+      } else if (sub === 'qa' || sub === 'check' || sub === '质检' || sub === '验收') {
+        await handleAgentAction(key, 'qa', { draft: args.join(' ').trim() }, { directSendToQQ: true });
       } else if (sub === 'comments' || sub === 'inbox') {
         await handleAgentAction(key, 'comments', {}, { directSendToQQ: true });
       } else if (sub === 'stats' || sub === 'data') {
@@ -1064,13 +1108,17 @@ export function createQqBiliAdmin(deps) {
       const qaStr = qaBadge(event.audioQa);
       const visStr = visualModeBadge(event.videoModeUsed, event.animatedSceneCount, event.videoFallbackReason, event.sceneCount);
       if (event.queuedPublish || event.quietMode) {
-        const sqaOk = !(event.subtitleQa && event.subtitleQa.passed === false);
-        const vqaOk = !(event.vlmQa && event.vlmQa.enabled && event.vlmQa.passed === false);
-        const aqaOk = !(event.audioQa && event.audioQa.passed === false);
+        const comm = event.qaCommittee || null;
+        const sqaOk = comm ? Boolean(comm.agents?.subtitle?.passed) : !(event.subtitleQa && event.subtitleQa.passed === false);
+        const vqaOk = comm ? Boolean(comm.agents?.visual?.passed) : !(event.vlmQa && event.vlmQa.enabled && event.vlmQa.passed === false);
+        const aqaOk = comm ? Boolean(comm.agents?.audio?.passed) : !(event.audioQa && event.audioQa.passed === false);
         const qCount = Number(event.queuedCount ?? event.reserveCount ?? 1);
+        const scoreLine = comm
+          ? `🛡️ 3+1终审：${committeeBadge(comm)}`
+          : `⏱️ ${fmtDur(event.durationSec)} | 音质${aqaOk ? '✅' : '⚠️'} 字幕${sqaOk ? '✅' : '⚠️'} 画面${vqaOk ? '✅' : '⚠️'}`;
         const lines = [
-          `🎬 《${event.song}》MV 已做好，已默认加入待发队列（队列共 ${qCount} 首，每天 18:00 自动发 1 首）`,
-          `⏱️ ${fmtDur(event.durationSec)} | 音质${aqaOk ? '✅' : '⚠️'} 字幕${sqaOk ? '✅' : '⚠️'} 画面${vqaOk ? '✅' : '⚠️'} | ${visStr}`,
+          `🎬 《${event.song}》MV 已通过全部检查 Agent，已加入待发队列（队列共 ${qCount} 首，每天 18:00 自动发 1 首）`,
+          `${scoreLine} | ${fmtDur(event.durationSec)} | ${visStr}`,
           `👉 不回复即默认通过；有问题直接回复「不通过」或「不通过 ${event.song}」即可移出队列`,
         ];
         await sendOwnerText(lines.join('\n'));
@@ -1096,6 +1144,7 @@ export function createQqBiliAdmin(deps) {
         ...(cands.length > 1 ? ['💡 备选标题（发 /bili title ' + event.song + ' 序号 一键切换）：', ...cands.map((t, i) => `   ${i + 1}. ${t}`)] : []),
         tags.length ? `🏷️ 标签：${tags.map((t) => `#${t}`).join(' ')}` : '',
         `⏱️ 时长：${fmtDur(event.durationSec)} | 音质：${qaStr} | 草稿：${event.draftId}`,
+        event.qaCommittee ? `🛡️ 3+1终审：${committeeBadge(event.qaCommittee)}` : '',
         `🎞️ 视觉模式：${visStr}`,
         event.requestedBy ? `粉丝点歌：${event.requestedBy}` : '',
         event.autoScheduledInfo ? `🕒 已自动排入定时发布：${event.autoScheduledInfo}` : '',
@@ -1167,9 +1216,10 @@ export function createQqBiliAdmin(deps) {
         `观众：${event.senderName || '观众'}`,
         event.commentText ? `原评：「${event.commentText}」` : '',
         songNote,
+        event.note ? `备注：${event.note}` : '',
         `处理：${event.liked ? '已自动点红心赞 ❤️' : '未自动点赞'}（机房已停发评防风控）`,
         '',
-        `👇 下一条是拟好的回复，长按直接复制去 B 站 App 回复：`,
+        event.draftReply ? `👇 下一条是拟好的回复，长按直接复制去 B 站 App 回复：` : `👉 拟稿暂缺，可直接点上面链接到 B 站 App 回复`,
       ].filter(Boolean).join('\n');
       await sendOwnerText(lines);
       if (event.draftReply) {
@@ -1177,6 +1227,45 @@ export function createQqBiliAdmin(deps) {
         await sendOwnerText(String(event.draftReply).trim());
       }
       return { ok: true, pushed: 'comment_draft' };
+    }
+
+    if (kind === 'comment_replied') {
+      const songNote = event.songRequest?.song && (event.songRequest.status === 'queued' || event.songRequest.status === 'boosted')
+        ? `点歌状态：《${event.songRequest.song}》已自动入队（第 ${event.songRequest.rank || 1} 位）`
+        : '';
+      const chanDesc = event.dmFallback
+        ? '评论被折叠/吞评 -> 已自动点赞 ❤️ 并私信兜底回复'
+        : '已直接公开回复评论';
+      const lines = [
+        `💬 【B 站新${event.isSubReply ? '追评' : '评论'} · 已自动回复】`,
+        event.videoTitle ? `视频：${event.videoTitle}${event.bvid ? ` (${event.bvid})` : ''}` : (event.bvid ? `视频：${event.bvid}` : ''),
+        event.bvid ? `直达：https://www.bilibili.com/video/${event.bvid}` : '',
+        `观众：${event.senderName || '观众'}`,
+        event.commentText ? `原评：「${event.commentText}」` : '',
+        event.replyText ? `小鲸鲸回复：「${event.replyText}」` : '',
+        `方式：${chanDesc}`,
+        songNote,
+      ].filter(Boolean).join('\n');
+      await sendOwnerText(lines);
+      return { ok: true, pushed: 'comment_replied' };
+    }
+
+    if (kind === 'qa_blocked') {
+      const comm = event.qaCommittee || null;
+      const blockers = Array.isArray(comm?.blockers) && comm.blockers.length
+        ? comm.blockers
+        : (Array.isArray(event.reasons) ? event.reasons : []);
+      const stageDesc = event.stage === 'pre_publish_gate' ? '发片前终审卡点' : '成片验收卡点';
+      const lines = [
+        `🚫 【多 Agent 终审拦截 · 未放行投稿】《${event.song || '未知'}》`,
+        `卡点：${stageDesc} | 草稿：${event.draftId || '-'}`,
+        comm ? `评分卡：${committeeBadge(comm)}` : '',
+        ...(blockers.length ? ['拦截原因：', ...blockers.slice(0, 5).map((b) => `• ${b}`)] : []),
+        '',
+        `👉 该曲已自动移出待发队列，不会发到 B 站。可发 /bili qa ${event.song || event.draftId} 复检详情。`,
+      ].filter(Boolean).join('\n');
+      await sendOwnerText(lines);
+      return { ok: true, pushed: 'qa_blocked' };
     }
 
     if (kind === 'publish_done') {

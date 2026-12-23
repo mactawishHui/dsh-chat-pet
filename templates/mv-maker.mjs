@@ -30,6 +30,7 @@ import {
   parseLrc,
 } from './humanized-sing-engine.mjs';
 import { animateScenesWithAgnes, generateImageWithAgnes, readAgnesApiKey } from './agnes-video-client.mjs';
+import { runFinalMvQaCommittee, summarizeQaCommittee } from './mv-qa-agents.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1647,6 +1648,7 @@ async function maybeApplySpokenFraming({
     return {
       audioPath: outAudio,
       lrcPath: outLrc,
+      leadShiftSec: shift,
       tempFiles,
       introText: gotIntro ? lines.intro : '',
       introStart: Number(info.intro_start) || 0,
@@ -1819,6 +1821,10 @@ export function buildBilibiliMetadata({
   audioQa = null,
   subtitleQa = null,
   vlmQa = null,
+  qaCommittee = null,
+  subtitleShiftSec = 0,
+  renderedLrcPath = '',
+  qaReportPath = '',
   videoModeUsed = 'exquisite_image',
   videoFallbackReason = '',
   animatedSceneCount = 0,
@@ -1939,6 +1945,8 @@ export function buildBilibiliMetadata({
       video: path.resolve(videoPath),
       audio: path.resolve(audioPath),
       lrc: lrcPath ? path.resolve(lrcPath) : '',
+      ...(renderedLrcPath ? { renderedLrc: path.resolve(renderedLrcPath) } : {}),
+      ...(qaReportPath ? { qaReport: path.resolve(qaReportPath) } : {}),
       cover: coverPath ? path.resolve(coverPath) : '',
       biliCover: biliCoverPath ? path.resolve(biliCoverPath) : (coverPath ? path.resolve(coverPath) : ''),
     },
@@ -1963,6 +1971,8 @@ export function buildBilibiliMetadata({
       ...(audioQa ? { audioQa } : {}),
       ...(subtitleQa ? { subtitleQa } : {}),
       ...(vlmQa ? { vlmQa: { passed: vlmQa.passed !== false, passedCount: vlmQa.passedCount || 0, totalAudited: vlmQa.totalAudited || 0, repairedSlots: vlmQa.repairedSlots || [] } } : {}),
+      ...(qaCommittee ? { qaCommittee } : {}),
+      ...(Number(subtitleShiftSec) > 0 ? { subtitleShiftSec: Number(Number(subtitleShiftSec).toFixed(3)) } : {}),
       createdAt: new Date().toISOString(),
     },
   };
@@ -2335,6 +2345,22 @@ export async function renderMusicVideo({
   if (workers > 0) pyArgs.push('--workers', String(workers));
   if (maxSec > 0) pyArgs.push('--max-sec', String(maxSec));
 
+  // 保留实际送入 mv-renderer.py 烧录的最终偏移 LRC（供成片终审字幕检查 Agent 精准逐帧比对）
+  const subtitleShiftSec = Number(((Number(hookSec) || 0) + (Number(talkMeta?.leadShiftSec) || 0)).toFixed(3));
+  let savedRenderedLrc = '';
+  if (renderLrc && fs.existsSync(renderLrc)) {
+    if (path.resolve(renderLrc) !== path.resolve(resolvedLrc || '')) {
+      savedRenderedLrc = out.replace(/\.[^.]+$/, '') + '.rendered.lrc';
+      try {
+        fs.copyFileSync(renderLrc, savedRenderedLrc);
+      } catch {
+        savedRenderedLrc = '';
+      }
+    } else {
+      savedRenderedLrc = renderLrc;
+    }
+  }
+
   let renderSucceeded = false;
   try {
     await spawnLogged(DEFAULTS.pythonBin, pyArgs, { log });
@@ -2355,6 +2381,8 @@ export async function renderMusicVideo({
   let metaFile = '';
   let biliMeta = null;
   let biliCover = '';
+  let qaCommittee = null;
+  let qaReportPath = '';
   if (writeBiliMeta) {
     const durationSec = await probeDurationSec(out);
     const isBilingual = detectBilingualLrc(resolvedLrc);
@@ -2386,6 +2414,29 @@ export async function renderMusicVideo({
       biliCover = await extractBiliCoverFrame(out, coverDest, pickSec);
     }
 
+    // ── 成片 3+1 多 Agent 终审质检（最终 MP4 音轨 + 动画画面/封面 + 烧录字幕盲读 OCR）──
+    try {
+      const qaRaw = await runFinalMvQaCommittee({
+        videoPath: out,
+        audioPath: audio,
+        lrcPath: resolvedLrc,
+        renderedLrcPath: savedRenderedLrc,
+        subtitleShiftSec,
+        coverPath: biliCover || resolvedCover,
+        songTitle: resolvedTitle,
+        artBible,
+        upstreamAudioQa: audioQa,
+        upstreamSubtitleQa: subtitleQa,
+        upstreamVlmQa: vlmQaRes,
+        writeReportFile: true,
+        log,
+      });
+      qaCommittee = summarizeQaCommittee(qaRaw);
+      qaReportPath = qaRaw.reportPath || '';
+    } catch (e) {
+      log(`[mv-maker] ⚠️ 成片终审检查 Agent 异常(${e.message})`);
+    }
+
     const songPreset = lookupSongPreset(resolvedTitle);
     const effectiveArtist = artist || songPreset?.artist || '';
     const smartTitlePack = await generateSmartBilibiliTitlePack({
@@ -2406,6 +2457,8 @@ export async function renderMusicVideo({
       videoPath: out,
       audioPath: audio,
       lrcPath: resolvedLrc,
+      renderedLrcPath: savedRenderedLrc,
+      qaReportPath,
       coverPath: resolvedCover,
       biliCoverPath: biliCover,
       title: resolvedTitle,
@@ -2427,6 +2480,8 @@ export async function renderMusicVideo({
       audioQa,
       subtitleQa,
       vlmQa: vlmQaRes,
+      qaCommittee,
+      subtitleShiftSec,
       videoModeUsed,
       videoFallbackReason,
       animatedSceneCount,
@@ -2437,13 +2492,19 @@ export async function renderMusicVideo({
     }
     metaFile = out.replace(/\.[^.]+$/, '') + '.bili.json';
     fs.writeFileSync(metaFile, JSON.stringify(biliMeta, null, 2), 'utf8');
-    log(`[mv-maker] 📋 B 站投稿元数据已生成: ${metaFile} (visual=${videoModeUsed}, 标题=${biliMeta.title}${biliCover ? `, 封面=${path.basename(biliCover)}` : ''})`);
+    log(`[mv-maker] 📋 B 站投稿元数据已生成: ${metaFile} (visual=${videoModeUsed}, 标题=${biliMeta.title}${biliCover ? `, 封面=${path.basename(biliCover)}` : ''}${qaCommittee ? `, 终审=${qaCommittee.verdict} ${qaCommittee.overallScore}/10` : ''})`);
+
+    if (strictQa && qaCommittee && qaCommittee.passed === false) {
+      throw new Error(`HARD_QA_REJECTED: 成片多Agent终审拦截 (${qaCommittee.summary})`);
+    }
   }
 
   return {
     video: path.resolve(out),
     audio: path.resolve(audio),
     lrc: resolvedLrc ? path.resolve(resolvedLrc) : '',
+    renderedLrc: savedRenderedLrc ? path.resolve(savedRenderedLrc) : '',
+    qaReport: qaReportPath ? path.resolve(qaReportPath) : '',
     cover: resolvedCover ? path.resolve(resolvedCover) : '',
     scenes: resolvedScenes.map((p) => path.resolve(p)),
     biliCover: biliCover ? path.resolve(biliCover) : '',
@@ -2452,6 +2513,7 @@ export async function renderMusicVideo({
     videoFallbackReason,
     animatedSceneCount,
     artBible,
+    qaCommittee,
     biliMeta,
   };
 }

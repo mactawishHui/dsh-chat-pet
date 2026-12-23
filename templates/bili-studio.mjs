@@ -23,6 +23,7 @@ import {
   buildUntrustedUserMessage,
 } from './bili-firewall.mjs';
 import { createStudioTools } from './bili-studio-tools.mjs';
+import { runFinalMvQaCommittee, summarizeQaCommittee } from './mv-qa-agents.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -94,9 +95,16 @@ function hasPublishedToday() {
   });
 }
 
-const QUIET_MODE_ALLOWED_KINDS = new Set(['draft_ready', 'queue_empty_alert']);
+const QUIET_MODE_ALLOWED_KINDS = new Set([
+  'draft_ready',
+  'queue_empty_alert',
+  'comment_draft',
+  'comment_replied',
+  'song_request',
+  'qa_blocked',
+]);
 
-/** 24/7 主动推送通知至主人 QQ 私聊（经本机 qq-bridge /api/bili-admin/push；quietMode 下仅放行成品 MV 与断粮提醒） */
+/** 24/7 主动推送通知至主人 QQ 私聊（经本机 qq-bridge /api/bili-admin/push；quietMode 下放行成品 MV、观众评论/点歌、质检拦截与断粮提醒） */
 async function notifyOwnerQQ(event) {
   try {
     const q = loadQueue();
@@ -901,8 +909,11 @@ function importDraftFromMetaFile(metaFilePath) {
       video: path.resolve(videoPath),
       audio: meta.assets?.audio ? path.resolve(meta.assets.audio) : '',
       lrc: meta.assets?.lrc ? path.resolve(meta.assets.lrc) : '',
+      ...(meta.assets?.renderedLrc ? { renderedLrc: path.resolve(meta.assets.renderedLrc) } : {}),
+      ...(meta.assets?.qaReport ? { qaReport: path.resolve(meta.assets.qaReport) } : {}),
       cover: meta.assets?.cover ? path.resolve(meta.assets.cover) : '',
       biliCover: meta.assets?.biliCover ? path.resolve(meta.assets.biliCover) : (meta.assets?.cover ? path.resolve(meta.assets.cover) : ''),
+      ...(Array.isArray(meta.assets?.scenes) && meta.assets.scenes.length ? { scenes: meta.assets.scenes } : {}),
       metaFile: abs,
     },
     meta: meta.meta || {},
@@ -1078,25 +1089,85 @@ function autoRefillComfortQueue(minPending = 6) {
   return { added, safePendingCount: safePending.length + added.length };
 }
 
-/** 三重硬门禁综合判定（音质/防跑调/防空唱 + 字幕对齐 + 人物一致性 VLM） */
+/** 四重硬门禁综合判定（上游音质 + 上游字幕对齐 + 上游分镜 VLM + 成片 3+1 多 Agent 终审委员会） */
 function evaluateDraftHardQa(draft) {
   const reasons = [];
   const aqa = draft?.meta?.audioQa || null;
   const sqa = draft?.meta?.subtitleQa || null;
   const vqa = draft?.meta?.vlmQa || null;
+  const comm = draft?.meta?.qaCommittee || null;
   const audioOk = !(aqa && aqa.passed === false);
   const subtitleOk = !(sqa && sqa.passed === false);
   const vlmOk = !(vqa && vqa.enabled && vqa.passed === false);
-  if (!audioOk) reasons.push(`音频自检未过(${aqa.summary || '跑调/跳频'})`);
-  if (!subtitleOk) reasons.push(`字幕对齐未过(${sqa.summary || '歌词漂移'})`);
-  if (!vlmOk) reasons.push(`画面人物一致性未过(${vqa.passedCount ?? 0}/${vqa.totalAudited ?? 0} PASS)`);
+  const committeeOk = !(comm && comm.passed === false);
+  if (!audioOk) reasons.push(`上游音频自检未过(${aqa.summary || '跑调/跳频'})`);
+  if (!subtitleOk) reasons.push(`上游字幕对齐未过(${sqa.summary || '歌词漂移'})`);
+  if (!vlmOk) reasons.push(`上游分镜VLM未过(${vqa.passedCount ?? 0}/${vqa.totalAudited ?? 0} PASS)`);
+  if (!committeeOk) {
+    const b = Array.isArray(comm.blockers) && comm.blockers.length ? comm.blockers.slice(0, 2).join('；') : (comm.summary || '成片终审未通过');
+    reasons.push(`成片多Agent终审拦截(${b})`);
+  }
   return {
-    passed: audioOk && subtitleOk && vlmOk,
+    passed: audioOk && subtitleOk && vlmOk && committeeOk,
     audioOk,
     subtitleOk,
     vlmOk,
+    committeeOk,
+    hasCommittee: Boolean(comm),
     reasons,
   };
+}
+
+/** 对指定草稿的最终成片 MP4 运行 3+1 终审检查 Agent 委员会，并将评分卡持久化到 drafts.json 与 .bili.json */
+async function runDraftQaCommittee(draftId, { force = true } = {}) {
+  const drafts = loadDrafts();
+  const cur = drafts.find((d) => d.id === draftId);
+  if (!cur) throw new Error(`草稿不存在: ${draftId}`);
+  if (!cur.assets?.video || !fs.existsSync(cur.assets.video)) {
+    throw new Error(`草稿《${cur.meta?.song || cur.title}》尚未渲染出最终 MP4 视频，无法执行成片多 Agent 质检`);
+  }
+  if (!force && cur.meta?.qaCommittee && cur.meta.qaCommittee.checkedAt) {
+    return { ok: true, cached: true, draft: cur, qaCommittee: cur.meta.qaCommittee };
+  }
+
+  const report = await runFinalMvQaCommittee({
+    videoPath: cur.assets.video,
+    audioPath: cur.assets.audio || '',
+    lrcPath: cur.assets.lrc || '',
+    renderedLrcPath: cur.assets.renderedLrc || '',
+    subtitleShiftSec: Number(cur.meta?.subtitleShiftSec) || 0,
+    coverPath: (cur.assets?.biliCover && fs.existsSync(cur.assets.biliCover)) ? cur.assets.biliCover : (cur.assets?.cover || ''),
+    songTitle: cur.meta?.song || cur.title || cur.id,
+    artBible: cur.meta?.artBible || null,
+    upstreamAudioQa: cur.meta?.audioQa || null,
+    upstreamSubtitleQa: cur.meta?.subtitleQa || null,
+    upstreamVlmQa: cur.meta?.vlmQa || null,
+    writeReportFile: true,
+    log,
+  });
+  const summaryObj = summarizeQaCommittee(report);
+
+  const latestDrafts = loadDrafts();
+  const target = latestDrafts.find((d) => d.id === draftId);
+  if (target) {
+    target.meta = { ...(target.meta || {}), qaCommittee: summaryObj };
+    if (report.reportPath) {
+      target.assets = { ...(target.assets || {}), qaReport: report.reportPath };
+    }
+    target.updatedAt = new Date().toISOString();
+    saveDrafts(latestDrafts);
+    if (target.assets?.metaFile && fs.existsSync(target.assets.metaFile)) {
+      try {
+        const m = readJsonSafe(target.assets.metaFile, null);
+        if (m) {
+          m.meta = { ...(m.meta || {}), qaCommittee: summaryObj };
+          if (report.reportPath) m.assets = { ...(m.assets || {}), qaReport: report.reportPath };
+          fs.writeFileSync(target.assets.metaFile, JSON.stringify(m, null, 2) + '\n', 'utf8');
+        }
+      } catch {}
+    }
+  }
+  return { ok: true, cached: false, draft: target || cur, qaCommittee: summaryObj, report };
 }
 
 /** 唯一允许主动打扰主人的断粮提醒：仅当待发队列已空（今天或明天无歌可发）时触发，每日同原因去重 */
@@ -1327,6 +1398,7 @@ function startProduceJob({
         const qa = draft.meta?.audioQa || null;
         const subtitleQa = draft.meta?.subtitleQa || null;
         const vlmQa = draft.meta?.vlmQa || null;
+        const qaCommittee = draft.meta?.qaCommittee || null;
         const qaEval = evaluateDraftHardQa(draft);
         const qaFailed = !qaEval.passed;
 
@@ -1340,7 +1412,18 @@ function startProduceJob({
               dRef.updatedAt = new Date().toISOString();
               saveDrafts(allDrafts);
             }
-            log(`[produce] 🚫 无人值守硬门禁自动拦截 ${draft.id}《${cleanName}》: ${qaEval.reasons.join('；')}（静默丢弃不打扰主人，自动补试下一首）`);
+            log(`[produce] 🚫 质检硬门禁自动拦截 ${draft.id}《${cleanName}》: ${qaEval.reasons.join('；')}`);
+            if (!job.dailyBatch || job.forceNotify) {
+              notifyOwnerQQ({
+                kind: 'qa_blocked',
+                forceNotify: true,
+                stage: 'post_render_gate',
+                draftId: draft.id,
+                song: draft.meta?.song || cleanName,
+                qaCommittee,
+                reasons: qaEval.reasons,
+              });
+            }
             recordDailyAttempt(false);
             setTimeout(() => { maybeChainNextDailyJob().catch(() => {}); }, 5000).unref();
             return;
@@ -1373,6 +1456,7 @@ function startProduceJob({
             audioQa: qa,
             subtitleQa,
             vlmQa,
+            qaCommittee,
             qaFailed: false,
             queuedCount,
             videoModeUsed: draft.meta?.videoModeUsed || 'exquisite_image',
@@ -1421,6 +1505,7 @@ function startProduceJob({
           audioQa: qa,
           subtitleQa,
           vlmQa,
+          qaCommittee,
           qaFailed,
           videoModeUsed: draft.meta?.videoModeUsed || 'exquisite_image',
           videoFallbackReason: draft.meta?.videoFallbackReason || '',
@@ -1609,13 +1694,59 @@ async function runDailyQueuePublish({ force = false } = {}) {
     return { ok: true, empty: true, alerted: true, remainingQueued: 0 };
   }
 
-  const target = candidates[0];
-  log(`[daily-publish] 🚀 18:00 自动发布待发队列队首: ${target.id} 《${target.meta?.song || target.title}》(余 ${candidates.length - 1} 首)`);
+  // 发片前终审门禁：逐首核验 3+1 检查 Agent 评分卡（未检旧草稿当场补检），任何未过检稿件一律移出待发队列并通知主人
+  let target = null;
+  const blockedList = [];
+  for (const cand of candidates) {
+    let curCand = cand;
+    if (!curCand.meta?.qaCommittee) {
+      log(`[daily-publish] 🔍 队首《${curCand.meta?.song || curCand.title}》尚未过 3+1 成片终审，发布前当场补检…`);
+      try {
+        const qaRun = await runDraftQaCommittee(curCand.id, { force: true });
+        if (qaRun?.draft) curCand = qaRun.draft;
+      } catch (e) {
+        log(`[daily-publish] ⚠️ 补检异常(${curCand.id}): ${e.message}`);
+      }
+    }
+    const qaEval = evaluateDraftHardQa(curCand);
+    if (!qaEval.passed) {
+      const allDrafts = loadDrafts();
+      const dRef = allDrafts.find((x) => x.id === curCand.id);
+      if (dRef) {
+        dRef.status = 'auto_rejected';
+        dRef.error = `发片前终审拦截: ${qaEval.reasons.join('；')}`;
+        dRef.updatedAt = new Date().toISOString();
+        saveDrafts(allDrafts);
+      }
+      blockedList.push({ draftId: curCand.id, song: curCand.meta?.song || curCand.title, reasons: qaEval.reasons });
+      log(`[daily-publish] 🚫 发片前多Agent终审拦截 ${curCand.id}《${curCand.meta?.song || curCand.title}》: ${qaEval.reasons.join('；')}`);
+      await notifyOwnerQQ({
+        kind: 'qa_blocked',
+        forceNotify: true,
+        stage: 'pre_publish_gate',
+        draftId: curCand.id,
+        song: curCand.meta?.song || curCand.title,
+        qaCommittee: curCand.meta?.qaCommittee || null,
+        reasons: qaEval.reasons,
+      });
+      continue;
+    }
+    target = curCand;
+    break;
+  }
+
+  if (!target) {
+    await maybeSendQueueEmptyAlert('today_empty', `待发队列候选曲目全部被多 Agent 终审拦截 (${blockedList.map((b) => `《${b.song}》`).join('、')})，今天 18:00 已无合格歌可发`);
+    return { ok: true, empty: true, alerted: true, blockedList, remainingQueued: countQueuedPublishDrafts() };
+  }
+
+  log(`[daily-publish] 🚀 18:00 终审通过，自动发布待发队列队首: ${target.id} 《${target.meta?.song || target.title}》`);
   const res = await publishDraftById(target.id, {
     dtime: 0,
     autoSlot: false,
     async: false,
     notifyQQ: false,
+    allowQaOverride: false,
   });
   const q2 = loadQueue();
   q2.lastPublishDate = today;
@@ -1854,7 +1985,7 @@ async function notifyDeliveredSongRequesters(bvid) {
 }
 
 /** 审核通过并上传投稿至 B 站（支持立即投稿 dtime=0 或官方定时发布 dtime>0 / autoSlot=true；async=true 时立即返回并后台上传完成后推 QQ） */
-async function publishDraftById(draftId, { dtime = 0, autoSlot = false, async: runAsync = false, notifyQQ = false } = {}) {
+async function publishDraftById(draftId, { dtime = 0, autoSlot = false, async: runAsync = false, notifyQQ = false, allowQaOverride = false } = {}) {
   const drafts = loadDrafts();
   const idx = drafts.findIndex((d) => d.id === draftId);
   if (idx < 0) throw new Error('草稿不存在');
@@ -1865,6 +1996,12 @@ async function publishDraftById(draftId, { dtime = 0, autoSlot = false, async: r
   }
   if (!draft.assets?.video || !fs.existsSync(draft.assets.video)) {
     throw new Error(`视频文件不存在，请先渲染 1080p 视频: ${draft.assets?.video || '(空)'}`);
+  }
+  if (!allowQaOverride) {
+    const qaEval = evaluateDraftHardQa(draft);
+    if (!qaEval.passed) {
+      throw new Error(`多Agent终审门禁拦截投稿: ${qaEval.reasons.join('；')}（如确认放行请走主人二次确认）`);
+    }
   }
 
   let targetDtime = Math.floor(Number(dtime) || 0);
@@ -2399,6 +2536,7 @@ async function pollCommunityOnce() {
                 if (enq.queued || enq.boosted) {
                   notifyOwnerQQ({
                     kind: 'song_request',
+                    forceNotify: true,
                     song: enq.item?.song || reqDet.song,
                     artist: enq.item?.artist || reqDet.artist || '',
                     requesterName: r.uname || '观众',
@@ -2445,11 +2583,28 @@ async function pollCommunityOnce() {
                 }
                 item.sentAt = new Date().toISOString();
                 sent += 1;
+                // 无论自动回复成功还是转私信兜底，一律实时通知主人 QQ 观众发了新评论
+                await notifyOwnerQQ({
+                  kind: 'comment_replied',
+                  forceNotify: true,
+                  inboxId: item.id,
+                  bvid: v.bvid || '',
+                  videoTitle: v.title || '',
+                  senderName: r.uname || '观众',
+                  commentText: String(checkIn.sanitizedText || r.message || '').slice(0, 180),
+                  replyText: audit.text,
+                  deliveryChannel: repRes.channel || 'comment',
+                  dmFallback: Boolean(repRes.dmFallback),
+                  liked: Boolean(item.liked),
+                  isSubReply: Boolean(r.root && String(r.root) !== String(r.rpid)),
+                  songRequest: item.songRequest || null,
+                });
               } else {
                 await tryFallbackLike(settings.commentMode !== 'auto' ? `mode_${settings.commentMode}` : 'daily_comment_quota_full');
-                // 方案一：机房停发评论，将视频直达链接 + 观众原评 + 拟好回复推到主人 QQ 方便真人端复制回复
+                // 方案一：机房停发评论，将视频直达链接 + 观众原评 + 拟好回复实时推到主人 QQ（绝不被 quietMode 静音吞掉）
                 await notifyOwnerQQ({
                   kind: 'comment_draft',
+                  forceNotify: true,
                   inboxId: item.id,
                   bvid: v.bvid || '',
                   videoTitle: v.title || '',
@@ -2466,10 +2621,38 @@ async function pollCommunityOnce() {
               item.status = 'blocked';
               item.error = `出站防火墙拦截: ${audit.reasons.join('、')}`;
               await tryFallbackLike('reply_audit_blocked');
+              await notifyOwnerQQ({
+                kind: 'comment_draft',
+                forceNotify: true,
+                inboxId: item.id,
+                bvid: v.bvid || '',
+                videoTitle: v.title || '',
+                senderName: r.uname || '观众',
+                commentText: String(checkIn.sanitizedText || r.message || '').slice(0, 180),
+                draftReply: '',
+                note: item.error,
+                liked: Boolean(item.liked),
+                isSubReply: Boolean(r.root && String(r.root) !== String(r.rpid)),
+                songRequest: item.songRequest || null,
+              });
             }
           } catch (e) {
             item.error = `拟稿/回复失败: ${e.message}`;
             await tryFallbackLike('reply_exception');
+            await notifyOwnerQQ({
+              kind: 'comment_draft',
+              forceNotify: true,
+              inboxId: item.id,
+              bvid: v.bvid || '',
+              videoTitle: v.title || '',
+              senderName: r.uname || '观众',
+              commentText: String(checkIn.sanitizedText || r.message || '').slice(0, 180),
+              draftReply: '',
+              note: item.error,
+              liked: Boolean(item.liked),
+              isSubReply: Boolean(r.root && String(r.root) !== String(r.rpid)),
+              songRequest: item.songRequest || null,
+            });
           }
         } else if (perUserVideoCount >= 2) {
           item.status = 'skipped';
@@ -2999,12 +3182,23 @@ const server = http.createServer(async (req, res) => {
       return streamFileWithRange(req, res, draft.assets?.video, 'video/mp4', dlName);
     }
 
-    const draftExtMatch = pathname.match(/^\/api\/bili\/drafts\/([^/]+)\/(lrc|render-video|redraw-scene|remix|preview)$/);
+    const draftExtMatch = pathname.match(/^\/api\/bili\/drafts\/([^/]+)\/(lrc|render-video|redraw-scene|remix|preview|qa)$/);
     if (draftExtMatch) {
       const rawId = decodeURIComponent(draftExtMatch[1]);
       const act = draftExtMatch[2];
       const found = studioTools.findDraft(rawId);
       if (!found) return sendJson(res, { ok: false, error: `草稿不存在: ${rawId}` }, 404);
+      if (act === 'qa' && req.method === 'GET') {
+        const qaReport = (found.assets?.qaReport && fs.existsSync(found.assets.qaReport))
+          ? readJsonSafe(found.assets.qaReport, null)
+          : null;
+        return sendJson(res, { ok: true, draftId: found.id, qaCommittee: found.meta?.qaCommittee || null, report: qaReport });
+      }
+      if (act === 'qa' && req.method === 'POST') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const r = await runDraftQaCommittee(found.id, { force: body.force !== false });
+        return sendJson(res, r);
+      }
       if (act === 'lrc' && req.method === 'GET') {
         return sendJson(res, studioTools.readDraftLrc(found.id));
       }
@@ -3118,6 +3312,7 @@ const server = http.createServer(async (req, res) => {
           autoSlot: Boolean(body.autoSlot),
           async: useAsync,
           notifyQQ: body.notifyQQ !== undefined ? Boolean(body.notifyQQ) : useAsync,
+          allowQaOverride: Boolean(body.allowQaOverride),
         });
         return sendJson(res, r);
       }

@@ -1968,15 +1968,20 @@ export function verifyLrcAlignmentAgainstAsr(lrcRows = [], asrAnchors = []) {
   }
 
   if (errs.length < 3) {
+    // 堵住静默放水漏洞：中文歌词锚点充足（>=5）却匹配不到 3 句时，大概率为错歌、整段偏移 >18s 或严重漏唱，严禁返回 passed: true！
+    const cjkRowCount = rows.filter((r) => /[\u4e00-\u9fff]{2,}/.test(String(r.text || ''))).length;
+    const matchTooLow = anchors.length >= 5 && cjkRowCount >= 5;
     return {
-      passed: true,
+      passed: !matchTooLow,
       checkedAnchors: errs.length,
       medianErrSec: 0,
       p90ErrSec: 0,
       maxErrSec: 0,
-      driftedLines: 0,
+      driftedLines: matchTooLow ? anchors.length : 0,
       driftedSamples: [],
-      summary: `PASS (matched=${errs.length})`,
+      summary: matchTooLow
+        ? `FAIL (asr_match_too_low: matched=${errs.length}/${anchors.length}, suspected_wrong_song_or_global_offset)`
+        : `PASS (matched=${errs.length}/${anchors.length})`,
     };
   }
 

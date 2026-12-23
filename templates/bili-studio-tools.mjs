@@ -781,6 +781,8 @@ sheet.save(${JSON.stringify(colOut)}, quality=84)
             video: path.resolve(outMp4),
             audio: audioPath ? path.resolve(audioPath) : (cur.assets?.audio || ''),
             lrc: lrcPath ? path.resolve(lrcPath) : (meta.assets?.lrc || ''),
+            ...(meta.assets?.renderedLrc ? { renderedLrc: path.resolve(meta.assets.renderedLrc) } : {}),
+            ...(meta.assets?.qaReport ? { qaReport: path.resolve(meta.assets.qaReport) } : {}),
             cover: meta.assets?.cover ? path.resolve(meta.assets.cover) : (cur.assets?.cover || ''),
             biliCover: meta.assets?.biliCover ? path.resolve(meta.assets.biliCover) : (meta.assets?.cover || cur.assets?.biliCover || ''),
             scenes: Array.isArray(meta.assets?.scenes) && meta.assets.scenes.length ? meta.assets.scenes : existingScenes,
@@ -796,6 +798,7 @@ sheet.save(${JSON.stringify(colOut)}, quality=84)
               : (cur.meta?.titleCandidates || []),
             titleIsAutoPlaceholder: false,
             audioQa: cur.meta?.audioQa || meta.meta?.audioQa || null,
+            qaCommittee: meta.meta?.qaCommittee || cur.meta?.qaCommittee || null,
           };
           cur.error = '';
           saveDrafts(drafts);
@@ -810,8 +813,14 @@ sheet.save(${JSON.stringify(colOut)}, quality=84)
         job.status = 'done';
         log(`[render-video] ✅ 1080p 渲染完成 ${jobId} -> 草稿 ${found.id} (${meta.meta?.durationSec || '?'}s)`);
         const qSnap = loadQueue();
+        const qaComm = cur?.meta?.qaCommittee || meta.meta?.qaCommittee || null;
+        const qaFailed = Boolean(
+          (cur?.meta?.audioQa && cur.meta.audioQa.passed === false)
+          || (qaComm && qaComm.passed === false)
+        );
         notifyOwnerQQ({
           kind: 'draft_ready',
+          forceNotify: true,
           draftId: found.id,
           song,
           artist: cur?.meta?.artist || found.meta?.artist || '',
@@ -821,7 +830,10 @@ sheet.save(${JSON.stringify(colOut)}, quality=84)
           durationSec: meta.meta?.durationSec || 0,
           requestedBy: found.requestedBy || '',
           audioQa: cur?.meta?.audioQa || null,
-          qaFailed: Boolean(cur?.meta?.audioQa && cur.meta.audioQa.passed === false),
+          subtitleQa: cur?.meta?.subtitleQa || null,
+          vlmQa: cur?.meta?.vlmQa || null,
+          qaCommittee: qaComm,
+          qaFailed,
           videoModeUsed: meta.meta?.videoModeUsed || 'exquisite_image',
           videoFallbackReason: meta.meta?.videoFallbackReason || '',
           sceneCount: (cur?.assets?.scenes || []).length || Number(meta.meta?.sceneCount) || targetSceneCount,

@@ -3430,6 +3430,46 @@ server.listen(cfg.port, cfg.host, () => {
       log(`[startup] 已恢复 ${recovered} 条残留 uploading 草稿回 pending_review`);
     }
   } catch {}
+  // 重启恢复：清理 mv-queue.json 中因进程重启残留的 running 状态，防止曲目永久卡死；若已过今日 10:00 且当日未产满目标首数，自动续跑今日批次
+  let recoveredQueueSongs = [];
+  try {
+    const q = loadQueue();
+    for (const it of (q.items || [])) {
+      if (it && it.status === 'running') {
+        it.status = 'pending';
+        it.error = '';
+        it.updatedAt = new Date().toISOString();
+        recoveredQueueSongs.push(it.song || it.id);
+      }
+    }
+    if (recoveredQueueSongs.length > 0) {
+      saveQueue(q);
+      log(`[startup] ♻️ 已恢复 ${recoveredQueueSongs.length} 首因服务重启中断的制作中曲目回 pending: ${recoveredQueueSongs.map((s) => `《${s}》`).join('、')}`);
+    }
+  } catch {}
+
   log(`B 站创作者中心已监听 http://${cfg.host}:${cfg.port}/ | studioDir=${STUDIO_DIR}`);
   scheduleCommunityPoll();
+
+  setTimeout(() => {
+    try {
+      const q = loadQueue();
+      if (!q.enabled) return;
+      const bjNow = new Date(Date.now() + 8 * 3600 * 1000);
+      const hhmm = bjNow.toISOString().slice(11, 16);
+      const sched = /^\d{2}:\d{2}$/.test(String(q.scheduleTime || '')) ? String(q.scheduleTime) : '10:00';
+      if (hhmm < sched || hhmm >= '22:00') return;
+      const today = todayBeijing();
+      const ds = q.dailyStats?.date === today ? q.dailyStats : { date: today, produced: 0, attempts: 0, failed: 0 };
+      const target = Math.max(1, Number(q.dailyProduceTarget) || 2);
+      const maxAttempts = Math.max(target, Number(q.maxDailyAttempts) || 4);
+      const maxReserve = Math.max(target, Number(q.maxReserveCount) || 10);
+      const queuedNow = countQueuedPublishDrafts();
+      if (queuedNow >= maxReserve || ds.produced >= target || ds.attempts >= maxAttempts) return;
+      log(`[startup] 🔄 检测到今日(${today})自动出片未完成 (${ds.produced}/${target} 首${recoveredQueueSongs.length ? `，刚恢复中断曲目` : ''})，自动续跑每日批次…`);
+      runDailyAutonomousBatch({ force: false }).catch((e) => log(`[startup] 自动续跑跳过(${e?.message || e})`));
+    } catch (e) {
+      log(`[startup] 自动续跑检查跳过(${e?.message || e})`);
+    }
+  }, 6000).unref();
 });

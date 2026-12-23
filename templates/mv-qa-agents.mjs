@@ -608,6 +608,26 @@ export async function runAudioQaAgent({
       ? `PASS (${score}/10 | ${integratedLufs !== null ? `${integratedLufs}LUFS` : '音轨正常'}${earTag}${uq?.octave_glitch_pct !== undefined ? ` | 跳频${uq.octave_glitch_pct}%` : ''}${llmOpinion ? ` | ${llmOpinion}` : ''})`
       : `FAIL (${score}/10 | ${blockers[0] || llmOpinion || '音质未达标'})`;
 
+    const needsLoudnorm = Boolean(
+      (integratedLufs !== null && (integratedLufs < -22.5 || integratedLufs > -8.5))
+      || (truePeakDbtp !== null && truePeakDbtp > 1.2)
+    );
+    const needsResing = Boolean(
+      (uq && uq.passed === false)
+      || omniListening?.hasDiscordantRapOrMaleVoice
+      || omniListening?.hasSevereGlitchOrScream
+      || (omniListening?.avgHeardSim !== null && omniListening?.avgHeardSim !== undefined && omniListening.avgHeardSim < 0.20)
+      || longestMidSilence >= 18.0
+    );
+    const repairHints = {
+      needsLoudnorm,
+      needsResing,
+      canRemasterInPlace: needsLoudnorm && !needsResing && avSyncDiffSec <= 2.5,
+      suspectSegments: (omniListening?.segChecks || [])
+        .filter((s) => s.sim !== null && s.sim < 0.25)
+        .map((s) => ({ startSec: s.startSec, endSec: s.startSec + 12, heard: s.heard })),
+    };
+
     log(`[qa-audio] ${passed ? '✅' : '🚫'} ${summary}`);
     return {
       agent: 'audio',
@@ -617,6 +637,7 @@ export async function runAudioQaAgent({
       blockers,
       warnings,
       comment: llmOpinion,
+      repairHints,
       metrics,
       summary,
       elapsedMs: Date.now() - t0,
@@ -633,6 +654,7 @@ export async function runVisualQaAgent({
   videoPath,
   coverPath = '',
   songTitle = '',
+  sceneCount = 12,
   artBible = null,
   upstreamVlmQa = null,
   probe = null,
@@ -859,9 +881,9 @@ print(json.dumps({
       '3. 【物理常识与违禁红线】：严禁鲸鱼跑在马路/陆地上、蓝精灵人形怪宠、双胞胎克隆分身、赤脚擦边、多宫格套娃裂图、画面内混入乱码英文/违禁红框贴纸/花屏黑屏。',
       '4. 【封面与成片字幕排版】：封面是否干净高级（无红框/无杂乱大段副标题贴纸/无文字裁切），成片底部字幕是否清晰美观无乱码方块(□□□)无遮挡人脸。',
       '',
-      '注意：不要因为正常二次元风格微调、远景/空镜/背影帧没有正脸而误杀！只对肉眼可见的真实缺陷扣分或否决。请先如实逐帧描述你在 #1~#8 和封面上实际看到了什么（frameNotes、coverNote），再基于证据独立给出真实分数（绝不要套用固定数字！）。',
+      '注意：不要因为正常二次元风格微调、远景/空镜/背影帧没有正脸而误杀！只对肉眼可见的真实缺陷扣分或否决。请先如实逐帧描述你在 #1~#8 和封面上实际看到了什么（frameNotes、coverNote），再基于证据独立给出真实分数（绝不要套用固定数字！），若有不合格帧请务必把编号写入 badFrames、封面不合格标 badCover:true，并写明可执行的 fixDirective 供 AutoResearch 自动定点修复。',
       '严格只输出一行合法 JSON（不要 markdown 代码块或多余文字）：',
-      '{"frameNotes":["#1<简述>","#2<简述>","#3<简述>","#4<简述>","#5<简述>","#6<简述>","#7<简述>","#8<简述>"],"coverNote":"<封面简述>","characterConsistency":<0-10>,"sceneVariety":<0-10>,"coverQuality":<0-10>,"criticalDefects":[],"warnings":[],"score":<0.0-10.0>,"pass":<true|false>,"comment":"<一句话客观视觉审片结论(<=40字)>"}',
+      '{"frameNotes":["#1<简述>","#2<简述>","#3<简述>","#4<简述>","#5<简述>","#6<简述>","#7<简述>","#8<简述>"],"coverNote":"<封面简述>","badFrames":[],"badCover":<true|false>,"isAnimationDefect":<true|false>,"fixDirective":"<无缺陷留空，有缺陷写英文或中文修复指令>","characterConsistency":<0-10>,"sceneVariety":<0-10>,"coverQuality":<0-10>,"criticalDefects":[],"warnings":[],"score":<0.0-10.0>,"pass":<true|false>,"comment":"<一句话客观视觉审片结论(<=40字)>"}',
     ].filter(Boolean).join('\n');
 
     msgContent.push({ type: 'text', text: vlmPrompt });
@@ -870,10 +892,14 @@ print(json.dumps({
     let vlmPass = true;
     let vlmComment = '';
     let subScores = {};
+    let vlmBadFrames = [];
+    let vlmBadCover = false;
+    let vlmIsAnimDefect = false;
+    let vlmFixDirective = '';
 
     const vlmRes = await callDashscopeJson({
       model: 'qwen3-omni-flash',
-      maxTokens: 760,
+      maxTokens: 860,
       temperature: 0.1,
       timeoutMs: 55000,
       messages: [{ role: 'user', content: msgContent }],
@@ -884,6 +910,14 @@ print(json.dumps({
         score = Math.max(0, Math.min(10, Number(vlmRes.score)));
       }
       if (vlmRes.pass === false) vlmPass = false;
+      if (Array.isArray(vlmRes.badFrames)) {
+        vlmBadFrames = vlmRes.badFrames
+          .map((n) => Number(String(n).replace(/[^\d]/g, '')))
+          .filter((n) => Number.isInteger(n) && n >= 1 && n <= framePaths.length);
+      }
+      vlmBadCover = vlmRes.badCover === true;
+      vlmIsAnimDefect = vlmRes.isAnimationDefect === true;
+      vlmFixDirective = String(vlmRes.fixDirective || '').trim();
       if (Array.isArray(vlmRes.criticalDefects)) {
         for (const d of vlmRes.criticalDefects) {
           const s = String(d || '').trim();
@@ -912,6 +946,25 @@ print(json.dumps({
     }
     score = Number(score.toFixed(1));
     const passed = blockers.length === 0 && vlmPass && score >= 7.2;
+
+    // 把存在问题的抽帧编号映射回精确的 1..sceneCount 分镜幕号（供 AutoResearch 定点重画或关闭该幕变形动画）
+    const totalSc = Math.max(1, Number(sceneCount) || 12);
+    const badFramesMerged = [...new Set([...vlmBadFrames, ...blackFrames, ...blownFrames])].sort((a, b) => a - b);
+    const badSceneIndices = [...new Set(badFramesMerged.map((fIdx) => {
+      const fObj = framePaths.find((f) => f.idx === fIdx);
+      const t = fObj ? fObj.t : ((fIdx - 0.5) / framePaths.length) * dur;
+      const scIdx = Math.min(totalSc, Math.max(1, Math.floor((t / Math.max(1, dur)) * totalSc) + 1));
+      return scIdx;
+    }))].sort((a, b) => a - b);
+
+    const repairHints = {
+      badFrames: badFramesMerged,
+      badSceneIndices,
+      badCover: vlmBadCover || (subScores.coverQuality !== null && subScores.coverQuality <= 6),
+      isAnimationDefect: vlmIsAnimDefect || /(融脸|变形|张嘴|张大嘴|口型|模糊|花屏|拖影)/.test(blockers.join(' ')),
+      fixDirective: vlmFixDirective || blockers.join('; '),
+    };
+
     const summary = passed
       ? `PASS (${score}/10 | ${info.video.width}x${info.video.height}@${info.video.fps}fps${vlmComment ? ` | ${vlmComment}` : ''})`
       : `FAIL (${score}/10 | ${blockers[0] || vlmComment || '画面未过审'})`;
@@ -925,6 +978,7 @@ print(json.dumps({
       blockers,
       warnings,
       comment: vlmComment,
+      repairHints,
       metrics: {
         width: info.video.width,
         height: info.video.height,
@@ -1336,6 +1390,25 @@ print("OK")
     score = Number(Math.max(0, Math.min(10, score)).toFixed(1));
     const passed = blockers.length === 0 && score >= 7.0;
 
+    const offsetPool = sampleDetails
+      .map((d) => d.estShiftSec)
+      .filter((x) => Number.isFinite(Number(x)))
+      .sort((a, b) => a - b);
+    let detectedGlobalShiftSec = 0;
+    if (offsetPool.length >= 2) {
+      const spread = offsetPool.at(-1) - offsetPool[0];
+      const med = offsetPool[Math.floor(offsetPool.length / 2)];
+      if (spread <= 3.5 && Math.abs(med) >= 1.2 && Math.abs(med) <= 15.0) {
+        detectedGlobalShiftSec = Number(med.toFixed(2));
+      }
+    }
+    const repairHints = {
+      detectedGlobalShiftSec,
+      hasDirtyLrcText: Boolean(leakedTsLines >= 2 || ultraLongLines >= 4 || weirdGlyphLines.length >= 1),
+      missingBurnedSubtitles: Boolean(ocrChecked > 0 && sampleDetails.filter((d) => d.status === 'empty').length >= Math.ceil(ocrChecked * 0.6)),
+      tofuCount,
+    };
+
     const summary = passed
       ? `PASS (${score}/10 | 烧录OCR ${vlmOcrRan ? `${exactMatched}/${ocrChecked}命中` : '跳过'}${usq?.p90ErrSec !== undefined ? ` | ASR p90=${usq.p90ErrSec}s` : ''})`
       : `FAIL (${score}/10 | ${blockers[0] || '字幕对齐未通过'})`;
@@ -1348,6 +1421,7 @@ print("OK")
       score,
       blockers,
       warnings,
+      repairHints,
       metrics: {
         lrcLines: rows.length,
         usedRenderedLrc: usingExactRenderedLrc,
@@ -1385,10 +1459,12 @@ export async function runFinalMvQaCommittee({
   subtitleShiftSec = 0,
   coverPath = '',
   songTitle = '',
+  sceneCount = 12,
   artBible = null,
   upstreamAudioQa = null,
   upstreamSubtitleQa = null,
   upstreamVlmQa = null,
+  repairHistory = [],
   writeReportFile = true,
   log = console.error,
 }) {
@@ -1423,6 +1499,7 @@ export async function runFinalMvQaCommittee({
       videoPath: absVideo,
       coverPath,
       songTitle: title,
+      sceneCount,
       artBible,
       upstreamVlmQa,
       probe,
@@ -1473,6 +1550,12 @@ export async function runFinalMvQaCommittee({
       visual,
       subtitle,
     },
+    repairHints: {
+      audio: audio.repairHints || {},
+      visual: visual.repairHints || {},
+      subtitle: subtitle.repairHints || {},
+    },
+    ...(Array.isArray(repairHistory) && repairHistory.length ? { repairHistory } : {}),
     blockers,
     warnings,
     summary,
@@ -1497,6 +1580,7 @@ export function summarizeQaCommittee(report) {
   const a = report.agents?.audio || {};
   const v = report.agents?.visual || {};
   const s = report.agents?.subtitle || {};
+  const rh = Array.isArray(report.repairHistory) ? report.repairHistory : [];
   return {
     version: report.version || 1,
     checkedAt: report.checkedAt || new Date().toISOString(),
@@ -1507,6 +1591,7 @@ export function summarizeQaCommittee(report) {
     reportPath: report.reportPath || '',
     blockers: Array.isArray(report.blockers) ? report.blockers.slice(0, 6) : [],
     warnings: Array.isArray(report.warnings) ? report.warnings.slice(0, 6) : [],
+    ...(rh.length ? { repairHistory: rh.slice(0, 6), repairRounds: Math.max(0, rh.length - 1) } : {}),
     agents: {
       audio: { passed: Boolean(a.passed), score: Number(a.score) || 0, summary: a.summary || '', blockers: (a.blockers || []).slice(0, 3) },
       visual: { passed: Boolean(v.passed), score: Number(v.score) || 0, summary: v.summary || '', blockers: (v.blockers || []).slice(0, 3) },

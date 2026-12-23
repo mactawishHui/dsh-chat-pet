@@ -2008,13 +2008,169 @@ export function verifyLrcAlignmentAgainstAsr(lrcRows = [], asrAnchors = []) {
 }
 
 /**
+ * AutoResearch 字幕时间轴自修复器：
+ * 利用 Paraformer 实唱静音句首锚点，对超差（>1.2s）的歌词句执行定向时间吸附（并平滑微调 ±2 邻句以保持严格单调），
+ * 可选先执行全局中位偏移校正，专治官方 LRC 与实际翻唱局部停顿/慢拍差 2~3 秒导致的误杀。
+ */
+function repairLrcBySnappingToAsr(lrcRows = [], asrAnchors = [], { globalShiftFirst = false } = {}) {
+  const rows = (Array.isArray(lrcRows) ? lrcRows : [])
+    .filter((r) => r && r.text && Number.isFinite(Number(r.start)))
+    .map((r) => ({ ...r, start: Number(r.start), end: Number(r.end || (Number(r.start) + 3.0)) }));
+  if (rows.length < 3) return rows;
+
+  const anchors = (Array.isArray(asrAnchors) ? asrAnchors : [])
+    .map((a) => ({
+      asrT: Math.max(0, Number(a?.asrT ?? (Number(a?.start ?? a?.begin) - 0.20))),
+      text: cleanLyricSegmentText(a?.text || ''),
+      isSentenceStart: a?.isSentenceStart !== false,
+      dur: Math.max(0.2, Number(a?.end || 0) - Number(a?.start ?? a?.begin ?? 0)),
+    }))
+    .filter((a) => stripLyricPunct(a.text).length >= 3 && Number.isFinite(a.asrT) && (a.isSentenceStart || a.dur <= 7.5));
+  if (anchors.length < 3) return rows;
+
+  // 合并双语同时间戳行分组，保证主句与译句同步移动
+  const groups = [];
+  for (let i = 0; i < rows.length; i++) {
+    const prev = groups[groups.length - 1];
+    if (prev && Math.abs(rows[i].start - prev.origStart) <= 0.05) {
+      prev.indices.push(i);
+    } else {
+      groups.push({ origStart: rows[i].start, start: rows[i].start, text: rows[i].text, indices: [i] });
+    }
+  }
+
+  const findMatches = (grpList) => {
+    const matches = new Map(); // groupIdx -> { asrT, signedDelta, absErr, sim }
+    for (const anc of anchors) {
+      let bestGi = -1;
+      let bestScore = -1;
+      let bestDelta = 0;
+      let bestSim = 0;
+      for (let gi = 0; gi < grpList.length; gi++) {
+        const g = grpList[gi];
+        const signed = anc.asrT - g.start;
+        const dt = Math.abs(signed);
+        if (dt > 18.0) continue;
+        const nextText = grpList[gi + 1]?.text || '';
+        const sim = calcAnchorOfficialSimilarity(anc.text, g.text, nextText);
+        if (sim < 0.48) continue;
+        const sc = sim * 2.5 - dt * 0.05;
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestGi = gi;
+          bestDelta = signed;
+          bestSim = sim;
+        }
+      }
+      if (bestGi >= 0) {
+        const prev = matches.get(bestGi);
+        if (!prev || bestSim > prev.sim) {
+          matches.set(bestGi, { asrT: anc.asrT, signedDelta: bestDelta, absErr: Math.abs(bestDelta), sim: bestSim });
+        }
+      }
+    }
+    return matches;
+  };
+
+  if (globalShiftFirst) {
+    const m0 = findMatches(groups);
+    const deltas = [...m0.values()].map((v) => v.signedDelta).sort((a, b) => a - b);
+    if (deltas.length >= 3) {
+      const medShift = deltas[Math.floor(deltas.length * 0.5)];
+      if (Math.abs(medShift) >= 0.30 && Math.abs(medShift) <= 12.0) {
+        for (const g of groups) {
+          g.start = Math.max(0, Number((g.start + medShift).toFixed(3)));
+        }
+      }
+    }
+  }
+
+  const m1 = findMatches(groups);
+  const locked = new Set();
+  const neighborDeltas = new Map();
+
+  for (const [gi, info] of m1.entries()) {
+    if (info.absErr > 1.15 && info.absErr <= 14.0) {
+      // 直接将超差句吸附回实唱 Paraformer 锚点，并记录邻句温和衰减传播
+      groups[gi].start = Math.max(0, Number(info.asrT.toFixed(3)));
+      locked.add(gi);
+      for (const offset of [-2, -1, 1, 2]) {
+        const nb = gi + offset;
+        if (nb < 0 || nb >= groups.length) continue;
+        const w = Math.abs(offset) === 1 ? 0.55 : 0.25;
+        const cur = neighborDeltas.get(nb) || { sum: 0, wsum: 0 };
+        cur.sum += info.signedDelta * w;
+        cur.wsum += w;
+        neighborDeltas.set(nb, cur);
+      }
+    } else if (info.absErr <= 0.85) {
+      locked.add(gi);
+    }
+  }
+
+  for (const [gi, acc] of neighborDeltas.entries()) {
+    if (locked.has(gi) || acc.wsum <= 0) continue;
+    const shift = acc.sum / acc.wsum;
+    groups[gi].start = Math.max(0, Number((groups[gi].start + shift).toFixed(3)));
+  }
+
+  // 严格保持单调递增并回写每句 start / end
+  for (let gi = 1; gi < groups.length; gi++) {
+    if (groups[gi].start < groups[gi - 1].start + 0.18) {
+      groups[gi].start = Number((groups[gi - 1].start + 0.18).toFixed(3));
+    }
+  }
+
+  const out = rows.map((r) => ({ ...r }));
+  for (let gi = 0; gi < groups.length; gi++) {
+    const g = groups[gi];
+    const nextStart = groups[gi + 1]?.start;
+    const end = Number.isFinite(nextStart) && nextStart > g.start + 0.25
+      ? Number(Math.min(nextStart - 0.04, g.start + 10.0).toFixed(3))
+      : Number((g.start + 4.0).toFixed(3));
+    for (const idx of g.indices) {
+      out[idx].start = g.start;
+      out[idx].end = Math.max(g.start + 0.30, end);
+    }
+  }
+  return out;
+}
+
+function isBetterSubtitleQa(cand, best) {
+  if (!cand) return false;
+  if (!best) return true;
+  if (cand.passed !== best.passed) return Boolean(cand.passed);
+  const cAnch = Number(cand.checkedAnchors) || 0;
+  const bAnch = Number(best.checkedAnchors) || 0;
+  if ((cAnch >= 3) !== (bAnch >= 3)) return cAnch >= 3;
+  const cP90 = Number(cand.p90ErrSec ?? 99);
+  const bP90 = Number(best.p90ErrSec ?? 99);
+  if (Math.abs(cP90 - bP90) > 0.05) return cP90 < bP90;
+  const cDrift = Number(cand.driftedLines ?? 99);
+  const bDrift = Number(best.driftedLines ?? 99);
+  if (cDrift !== bDrift) return cDrift < bDrift;
+  return (Number(cand.maxErrSec ?? 99)) < (Number(best.maxErrSec ?? 99));
+}
+
+function calcDryAudioQaFitness(qa) {
+  if (!qa) return -999;
+  const base = qa.passed ? 100 : 0;
+  const oct = Number(qa.octave_glitch_pct) || 0;
+  const jmp = Number(qa.excess_jump_pct) || 0;
+  const badW = Number(qa.bad_wins) || 0;
+  const cov = Number.isFinite(Number(qa.vocal_coverage_pct)) ? Number(qa.vocal_coverage_pct) : 80;
+  const phan = Number(qa.phantom_windows) || 0;
+  return Number((base - oct * 4.0 - jmp * 4.0 - badW * 8.0 - Math.max(0, 80 - cov) * 1.5 - phan * 3.0).toFixed(2));
+}
+
+/**
  * 歌唱 ASR 同音错字与合并句「锚点锁死零时间戳」LLM 校对器：
  *  - 严禁 LLM 自行生成/修改任何时间戳！所有 Paraformer 原生 [start, end] 句锚点不可变；
  *  - 自动检索官方标准歌词文本（仅作文字校对参考，经实唱重合度校验防同名误配），彻底消除同音错字；
  *  - LLM 仅按锚点编号 id 输出严格 JSON 纠错与自然拆句（或输出空数组丢弃纯哼唱/杂音锚点）；
  *  - 程序在每个锚点自身的 [start, end] 区间内按音节/字数权重确定性插值，数学上彻底根绝跳掉间奏或中后段歌词脱轨！
  */
-export async function proofreadLyricsWithLlm(lyrics = [], { songTitle = '', artist = '', isOriginal = false, rawLyrics = '', log = console.error } = {}) {
+export async function proofreadLyricsWithLlm(lyrics = [], { songTitle = '', artist = '', isOriginal = false, rawLyrics = '', skipOfficialTimedLrc = false, log = console.error } = {}) {
   if (!Array.isArray(lyrics) || lyrics.length === 0) return [];
   const anchors = lyrics
     .map((r, idx) => {
@@ -2061,7 +2217,7 @@ export async function proofreadLyricsWithLlm(lyrics = [], { songTitle = '', arti
 
     // 优先策略（Tier 1）：用「官方逐句 LRC × Paraformer 静音句首锚点分段翘曲」直接生成 ±0.15s 级精准歌词，
     // 彻底消除 Paraformer 在 30~60s 连续唱段里按字数均匀分摊导致的 2~3 秒字幕滞后！
-    if (officialRefObj?.timedRows?.length >= 4) {
+    if (!skipOfficialTimedLrc && officialRefObj?.timedRows?.length >= 4) {
       const aligned = alignOfficialTimedLrcToAsr(officialRefObj.timedRows, officialRefObj.transRows, anchors, { isJapanese, log });
       if (aligned && aligned.rows.length >= 3) {
         // 若为日文歌且网易云未提供 tlyric 译词，补一次纯文字翻译（绝不触碰任何时间戳！）
@@ -3050,14 +3206,13 @@ async function runHumanizedVocalPipeline({
   ]);
   log(`[sing-engine] 🎤 本次换声引擎: ${vcEngineUsed}`);
 
-  // 4.5 自动 F0 + 人声完整度音质门禁自检（拦截男低音塌陷/八度跳变/副歌丢声，绝不让异常音频静默放行！）
-  let audioQa = null;
-  if (isStudio) {
+  // 4.5 自动 F0 + 人声完整度音质门禁自检 + AutoResearch 闭环自修复（上限 2 轮：调优参数重唱 -> 切备用换声引擎，择优保留！）
+  const runDryVocalQa = async (vocalFile) => {
     try {
       const qaArgs = [
         CONFIG.humanizerScript,
         '--stage', 'qa_check',
-        '--vocal', rvcOut,
+        '--vocal', vocalFile,
         '--orig-vocal', vocalPreHum,
         '--pitch-shift', String(pitchChange),
       ];
@@ -3068,12 +3223,111 @@ async function runHumanizedVocalPipeline({
         qaArgs.push('--stage1-rms', stage1RmsPath);
       }
       const { stdout } = await execAsync(CONFIG.humanizerPy, qaArgs, { timeout: 90000 });
-      audioQa = JSON.parse(stdout.trim().split('\n').at(-1) || 'null');
-      if (audioQa) {
-        log(`[sing-engine] 🔎 自动音质自检: ${audioQa.summary}`);
-      }
+      return JSON.parse(stdout.trim().split('\n').at(-1) || 'null');
     } catch (e) {
       log(`[sing-engine] 音质自检跳过(${e.message})`);
+      return null;
+    }
+  };
+
+  let audioQa = null;
+  if (isStudio) {
+    audioQa = await runDryVocalQa(rvcOut);
+    if (audioQa) {
+      log(`[sing-engine] 🔎 自动音质自检(初版/${vcEngineUsed}): ${audioQa.summary}`);
+      const audioRepairHistory = [{
+        round: 0,
+        strategy: `initial_${vcEngineUsed}`,
+        passed: Boolean(audioQa.passed),
+        fitness: calcDryAudioQaFitness(audioQa),
+        summary: audioQa.summary,
+        kept: true,
+      }];
+
+      if (audioQa.passed === false) {
+        let bestVocalPath = rvcOut;
+        let bestQa = audioQa;
+        let bestFitness = calcDryAudioQaFitness(audioQa);
+        const maxVocalRepairs = Math.max(0, Math.min(3, Number(process.env.QA_MAX_VOCAL_REPAIRS || 2)));
+
+        const repairPlans = [];
+        if (vcEngineUsed === 'yingmusic_svc') {
+          const softerDeopera = Number(Math.max(0.25, Math.min(0.45, Number(deoperaStrength || 0.65) - 0.25)).toFixed(2));
+          const altDuetMode = ((Number(audioQa.octave_glitch_pct) || 0) > 4.0 || (Number(audioQa.bad_wins) || 0) >= 2)
+            ? (duetMode === 'solo' ? 'auto' : 'solo')
+            : duetMode;
+          repairPlans.push({
+            strategy: `yingmusic_stabilize(deopera=${softerDeopera},duet=${altDuetMode})`,
+            run: (dstPath) => convertVocalWithYingMusicSvc(vocalPreHum, workDir, dstPath, {
+              pitchChange,
+              isStudio,
+              duetMode: altDuetMode,
+              deoperaStrength: softerDeopera,
+              onStats: (st) => { svcDuetStats = st; },
+              log,
+            }),
+          });
+          repairPlans.push({
+            strategy: 'fallback_seed_vc',
+            run: (dstPath) => convertVocalWithSeedVc(vocalPreHum, workDir, dstPath, { pitchChange, isStudio, log }),
+          });
+        } else if (vcEngineUsed === 'seed_vc') {
+          repairPlans.push({
+            strategy: 'fallback_rvc_v2',
+            run: (dstPath) => runRvcFallback(dstPath),
+          });
+        }
+
+        for (let rIdx = 0; rIdx < Math.min(maxVocalRepairs, repairPlans.length); rIdx++) {
+          if (bestQa.passed) break;
+          const plan = repairPlans[rIdx];
+          const roundNum = rIdx + 1;
+          const candPath = path.join(workDir, `rvc_repair_${roundNum}.wav`);
+          log(`[sing-engine] 🔧 [AutoResearch 干声修复第 ${roundNum}/${maxVocalRepairs} 轮] 策略=${plan.strategy}…`);
+          try {
+            await plan.run(candPath);
+            if (!fs.existsSync(candPath) || fs.statSync(candPath).size < 20 * 1024) continue;
+            const candQa = await runDryVocalQa(candPath);
+            if (!candQa) continue;
+            const candFitness = calcDryAudioQaFitness(candQa);
+            const improved = (candQa.passed && !bestQa.passed) || (candQa.passed === bestQa.passed && candFitness > bestFitness + 0.5);
+            audioRepairHistory.push({
+              round: roundNum,
+              strategy: plan.strategy,
+              passed: Boolean(candQa.passed),
+              fitness: candFitness,
+              summary: candQa.summary,
+              kept: improved,
+            });
+            log(`[sing-engine]   ↳ 第 ${roundNum} 轮复检: ${candQa.summary} (fitness ${bestFitness} -> ${candFitness}, ${improved ? '✅ 保留新版' : '↩️ 保留旧版'})`);
+            if (improved) {
+              bestVocalPath = candPath;
+              bestQa = candQa;
+              bestFitness = candFitness;
+            }
+          } catch (e) {
+            audioRepairHistory.push({
+              round: roundNum,
+              strategy: plan.strategy,
+              passed: false,
+              fitness: -999,
+              summary: `error: ${String(e?.message || e).slice(0, 80)}`,
+              kept: false,
+            });
+            log(`[sing-engine]   ↳ 第 ${roundNum} 轮干声修复异常(${e.message})`);
+          }
+        }
+
+        if (bestVocalPath !== rvcOut && fs.existsSync(bestVocalPath)) {
+          fs.copyFileSync(bestVocalPath, rvcOut);
+        }
+        audioQa = {
+          ...bestQa,
+          repaired: bestVocalPath !== rvcOut,
+          repairRounds: audioRepairHistory.length - 1,
+          repairHistory: audioRepairHistory,
+        };
+      }
     }
   }
 
@@ -3185,7 +3439,92 @@ async function runHumanizedVocalPipeline({
       lyrics = fallbackSplitAnchors(lyrics);
     }
     subtitleQa = verifyLrcAlignmentAgainstAsr(lyrics, rawAnchorsForQa);
-    log(`[sing-engine] ⏱️ 字幕同步自检: ${subtitleQa.summary}`);
+    log(`[sing-engine] ⏱️ 字幕同步自检(初版): ${subtitleQa.summary}`);
+
+    // AutoResearch 字幕时间轴自修复闭环（上限 3 轮：局部锚点吸附 -> 全局偏移+吸附 -> 放弃错版官方LRC退回原生ASR校对，择优保留！）
+    if (subtitleQa && subtitleQa.passed === false && rawAnchorsForQa.length >= 3) {
+      const maxSubRepairs = Math.max(0, Math.min(3, Number(process.env.QA_MAX_SUBTITLE_REPAIRS || 3)));
+      let bestLyrics = lyrics;
+      let bestSubQa = subtitleQa;
+      let bestStrategy = 'initial';
+      const subRepairHistory = [{
+        round: 0,
+        strategy: 'initial',
+        passed: false,
+        p90ErrSec: subtitleQa.p90ErrSec,
+        driftedLines: subtitleQa.driftedLines,
+        summary: subtitleQa.summary,
+        kept: true,
+      }];
+
+      const subStrategies = [
+        {
+          name: 'local_asr_snap',
+          run: async () => repairLrcBySnappingToAsr(bestLyrics, rawAnchorsForQa, { globalShiftFirst: false }),
+        },
+        {
+          name: 'global_shift_and_snap',
+          run: async () => repairLrcBySnappingToAsr(lyrics, rawAnchorsForQa, { globalShiftFirst: true }),
+        },
+        {
+          name: 'asr_native_tier2_proofread',
+          run: async () => await proofreadLyricsWithLlm(rawAnchorsForQa, {
+            songTitle,
+            artist,
+            isOriginal,
+            rawLyrics,
+            skipOfficialTimedLrc: true,
+            log,
+          }),
+        },
+      ];
+
+      for (let rIdx = 0; rIdx < Math.min(maxSubRepairs, subStrategies.length); rIdx++) {
+        if (bestSubQa.passed) break;
+        const st = subStrategies[rIdx];
+        const roundNum = rIdx + 1;
+        log(`[sing-engine] 🔧 [AutoResearch 字幕修复第 ${roundNum}/${maxSubRepairs} 轮] 策略=${st.name}…`);
+        try {
+          const candLyrics = await st.run();
+          if (!Array.isArray(candLyrics) || candLyrics.length < 3) continue;
+          const candQa = verifyLrcAlignmentAgainstAsr(candLyrics, rawAnchorsForQa);
+          const improved = isBetterSubtitleQa(candQa, bestSubQa);
+          subRepairHistory.push({
+            round: roundNum,
+            strategy: st.name,
+            passed: Boolean(candQa.passed),
+            p90ErrSec: candQa.p90ErrSec,
+            driftedLines: candQa.driftedLines,
+            summary: candQa.summary,
+            kept: improved,
+          });
+          log(`[sing-engine]   ↳ 第 ${roundNum} 轮复检: ${candQa.summary} (${improved ? '✅ 保留新版' : '↩️ 保留旧版'})`);
+          if (improved) {
+            bestLyrics = candLyrics;
+            bestSubQa = candQa;
+            bestStrategy = st.name;
+          }
+        } catch (e) {
+          subRepairHistory.push({
+            round: roundNum,
+            strategy: st.name,
+            passed: false,
+            summary: `error: ${String(e?.message || e).slice(0, 80)}`,
+            kept: false,
+          });
+        }
+      }
+
+      lyrics = bestLyrics;
+      subtitleQa = {
+        ...bestSubQa,
+        repaired: bestStrategy !== 'initial',
+        repairStrategy: bestStrategy,
+        repairRounds: subRepairHistory.length - 1,
+        repairHistory: subRepairHistory,
+      };
+      log(`[sing-engine] ${subtitleQa.passed ? '✅' : '🚫'} AutoResearch 字幕闭环结论(${bestStrategy}): ${subtitleQa.summary}`);
+    }
     if (lyrics.length) {
       const lrcPath = outFile.replace(/\.[^.]+$/, '') + '.lrc';
       try {

@@ -1245,7 +1245,7 @@ export async function generateStoryboardScenes({
       log(`[mv-maker] 👁️ 启动全自动 VLM 视觉常识与连贯性质检（共 ${allIdx.length} 幕，分 ${Math.ceil(allIdx.length / 4)} 组高清 2×2 审查）…`);
       vlmQa.rounds = 1;
       await auditSlots(allIdx);
-      for (let repairRound = 1; repairRound <= 2; repairRound++) {
+      for (let repairRound = 1; repairRound <= 3; repairRound++) {
         const failed = [...scoreBySlot.values()].filter((r) => !r.pass);
         if (!failed.length) break;
         vlmQa.rounds = repairRound + 1;
@@ -2010,6 +2010,207 @@ function detectBilingualLrc(lrcPath) {
   }
 }
 
+/** AutoResearch 音频响度/削波 3 秒原地无损重母带（视频流直拷贝，零重编码耗时） */
+async function remasterMp4Loudness(mp4Path, { log = console.error } = {}) {
+  const tmpOut = mp4Path.replace(/\.mp4$/i, `.loudnorm-${Date.now()}.mp4`);
+  try {
+    await spawnLogged('ffmpeg', [
+      '-y', '-loglevel', 'error',
+      '-i', mp4Path,
+      '-c:v', 'copy',
+      '-af', 'loudnorm=I=-14.5:TP=-1.0:LRA=9',
+      '-c:a', 'aac', '-b:a', '256k', '-ar', '48000',
+      '-movflags', '+faststart',
+      tmpOut,
+    ], { log });
+    if (fs.existsSync(tmpOut) && fs.statSync(tmpOut).size > 200 * 1024) {
+      fs.renameSync(tmpOut, mp4Path);
+      return true;
+    }
+    return false;
+  } catch (e) {
+    log(`[mv-maker] AutoResearch 响度重母带跳过(${e.message})`);
+    return false;
+  } finally {
+    try { if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut); } catch {}
+  }
+}
+
+/** AutoResearch 字幕 LRC 清洗与全局偏移校正（修复偏移、泄漏时间标签、异常口字与超长粘连行） */
+function repairRenderedLrcFile(srcLrcPath, dstLrcPath, { shiftSec = 0 } = {}) {
+  if (!srcLrcPath || !fs.existsSync(srcLrcPath)) return false;
+  const raw = fs.readFileSync(srcLrcPath, 'utf8');
+  const metaLines = raw.split(/\r?\n/).filter((l) => /^\[(ti|ar|al|by):/i.test(l.trim()));
+  const rows = parseLrc(raw);
+  if (rows.length < 3) return false;
+
+  const cleaned = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const start = Math.max(0, Number(r.start) + (Number(shiftSec) || 0));
+    const nextStart = rows[i + 1] ? Math.max(start + 0.4, Number(rows[i + 1].start) + (Number(shiftSec) || 0)) : (start + 4.0);
+    let txt = String(r.text || '')
+      .replace(/\[\d{1,2}:\d{2}(?:\.\d+)?\]/g, '')
+      .replace(/\uFFFD/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (!txt) continue;
+    // 清理异常占位 "口"（如 "爱你口别的情话"）
+    txt = txt.replace(/([\u4e00-\u9fff]{3,})口([\u4e00-\u9fff]{3,})/g, '$1 $2');
+
+    // 超长粘连单行（>=24字）按空格/标点或中点一分为二，防止屏幕拥挤截断
+    const compactLen = txt.replace(/\s+/g, '').length;
+    if (compactLen >= 24 && (nextStart - start) >= 2.2) {
+      const mid = Math.floor(txt.length / 2);
+      let splitAt = -1;
+      for (let d = 0; d <= Math.min(8, mid - 3); d++) {
+        for (const cand of [mid + d, mid - d]) {
+          if (cand > 3 && cand < txt.length - 3 && /[\s，,。、；]/.test(txt[cand])) {
+            splitAt = cand;
+            break;
+          }
+        }
+        if (splitAt > 0) break;
+      }
+      if (splitAt < 0) splitAt = mid;
+      const p1 = txt.slice(0, splitAt).replace(/[\s，,。、；]+$/, '').trim();
+      const p2 = txt.slice(splitAt).replace(/^[\s，,。、；]+/, '').trim();
+      if (p1.length >= 3 && p2.length >= 3) {
+        const ratio = p1.length / (p1.length + p2.length);
+        const midT = Number((start + (nextStart - start) * Math.max(0.32, Math.min(0.68, ratio))).toFixed(2));
+        cleaned.push({ start, text: p1 });
+        cleaned.push({ start: midT, text: p2 });
+        continue;
+      }
+    }
+    cleaned.push({ start, text: txt });
+  }
+
+  if (cleaned.length < 3) return false;
+  const fmtTs = (s) => {
+    const v = Math.max(0, Number(s) || 0);
+    const mm = String(Math.floor(v / 60)).padStart(2, '0');
+    const rem = v - Math.floor(v / 60) * 60;
+    const ss = String(Math.floor(rem)).padStart(2, '0');
+    const cs = String(Math.min(99, Math.round((rem - Math.floor(rem)) * 100))).padStart(2, '0');
+    return `[${mm}:${ss}.${cs}]`;
+  };
+  const body = cleaned.map((r) => `${fmtTs(r.start)}${r.text}`).join('\n');
+  fs.writeFileSync(dstLrcPath, [...metaLines, body].join('\n') + '\n', 'utf8');
+  return true;
+}
+
+/** AutoResearch 视觉单幕定点重画器（仅重画被 Visual QA Agent 标红的坏幕，绝不整套重做） */
+async function redrawRepairSceneImage({
+  sceneIdx,
+  totalScenes = 12,
+  title = '',
+  artBible = null,
+  fixDirective = '',
+  canonicalRefPath = '',
+  log = console.error,
+}) {
+  const outDir = DEFAULTS.imageOutDir;
+  fs.mkdirSync(outDir, { recursive: true });
+  const refImg = (canonicalRefPath && fs.existsSync(canonicalRefPath))
+    ? canonicalRefPath
+    : (fs.existsSync(DEFAULTS.refLeadImage) ? DEFAULTS.refLeadImage : '');
+  const styleLine = artBible?.artStyle || '精致剧场版2D动漫电影画风，清晰细腻墨线，丰富电影景深与通透光影';
+  const outfitLine = artBible?.outfit || '契合本曲氛围的统一优雅服饰';
+  const agnesOut = path.join(outDir, `agnes-autorepair-${Date.now()}-s${sceneIdx}.jpg`);
+  const promptEn = [
+    'MASTERPIECE 2D theatrical anime film still, full-bleed 16:9 widescreen, zero borders, zero black bars, crisp fine ink lineart, luminous multi-layered background depth.',
+    refImg ? 'INHERIT FROM Image 1 ONLY the cute 2D anime girl face, sapphire-blue eyes, sky-blue gradient long hair, light-blue whale-fin ear accessories, and crisp 2D cel art style.' : '',
+    `Scene ${sceneIdx}/${totalScenes} for song "${title}". Art style: ${styleLine}. Character outfit: ${outfitLine}.`,
+    fixDirective ? `MANDATORY DEFECT FIX: ${fixDirective}.` : '',
+    'STRICTLY CLOSED LIPS (never open mouth singing), natural anatomy with 5 fingers, proper footwear (never barefoot), strictly ONE girl only (no twin clones, no whales on land, no Smurf creatures), ZERO text/Chinese characters/letters/watermarks/red boxes.',
+  ].filter(Boolean).join(' ');
+
+  try {
+    const f = await generateImageWithAgnes({
+      prompt: promptEn,
+      outPath: agnesOut,
+      refImagePath: refImg,
+      size: '2K',
+      ratio: '16:9',
+      log,
+    });
+    if (f && fs.existsSync(f)) return f;
+  } catch (e) {
+    log(`[mv-maker] AutoResearch 单幕重画 Agnes 回退 /draw(${e.message})`);
+  }
+
+  try {
+    const cnPrompt = `${styleLine}，歌曲《${title}》第${sceneIdx}幕高清16:9电影分镜；主角为可爱2D海蓝渐变长发少女配天蓝小鲸鳍耳饰，穿${outfitLine}，自然闭唇不张嘴唱歌，${fixDirective ? `重点修正：${fixDirective}，` : ''}无文字无水印无红框无畸形手。`;
+    const resp = await fetch(`${DEFAULTS.drawBaseUrl}/draw`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: cnPrompt.slice(0, 760), style: 'none', size: '1280*720' }),
+      signal: AbortSignal.timeout(140000),
+    });
+    const d = await resp.json().catch(() => ({}));
+    if (resp.ok && d?.ok && d?.file && fs.existsSync(d.file)) return d.file;
+  } catch {}
+  return '';
+}
+
+function buildRendererPyArgs({
+  renderAudio, out, resolvedTitle, singer, resolvedTheme, spinPeriod, lyricScale,
+  width, height, fps, crf, preset, resolvedCleanCinema, spectrum, modeLabel, aiBadge,
+  disclaimer, artist, original, resolvedCover, resolvedScenes, resolvedVideoClips,
+  hookSec, talkMeta, requestedBy, renderLrc, threads, workers, maxSec,
+}) {
+  const pyArgs = [
+    DEFAULTS.rendererScript,
+    '--audio', renderAudio,
+    '--out', out,
+    '--title', resolvedTitle,
+    '--singer', singer,
+    '--theme', resolvedTheme,
+    '--spin-period', String(spinPeriod),
+    '--lyric-scale', String(lyricScale || 1.0),
+    '--width', String(width),
+    '--height', String(height),
+    '--fps', String(fps),
+    '--crf', String(crf),
+    '--preset', String(preset),
+  ];
+  if (resolvedCleanCinema && resolvedTheme === 'storybook') pyArgs.push('--clean-cinema');
+  if (spectrum) pyArgs.push('--spectrum');
+  if (modeLabel) pyArgs.push('--mode-label', modeLabel);
+  if (aiBadge) pyArgs.push('--ai-badge', aiBadge);
+  if (disclaimer) pyArgs.push('--disclaimer', disclaimer);
+  if (artist && !original) pyArgs.push('--artist', artist);
+  if (original) pyArgs.push('--original');
+  if (resolvedCover) pyArgs.push('--cover', resolvedCover);
+  if (resolvedScenes.length > 0) pyArgs.push('--scenes', resolvedScenes.join(','));
+  const hasAnyClip = Array.isArray(resolvedVideoClips) && resolvedVideoClips.some((c) => c && fs.existsSync(c));
+  if (hasAnyClip) {
+    pyArgs.push('--video-clips', resolvedVideoClips.join(','));
+  }
+  if (hookSec > 0) pyArgs.push('--hook-sec', String(hookSec));
+  if (talkMeta?.introText && talkMeta.introEnd > talkMeta.introStart) {
+    pyArgs.push(
+      '--intro-talk-text', talkMeta.introText,
+      '--intro-talk-start', String(talkMeta.introStart),
+      '--intro-talk-end', String(talkMeta.introEnd),
+    );
+  }
+  if (talkMeta?.outroText && talkMeta.outroEnd > talkMeta.outroStart) {
+    pyArgs.push(
+      '--outro-talk-text', talkMeta.outroText,
+      '--outro-talk-start', String(talkMeta.outroStart),
+      '--outro-talk-end', String(talkMeta.outroEnd),
+    );
+  }
+  if (requestedBy) pyArgs.push('--requested-by', Array.isArray(requestedBy) ? requestedBy.join(',') : String(requestedBy));
+  if (renderLrc) pyArgs.push('--lrc', renderLrc);
+  if (threads > 0) pyArgs.push('--threads', String(threads));
+  if (workers > 0) pyArgs.push('--workers', String(workers));
+  if (maxSec > 0) pyArgs.push('--max-sec', String(maxSec));
+  return pyArgs;
+}
+
 export async function renderMusicVideo({
   audio,
   out,
@@ -2060,6 +2261,7 @@ export async function renderMusicVideo({
   audioQa = null,
   subtitleQa = null,
   strictQa = false,
+  maxRepairRounds = Math.max(0, Math.min(3, Number(process.env.QA_MAX_POST_REPAIRS || 2))),
   writeBiliMeta = true,
   log = console.error,
 }) {
@@ -2297,56 +2499,8 @@ export async function renderMusicVideo({
     }
   }
 
-  const pyArgs = [
-    DEFAULTS.rendererScript,
-    '--audio', renderAudio,
-    '--out', out,
-    '--title', resolvedTitle,
-    '--singer', singer,
-    '--theme', resolvedTheme,
-    '--spin-period', String(spinPeriod),
-    '--lyric-scale', String(lyricScale || 1.0),
-    '--width', String(width),
-    '--height', String(height),
-    '--fps', String(fps),
-    '--crf', String(crf),
-    '--preset', String(preset),
-  ];
-  if (resolvedCleanCinema && resolvedTheme === 'storybook') pyArgs.push('--clean-cinema');
-  if (spectrum) pyArgs.push('--spectrum');
-  if (modeLabel) pyArgs.push('--mode-label', modeLabel);
-  if (aiBadge) pyArgs.push('--ai-badge', aiBadge);
-  if (disclaimer) pyArgs.push('--disclaimer', disclaimer);
-  if (artist && !original) pyArgs.push('--artist', artist);
-  if (original) pyArgs.push('--original');
-  if (resolvedCover) pyArgs.push('--cover', resolvedCover);
-  if (resolvedScenes.length > 0) pyArgs.push('--scenes', resolvedScenes.join(','));
-  if (animatedSceneCount > 0 && resolvedVideoClips.length > 0) {
-    pyArgs.push('--video-clips', resolvedVideoClips.join(','));
-  }
-  if (hookSec > 0) pyArgs.push('--hook-sec', String(hookSec));
-  if (talkMeta?.introText && talkMeta.introEnd > talkMeta.introStart) {
-    pyArgs.push(
-      '--intro-talk-text', talkMeta.introText,
-      '--intro-talk-start', String(talkMeta.introStart),
-      '--intro-talk-end', String(talkMeta.introEnd),
-    );
-  }
-  if (talkMeta?.outroText && talkMeta.outroEnd > talkMeta.outroStart) {
-    pyArgs.push(
-      '--outro-talk-text', talkMeta.outroText,
-      '--outro-talk-start', String(talkMeta.outroStart),
-      '--outro-talk-end', String(talkMeta.outroEnd),
-    );
-  }
-  if (requestedBy) pyArgs.push('--requested-by', Array.isArray(requestedBy) ? requestedBy.join(',') : String(requestedBy));
-  if (renderLrc) pyArgs.push('--lrc', renderLrc);
-  if (threads > 0) pyArgs.push('--threads', String(threads));
-  if (workers > 0) pyArgs.push('--workers', String(workers));
-  if (maxSec > 0) pyArgs.push('--max-sec', String(maxSec));
-
-  // 保留实际送入 mv-renderer.py 烧录的最终偏移 LRC（供成片终审字幕检查 Agent 精准逐帧比对）
-  const subtitleShiftSec = Number(((Number(hookSec) || 0) + (Number(talkMeta?.leadShiftSec) || 0)).toFixed(3));
+  // 保留实际送入 mv-renderer.py 烧录的最终偏移 LRC（供成片终审字幕检查 Agent 精准逐帧比对与 AutoResearch 修复）
+  let subtitleShiftSec = Number(((Number(hookSec) || 0) + (Number(talkMeta?.leadShiftSec) || 0)).toFixed(3));
   let savedRenderedLrc = '';
   if (renderLrc && fs.existsSync(renderLrc)) {
     if (path.resolve(renderLrc) !== path.resolve(resolvedLrc || '')) {
@@ -2361,40 +2515,26 @@ export async function renderMusicVideo({
     }
   }
 
-  let renderSucceeded = false;
-  try {
+  const runRenderPass = async (curLrc = renderLrc) => {
+    const pyArgs = buildRendererPyArgs({
+      renderAudio, out, resolvedTitle, singer, resolvedTheme, spinPeriod, lyricScale,
+      width, height, fps, crf, preset, resolvedCleanCinema, spectrum, modeLabel, aiBadge,
+      disclaimer, artist, original, resolvedCover, resolvedScenes, resolvedVideoClips,
+      hookSec, talkMeta, requestedBy, renderLrc: curLrc, threads, workers, maxSec,
+    });
     await spawnLogged(DEFAULTS.pythonBin, pyArgs, { log });
-    renderSucceeded = true;
-  } finally {
-    for (const tf of tempHookFiles) {
-      try { if (tf && fs.existsSync(tf)) fs.unlinkSync(tf); } catch {}
-    }
-    // 仅在全部动画均已生成且成片渲染成功时清理片段缓存；若仅完成部分幕则保留 .seedance-cache 以便下次断点续传！
-    const allAnimatedOk = resolvedScenes.length > 0 && animatedSceneCount >= resolvedScenes.length;
-    if (cleanupClips && renderSucceeded && allAnimatedOk && clipsTempDir && fs.existsSync(clipsTempDir)) {
-      try { fs.rmSync(clipsTempDir, { recursive: true, force: true }); } catch {}
-    } else if (clipsTempDir && fs.existsSync(clipsTempDir) && animatedSceneCount > 0 && !allAnimatedOk) {
-      log(`[mv-maker] 💾 已保留 ${animatedSceneCount}/${resolvedScenes.length} 幕 Seedance 断点缓存于 ${clipsTempDir}（再次渲染将直接从第 ${animatedSceneCount + 1} 幕续传）`);
-    }
-  }
+  };
 
-  let metaFile = '';
-  let biliMeta = null;
-  let biliCover = '';
-  let qaCommittee = null;
-  let qaReportPath = '';
-  if (writeBiliMeta) {
-    const durationSec = await probeDurationSec(out);
-    const isBilingual = detectBilingualLrc(resolvedLrc);
-    // 默认使用极简电影海报封面（--layout minimal，零红框/零杂乱徽章）
-    const coverDest = out.replace(/\.[^.]+$/, '') + '.cover.jpg';
-    const resolvedCoverHook = String(coverHook || '').trim()
-      || (requestedBy ? '粉丝点歌 · 完整翻唱！' : (original ? 'AI 自己写词谱曲画 MV！' : 'AI 自己录完画完！'));
-    if (resolvedCover && fs.existsSync(DEFAULTS.coverMakerScript)) {
+  const coverDest = out.replace(/\.[^.]+$/, '') + '.cover.jpg';
+  const resolvedCoverHook = String(coverHook || '').trim()
+    || (requestedBy ? '粉丝点歌 · 完整翻唱！' : (original ? 'AI 自己写词谱曲画 MV！' : 'AI 自己录完画完！'));
+  const buildCoverAsset = async (coverImgSrc = resolvedCover) => {
+    let cov = '';
+    if (coverImgSrc && fs.existsSync(DEFAULTS.coverMakerScript)) {
       try {
         const cmArgs = [
           DEFAULTS.coverMakerScript,
-          '--image', resolvedCover,
+          '--image', coverImgSrc,
           '--out', coverDest,
           '--title', resolvedTitle,
           '--singer', coverBrand || DEFAULTS.coverBrand,
@@ -2404,19 +2544,37 @@ export async function renderMusicVideo({
         if (artist && !original) cmArgs.push('--artist', artist);
         if (original) cmArgs.push('--original');
         await spawnLogged(DEFAULTS.pythonBin, cmArgs, { log });
-        if (fs.existsSync(coverDest)) biliCover = coverDest;
+        if (fs.existsSync(coverDest)) cov = coverDest;
       } catch (e) {
         log(`[mv-maker] 海报封面合成回退(${e.message})`);
       }
     }
-    if (!biliCover) {
-      const pickSec = durationSec > 20 ? Math.min(durationSec * 0.55, Math.max(12, durationSec * 0.45)) : Math.max(1, durationSec * 0.4);
-      biliCover = await extractBiliCoverFrame(out, coverDest, pickSec);
+    if (!cov) {
+      const durNow = await probeDurationSec(out);
+      const pickSec = durNow > 20 ? Math.min(durNow * 0.55, Math.max(12, durNow * 0.45)) : Math.max(1, durNow * 0.4);
+      cov = await extractBiliCoverFrame(out, coverDest, pickSec);
     }
+    return cov;
+  };
 
-    // ── 成片 3+1 多 Agent 终审质检（最终 MP4 音轨 + 动画画面/封面 + 烧录字幕盲读 OCR）──
-    try {
-      const qaRaw = await runFinalMvQaCommittee({
+  let renderSucceeded = false;
+  let metaFile = '';
+  let biliMeta = null;
+  let biliCover = '';
+  let qaCommittee = null;
+  let qaReportPath = '';
+  const backupMp4 = out.replace(/\.[^.]+$/, '') + '.autoresearch_best.mp4';
+  const backupCover = out.replace(/\.[^.]+$/, '') + '.autoresearch_best.cover.jpg';
+
+  try {
+    await runRenderPass(renderLrc);
+    renderSucceeded = true;
+
+    if (writeBiliMeta) {
+      biliCover = await buildCoverAsset(resolvedCover);
+
+      // ── 成片 3+1 多 Agent 终审质检 + AutoResearch 闭环自修复（评估 -> 诊断 -> 靶向修复 -> 复检 -> 择优保留，最多 maxRepairRounds 轮）──
+      const evalCurrentCut = async (history = []) => await runFinalMvQaCommittee({
         videoPath: out,
         audioPath: audio,
         lrcPath: resolvedLrc,
@@ -2424,78 +2582,291 @@ export async function renderMusicVideo({
         subtitleShiftSec,
         coverPath: biliCover || resolvedCover,
         songTitle: resolvedTitle,
+        sceneCount: resolvedScenes.length || sceneCount,
         artBible,
         upstreamAudioQa: audioQa,
         upstreamSubtitleQa: subtitleQa,
         upstreamVlmQa: vlmQaRes,
+        repairHistory: history,
         writeReportFile: true,
         log,
       });
-      qaCommittee = summarizeQaCommittee(qaRaw);
-      qaReportPath = qaRaw.reportPath || '';
-    } catch (e) {
-      log(`[mv-maker] ⚠️ 成片终审检查 Agent 异常(${e.message})`);
+
+      const snapshotBest = () => {
+        try {
+          if (fs.existsSync(backupMp4)) fs.unlinkSync(backupMp4);
+          if (fs.existsSync(out)) fs.linkSync(out, backupMp4);
+        } catch {
+          try { if (fs.existsSync(out)) fs.copyFileSync(out, backupMp4); } catch {}
+        }
+        try {
+          if (fs.existsSync(backupCover)) fs.unlinkSync(backupCover);
+          if (biliCover && fs.existsSync(biliCover)) fs.linkSync(biliCover, backupCover);
+        } catch {}
+      };
+      const restoreBest = () => {
+        try {
+          if (fs.existsSync(backupMp4)) {
+            if (fs.existsSync(out)) fs.unlinkSync(out);
+            fs.renameSync(backupMp4, out);
+          }
+        } catch {}
+        try {
+          if (fs.existsSync(backupCover) && biliCover) {
+            if (fs.existsSync(biliCover)) fs.unlinkSync(biliCover);
+            fs.renameSync(backupCover, biliCover);
+          }
+        } catch {}
+      };
+
+      try {
+        let bestQa = await evalCurrentCut([]);
+        const repairHistory = [{
+          round: 0,
+          actions: ['initial_cut'],
+          overallScore: bestQa.overallScore,
+          passed: bestQa.passed,
+          kept: true,
+          summary: bestQa.summary,
+        }];
+
+        const maxRounds = Math.max(0, Math.min(3, Number(maxRepairRounds) || 0));
+        if (!bestQa.passed && maxRounds > 0) {
+          snapshotBest();
+          for (let r = 1; r <= maxRounds; r++) {
+            if (bestQa.passed) break;
+            const hints = bestQa.repairHints || {};
+            const aFail = !bestQa.agents?.audio?.passed;
+            const vFail = !bestQa.agents?.visual?.passed;
+            const sFail = !bestQa.agents?.subtitle?.passed;
+
+            // 若音频硬故障必须重唱（如男声说唱/严重吐字崩坏），重渲 MP4 无法救回，直接跳出不白耗时间
+            if (aFail && hints.audio?.needsResing) {
+              log(`[mv-maker] 🛑 [AutoResearch 第 ${r}/${maxRounds} 轮] 音频实听存在需重唱级硬伤，跳过无效重渲直接交由上游处理`);
+              break;
+            }
+
+            const actions = [];
+            let needsMp4Rerender = false;
+            let needsCoverRegen = false;
+            let needsLoudnorm = false;
+
+            // 1) 字幕靶向修复（全局偏移校正 / 错字粘连清洗）
+            if (sFail) {
+              const gShift = Number(hints.subtitle?.detectedGlobalShiftSec) || 0;
+              const srcLrc = savedRenderedLrc && fs.existsSync(savedRenderedLrc) ? savedRenderedLrc : resolvedLrc;
+              if (srcLrc && (Math.abs(gShift) >= 1.2 || hints.subtitle?.hasDirtyLrcText || hints.subtitle?.missingBurnedSubtitles)) {
+                const repairedLrcPath = out.replace(/\.[^.]+$/, '') + `.repaired-r${r}.lrc`;
+                const shiftApply = Math.abs(gShift) >= 1.2 ? -gShift : 0;
+                if (repairRenderedLrcFile(srcLrc, repairedLrcPath, { shiftSec: shiftApply })) {
+                  savedRenderedLrc = repairedLrcPath;
+                  renderLrc = repairedLrcPath;
+                  subtitleShiftSec = 0;
+                  needsMp4Rerender = true;
+                  actions.push(shiftApply !== 0 ? `字幕全局平移校正(${shiftApply > 0 ? '+' : ''}${shiftApply}s)+清洗` : '字幕LRC清洗重烧录');
+                }
+              }
+            }
+
+            // 2) 画面/Seedance 动画靶向修复（坏动画幕回退高清稳态插画 / 单幕定点重画 / 封面重做）
+            if (vFail) {
+              const badScenes = Array.isArray(hints.visual?.badSceneIndices) ? hints.visual.badSceneIndices : [];
+              const fixDir = String(hints.visual?.fixDirective || '').trim();
+              if (badScenes.length > 0 && resolvedScenes.length > 0) {
+                const droppedClips = [];
+                const redrawnScenes = [];
+                for (const scNum of badScenes.slice(0, 3)) {
+                  const idx = scNum - 1;
+                  if (idx < 0 || idx >= resolvedScenes.length) continue;
+                  // 优先判断是否为 Seedance 动画崩坏（首轮先撤掉坏动画保留 2K 原图，第二轮或非动画问题直接定点重画该幕！）
+                  if (r === 1 && hints.visual?.isAnimationDefect && resolvedVideoClips[idx]) {
+                    resolvedVideoClips[idx] = '';
+                    animatedSceneCount = resolvedVideoClips.filter((c) => c && fs.existsSync(c)).length;
+                    droppedClips.push(`#${scNum}`);
+                    needsMp4Rerender = true;
+                  } else {
+                    const freshImg = await redrawRepairSceneImage({
+                      sceneIdx: scNum,
+                      totalScenes: resolvedScenes.length,
+                      title: resolvedTitle,
+                      artBible,
+                      fixDirective: fixDir,
+                      canonicalRefPath: scNum === 1 ? '' : (resolvedScenes[0] || ''),
+                      log,
+                    });
+                    if (freshImg) {
+                      resolvedScenes[idx] = freshImg;
+                      if (idx === 0) {
+                        resolvedCover = freshImg;
+                        needsCoverRegen = true;
+                      }
+                      if (resolvedVideoClips[idx]) {
+                        resolvedVideoClips[idx] = '';
+                        animatedSceneCount = resolvedVideoClips.filter((c) => c && fs.existsSync(c)).length;
+                      }
+                      redrawnScenes.push(`#${scNum}`);
+                      needsMp4Rerender = true;
+                    }
+                  }
+                }
+                if (droppedClips.length) actions.push(`撤回变形动画幕(${droppedClips.join(',')})回退高清插画`);
+                if (redrawnScenes.length) actions.push(`定点重画问题分镜(${redrawnScenes.join(',')})`);
+              }
+              if (hints.visual?.badCover && !needsCoverRegen) {
+                // 若封面翻车且第 1 幕有瑕，自动挑备用高颜值幕（如第 2 或末幕）重做极简封面
+                const altCoverSrc = (resolvedScenes.length >= 2 && badScenes.includes(1)) ? resolvedScenes[1] : resolvedCover;
+                resolvedCover = altCoverSrc;
+                needsCoverRegen = true;
+                actions.push('重绘极简电影海报封面');
+              }
+            }
+
+            // 3) 音频响度/削波 3 秒原地无损重母带
+            if (aFail && hints.audio?.canRemasterInPlace) {
+              needsLoudnorm = true;
+              actions.push('音频loudnorm响度重母带(-14.5LUFS)');
+            }
+
+            if (!actions.length) {
+              log(`[mv-maker] ℹ️ [AutoResearch 第 ${r}/${maxRounds} 轮] 无可执行的局部靶向修补动作，结束修补循环`);
+              break;
+            }
+
+            log(`[mv-maker] 🔧 [AutoResearch 成片自修复第 ${r}/${maxRounds} 轮] 执行修补: ${actions.join(' + ')}…`);
+            const prevScore = bestQa.overallScore;
+            if (needsMp4Rerender) {
+              await runRenderPass(renderLrc);
+              if (animatedSceneCount === 0) videoModeUsed = 'exquisite_image';
+              else if (animatedSceneCount < resolvedScenes.length) videoModeUsed = 'hybrid_video_image';
+            }
+            if (needsLoudnorm) {
+              await remasterMp4Loudness(out, { log });
+            }
+            if (needsCoverRegen) {
+              biliCover = await buildCoverAsset(resolvedCover);
+            }
+
+            const candQa = await evalCurrentCut(repairHistory);
+            const improved = (candQa.passed && !bestQa.passed)
+              || (candQa.passed === bestQa.passed && candQa.overallScore > bestQa.overallScore + 0.05);
+
+            repairHistory.push({
+              round: r,
+              actions,
+              beforeScore: prevScore,
+              overallScore: candQa.overallScore,
+              passed: candQa.passed,
+              kept: improved,
+              summary: candQa.summary,
+            });
+
+            if (improved) {
+              log(`[mv-maker] ✅ [AutoResearch 第 ${r} 轮] 修复有效 (${prevScore} -> ${candQa.overallScore}/10, ${candQa.verdict})，保留新版！`);
+              bestQa = candQa;
+              bestQa.repairHistory = [...repairHistory];
+              snapshotBest();
+              // 把完整 repairHistory 同步写回 .qa.json
+              if (bestQa.reportPath) {
+                try { fs.writeFileSync(bestQa.reportPath, JSON.stringify(bestQa, null, 2) + '\n', 'utf8'); } catch {}
+              }
+            } else {
+              log(`[mv-maker] ↩️ [AutoResearch 第 ${r} 轮] 修复未提升 (${prevScore} -> ${candQa.overallScore}/10)，回滚保留最优版本`);
+              restoreBest();
+              bestQa.repairHistory = [...repairHistory];
+              if (bestQa.reportPath) {
+                try { fs.writeFileSync(bestQa.reportPath, JSON.stringify(bestQa, null, 2) + '\n', 'utf8'); } catch {}
+              }
+            }
+          }
+        }
+
+        if (repairHistory.length > 1) {
+          bestQa.repairHistory = repairHistory;
+          if (bestQa.reportPath) {
+            try { fs.writeFileSync(bestQa.reportPath, JSON.stringify(bestQa, null, 2) + '\n', 'utf8'); } catch {}
+          }
+        }
+        qaCommittee = summarizeQaCommittee(bestQa);
+        qaReportPath = bestQa.reportPath || '';
+      } catch (e) {
+        log(`[mv-maker] ⚠️ 成片终审检查 Agent 异常(${e.message})`);
+      }
+
+      const durationSec = await probeDurationSec(out);
+      const isBilingual = detectBilingualLrc(resolvedLrc);
+      const songPreset = lookupSongPreset(resolvedTitle);
+      const effectiveArtist = artist || songPreset?.artist || '';
+      const smartTitlePack = await generateSmartBilibiliTitlePack({
+        title: resolvedTitle,
+        artist: effectiveArtist,
+        original,
+        requestedBy,
+        memeOrigin: songPreset?.memeOrigin || '',
+        memeTags: Array.isArray(songPreset?.memeTags) ? songPreset.memeTags : [],
+        titleHook: titleHook || songPreset?.titleHook || '',
+        sceneCount: resolvedScenes.length || sceneCount,
+        animatedSceneCount,
+        isBilingual,
+        log,
+      });
+
+      biliMeta = buildBilibiliMetadata({
+        videoPath: out,
+        audioPath: audio,
+        lrcPath: resolvedLrc,
+        renderedLrcPath: savedRenderedLrc,
+        qaReportPath,
+        coverPath: resolvedCover,
+        biliCoverPath: biliCover,
+        title: resolvedTitle,
+        artist: effectiveArtist,
+        singer,
+        original,
+        mode,
+        theme: resolvedTheme,
+        durationSec,
+        bvid,
+        requestedBy,
+        titleHook: titleHook || songPreset?.titleHook || '',
+        customTitle: smartTitlePack.title,
+        titleCandidates: smartTitlePack.titleCandidates,
+        memeOrigin: songPreset?.memeOrigin || '',
+        memeTags: smartTitlePack.extraTags,
+        sceneCount: resolvedScenes.length || sceneCount,
+        isBilingual,
+        audioQa,
+        subtitleQa,
+        vlmQa: vlmQaRes,
+        qaCommittee,
+        subtitleShiftSec,
+        videoModeUsed,
+        videoFallbackReason,
+        animatedSceneCount,
+        artBible,
+      });
+      if (resolvedScenes.length > 0) {
+        biliMeta.assets.scenes = resolvedScenes.map((p) => path.resolve(p));
+      }
+      metaFile = out.replace(/\.[^.]+$/, '') + '.bili.json';
+      fs.writeFileSync(metaFile, JSON.stringify(biliMeta, null, 2), 'utf8');
+      log(`[mv-maker] 📋 B 站投稿元数据已生成: ${metaFile} (visual=${videoModeUsed}, 标题=${biliMeta.title}${biliCover ? `, 封面=${path.basename(biliCover)}` : ''}${qaCommittee ? `, 终审=${qaCommittee.verdict} ${qaCommittee.overallScore}/10` : ''})`);
+
+      if (strictQa && qaCommittee && qaCommittee.passed === false) {
+        throw new Error(`HARD_QA_REJECTED: 成片经 ${qaCommittee.repairRounds || 0} 轮 AutoResearch 修复后仍被多Agent终审拦截 (${qaCommittee.summary})`);
+      }
     }
-
-    const songPreset = lookupSongPreset(resolvedTitle);
-    const effectiveArtist = artist || songPreset?.artist || '';
-    const smartTitlePack = await generateSmartBilibiliTitlePack({
-      title: resolvedTitle,
-      artist: effectiveArtist,
-      original,
-      requestedBy,
-      memeOrigin: songPreset?.memeOrigin || '',
-      memeTags: Array.isArray(songPreset?.memeTags) ? songPreset.memeTags : [],
-      titleHook: titleHook || songPreset?.titleHook || '',
-      sceneCount: resolvedScenes.length || sceneCount,
-      animatedSceneCount,
-      isBilingual,
-      log,
-    });
-
-    biliMeta = buildBilibiliMetadata({
-      videoPath: out,
-      audioPath: audio,
-      lrcPath: resolvedLrc,
-      renderedLrcPath: savedRenderedLrc,
-      qaReportPath,
-      coverPath: resolvedCover,
-      biliCoverPath: biliCover,
-      title: resolvedTitle,
-      artist: effectiveArtist,
-      singer,
-      original,
-      mode,
-      theme: resolvedTheme,
-      durationSec,
-      bvid,
-      requestedBy,
-      titleHook: titleHook || songPreset?.titleHook || '',
-      customTitle: smartTitlePack.title,
-      titleCandidates: smartTitlePack.titleCandidates,
-      memeOrigin: songPreset?.memeOrigin || '',
-      memeTags: smartTitlePack.extraTags,
-      sceneCount: resolvedScenes.length || sceneCount,
-      isBilingual,
-      audioQa,
-      subtitleQa,
-      vlmQa: vlmQaRes,
-      qaCommittee,
-      subtitleShiftSec,
-      videoModeUsed,
-      videoFallbackReason,
-      animatedSceneCount,
-      artBible,
-    });
-    if (resolvedScenes.length > 0) {
-      biliMeta.assets.scenes = resolvedScenes.map((p) => path.resolve(p));
+  } finally {
+    try { if (fs.existsSync(backupMp4)) fs.unlinkSync(backupMp4); } catch {}
+    try { if (fs.existsSync(backupCover)) fs.unlinkSync(backupCover); } catch {}
+    for (const tf of tempHookFiles) {
+      try { if (tf && fs.existsSync(tf)) fs.unlinkSync(tf); } catch {}
     }
-    metaFile = out.replace(/\.[^.]+$/, '') + '.bili.json';
-    fs.writeFileSync(metaFile, JSON.stringify(biliMeta, null, 2), 'utf8');
-    log(`[mv-maker] 📋 B 站投稿元数据已生成: ${metaFile} (visual=${videoModeUsed}, 标题=${biliMeta.title}${biliCover ? `, 封面=${path.basename(biliCover)}` : ''}${qaCommittee ? `, 终审=${qaCommittee.verdict} ${qaCommittee.overallScore}/10` : ''})`);
-
-    if (strictQa && qaCommittee && qaCommittee.passed === false) {
-      throw new Error(`HARD_QA_REJECTED: 成片多Agent终审拦截 (${qaCommittee.summary})`);
+    // 仅在全部动画均已生成且成片渲染及终审修复完成后清理片段缓存；若仅完成部分幕则保留 .seedance-cache 以便下次断点续传！
+    const allAnimatedOk = resolvedScenes.length > 0 && animatedSceneCount >= resolvedScenes.length;
+    if (cleanupClips && renderSucceeded && allAnimatedOk && clipsTempDir && fs.existsSync(clipsTempDir)) {
+      try { fs.rmSync(clipsTempDir, { recursive: true, force: true }); } catch {}
+    } else if (clipsTempDir && fs.existsSync(clipsTempDir) && animatedSceneCount > 0 && !allAnimatedOk) {
+      log(`[mv-maker] 💾 已保留 ${animatedSceneCount}/${resolvedScenes.length} 幕 Seedance 断点缓存于 ${clipsTempDir}（再次渲染将直接从第 ${animatedSceneCount + 1} 幕续传）`);
     }
   }
 

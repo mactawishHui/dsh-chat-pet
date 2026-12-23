@@ -62,7 +62,27 @@ function committeeBadge(comm) {
   const v = comm.agents?.visual || {};
   const s = comm.agents?.subtitle || {};
   const flag = comm.passed ? '✅通过' : '🚫拦截';
-  return `${flag} ${comm.overallScore ?? '-'}/10（音${a.passed ? '✅' : '❌'}${a.score ?? '-'} 画${v.passed ? '✅' : '❌'}${v.score ?? '-'} 字${s.passed ? '✅' : '❌'}${s.score ?? '-'}）`;
+  const repTag = Number(comm.repairRounds) > 0 ? ` · 自修${comm.repairRounds}轮` : '';
+  return `${flag} ${comm.overallScore ?? '-'}/10（音${a.passed ? '✅' : '❌'}${a.score ?? '-'} 画${v.passed ? '✅' : '❌'}${v.score ?? '-'} 字${s.passed ? '✅' : '❌'}${s.score ?? '-'}${repTag}）`;
+}
+
+function formatRepairSummary(event) {
+  const notes = [];
+  if (event?.audioQa?.repaired) {
+    notes.push(`干声自修 ${event.audioQa.repairRounds || 1} 轮`);
+  }
+  if (event?.subtitleQa?.repaired) {
+    notes.push(`字幕自修 ${event.subtitleQa.repairRounds || 1} 轮(${event.subtitleQa.repairStrategy || 'asr_snap'})`);
+  }
+  const rh = Array.isArray(event?.qaCommittee?.repairHistory) ? event.qaCommittee.repairHistory : [];
+  if (rh.length > 1) {
+    const first = rh[0];
+    const keptRounds = rh.slice(1).filter((x) => x.kept);
+    const last = keptRounds.at(-1) || rh.at(-1);
+    const acts = rh.slice(1).flatMap((x) => x.actions || []).slice(0, 3).join(' + ');
+    notes.push(`成片自修 ${rh.length - 1} 轮 (${first.overallScore} -> ${last.overallScore}/10${acts ? `：${acts}` : ''})`);
+  }
+  return notes.length ? `🔧 AutoResearch 闭环：${notes.join(' | ')}` : '';
 }
 
 function visualModeBadge(mode, animCount = 0, reason = '', totalScenes = 0) {
@@ -774,6 +794,9 @@ export function createQqBiliAdmin(deps) {
         `1️⃣ 音质检查 Agent：${a.passed ? '✅' : '❌'} ${a.score ?? '-'}/10 — ${a.summary || ''}`,
         `2️⃣ 画面检查 Agent：${v.passed ? '✅' : '❌'} ${v.score ?? '-'}/10 — ${v.summary || ''}`,
         `3️⃣ 字幕检查 Agent：${s.passed ? '✅' : '❌'} ${s.score ?? '-'}/10 — ${s.summary || ''}`,
+        ...(Array.isArray(c.repairHistory) && c.repairHistory.length > 1
+          ? ['', '🔧 AutoResearch 修复记录：', ...c.repairHistory.map((h) => `• R${h.round}: ${(h.actions || []).join('+')} -> ${h.overallScore}/10 ${h.passed ? '✅' : '❌'}${h.round > 0 ? (h.kept ? ' [保留]' : ' [回滚]') : ''}`)]
+          : []),
         ...(Array.isArray(c.blockers) && c.blockers.length ? ['', '🚨 拦截项：', ...c.blockers.map((b) => `• ${b}`)] : []),
         ...(Array.isArray(c.warnings) && c.warnings.length ? ['', '⚠️ 提示项：', ...c.warnings.slice(0, 4).map((w) => `• ${w}`)] : []),
       ];
@@ -1116,9 +1139,11 @@ export function createQqBiliAdmin(deps) {
         const scoreLine = comm
           ? `🛡️ 3+1终审：${committeeBadge(comm)}`
           : `⏱️ ${fmtDur(event.durationSec)} | 音质${aqaOk ? '✅' : '⚠️'} 字幕${sqaOk ? '✅' : '⚠️'} 画面${vqaOk ? '✅' : '⚠️'}`;
+        const repLine = formatRepairSummary(event);
         const lines = [
           `🎬 《${event.song}》MV 已通过全部检查 Agent，已加入待发队列（队列共 ${qCount} 首，每天 18:00 自动发 1 首）`,
           `${scoreLine} | ${fmtDur(event.durationSec)} | ${visStr}`,
+          ...(repLine ? [repLine] : []),
           `👉 不回复即默认通过；有问题直接回复「不通过」或「不通过 ${event.song}」即可移出队列`,
         ];
         await sendOwnerText(lines.join('\n'));
@@ -1145,6 +1170,7 @@ export function createQqBiliAdmin(deps) {
         tags.length ? `🏷️ 标签：${tags.map((t) => `#${t}`).join(' ')}` : '',
         `⏱️ 时长：${fmtDur(event.durationSec)} | 音质：${qaStr} | 草稿：${event.draftId}`,
         event.qaCommittee ? `🛡️ 3+1终审：${committeeBadge(event.qaCommittee)}` : '',
+        formatRepairSummary(event),
         `🎞️ 视觉模式：${visStr}`,
         event.requestedBy ? `粉丝点歌：${event.requestedBy}` : '',
         event.autoScheduledInfo ? `🕒 已自动排入定时发布：${event.autoScheduledInfo}` : '',
@@ -1256,9 +1282,10 @@ export function createQqBiliAdmin(deps) {
         ? comm.blockers
         : (Array.isArray(event.reasons) ? event.reasons : []);
       const stageDesc = event.stage === 'pre_publish_gate' ? '发片前终审卡点' : '成片验收卡点';
+      const repRounds = Number(comm?.repairRounds) || 0;
       const lines = [
         `🚫 【多 Agent 终审拦截 · 未放行投稿】《${event.song || '未知'}》`,
-        `卡点：${stageDesc} | 草稿：${event.draftId || '-'}`,
+        `卡点：${stageDesc} | 草稿：${event.draftId || '-'}${repRounds > 0 ? ` | 已自动尝试 ${repRounds} 轮 AutoResearch 修复仍未达标` : ''}`,
         comm ? `评分卡：${committeeBadge(comm)}` : '',
         ...(blockers.length ? ['拦截原因：', ...blockers.slice(0, 5).map((b) => `• ${b}`)] : []),
         '',

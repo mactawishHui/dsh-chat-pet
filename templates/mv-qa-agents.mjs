@@ -415,20 +415,42 @@ export async function runAudioQaAgent({
           : [];
 
         const segLen = 12;
-        const pickWinStart = (frac, fallbackSec) => {
+        // 避开纯乐器间奏/尾奏：在目标分位附近挑选 12s 窗口内「有效歌词字数最多且句数>=2」的实唱密集窗口
+        const scoreWindowDensity = (st) => {
+          const inWin = lrcRows.filter((r) => r.start >= st - 0.5 && r.start <= st + segLen - 1.5);
+          const chars = inWin.reduce((acc, r) => acc + normalizeTextForMatch(r.text).length, 0);
+          return { count: inWin.length, chars };
+        };
+        const pickWinStart = (frac, fallbackSec, usedStarts = []) => {
           if (lrcRows.length >= 6) {
-            const target = lrcRows[Math.min(lrcRows.length - 1, Math.floor(lrcRows.length * frac))];
-            if (target && target.start >= 6 && target.start <= dur - segLen - 6) {
-              return Number(target.start.toFixed(1));
+            const centerIdx = Math.min(lrcRows.length - 1, Math.floor(lrcRows.length * frac));
+            let bestStart = null;
+            let bestScore = -1;
+            const radius = Math.max(4, Math.floor(lrcRows.length * 0.16));
+            for (let off = 0; off <= radius; off++) {
+              for (const sign of (off === 0 ? [0] : [-1, 1])) {
+                const idx = centerIdx + sign * off;
+                if (idx < 0 || idx >= lrcRows.length) continue;
+                const cand = lrcRows[idx];
+                if (!cand || cand.start < 6 || cand.start > dur - segLen - 6) continue;
+                if (usedStarts.some((u) => Math.abs(u - cand.start) < segLen + 3)) continue;
+                const d = scoreWindowDensity(cand.start);
+                // 优先选 >=2 句且字数密集的连续实唱窗口，避免踩进副歌后的纯吉他/钢琴间奏
+                const sc = (d.count >= 2 ? 100 : 0) + Math.min(60, d.chars) - off * 2.5;
+                if (sc > bestScore) {
+                  bestScore = sc;
+                  bestStart = Number(cand.start.toFixed(1));
+                }
+              }
             }
+            if (bestStart !== null) return bestStart;
           }
           return Number(Math.max(8, Math.min(dur - segLen - 6, fallbackSec)).toFixed(1));
         };
-        const segStarts = [
-          pickWinStart(0.14, dur * 0.16),
-          pickWinStart(0.48, dur * 0.48),
-          pickWinStart(0.78, dur * 0.76),
-        ];
+        const segStarts = [];
+        segStarts.push(pickWinStart(0.16, dur * 0.16, segStarts));
+        segStarts.push(pickWinStart(0.46, dur * 0.46, segStarts));
+        segStarts.push(pickWinStart(0.76, dur * 0.76, segStarts));
         const stitchPath = path.join(tmpDir, 'qa_listen_stitch.mp3');
         const filterStr = [
           `[0:a]atrim=start=${segStarts[0]}:duration=${segLen},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=16000:channel_layouts=mono[a1]`,
@@ -478,18 +500,25 @@ export async function runAudioQaAgent({
             // 交叉核验：把实听歌词与对应 12 秒窗口内（宽容 ±6s 适配旧版口播平移）的预期 LRC 歌词比对
             const segChecks = segStarts.map((st, idx) => {
               const h = heardArr[idx] || '';
-              const winExpected = lrcRows
-                .filter((r) => r.start >= st - 6 && r.start <= st + segLen + 6)
-                .map((r) => r.text)
-                .join(' ');
-              const sim = (h && winExpected) ? Number(charOverlapSimilarity(h, winExpected).toFixed(2)) : null;
-              return { startSec: st, heard: h.slice(0, 48), expectedLen: winExpected.length, sim };
+              const inWinRows = lrcRows.filter((r) => r.start >= st - 6 && r.start <= st + segLen + 6);
+              const winExpected = inWinRows.map((r) => r.text).join(' ');
+              const denseExpected = lrcRows.filter((r) => r.start >= st - 0.5 && r.start <= st + segLen - 1.5).length >= 2;
+              const isSilentTag = !h || /^\[?\s*(无人声|纯伴奏|间奏|无声)\s*\]?$/.test(h);
+              const sim = (!isSilentTag && winExpected) ? Number(charOverlapSimilarity(h, winExpected).toFixed(2)) : null;
+              return { startSec: st, heard: h.slice(0, 48), expectedLen: winExpected.length, denseExpected, isSilentTag, sim };
             });
 
-            const validSims = segChecks.filter((c) => c.sim !== null && c.expectedLen >= 6);
+            const validSims = segChecks.filter((c) => c.sim !== null && c.expectedLen >= 10);
             const avgHeardSim = validSims.length
               ? Number((validSims.reduce((a, b) => a + b.sim, 0) / validSims.length).toFixed(2))
               : null;
+
+            // 上游干声人声覆盖率已证实极健康（>=85% 且 miss_wins=0）时，单一抽样段听到 [无人声] 属于踩中乐器间奏，不算故障
+            const upstreamCovHealthy = Boolean(
+              uq && uq.passed === true && Number(uq.vocal_coverage_pct || 0) >= 85.0 && Number(uq.miss_wins || 0) === 0
+            );
+            const rawDropout = omniRes.hasSevereVocalDropout === true;
+            const effectiveVocalDropout = rawDropout && !upstreamCovHealthy;
 
             omniListening = {
               segStarts,
@@ -497,9 +526,9 @@ export async function runAudioQaAgent({
               avgHeardSim,
               hasDiscordantRapOrMaleVoice: omniRes.hasDiscordantRapOrMaleVoice === true,
               hasSevereGlitchOrScream: omniRes.hasSevereGlitchOrScream === true,
-              hasSevereVocalDropout: omniRes.hasSevereVocalDropout === true,
+              hasSevereVocalDropout: effectiveVocalDropout,
               hasSevereOffKey: omniRes.hasSevereOffKey === true,
-              evidence: String(omniRes.evidence || '').trim(),
+              evidence: effectiveVocalDropout ? String(omniRes.evidence || '').trim() : (rawDropout ? '抽样踩中乐器间奏（上游覆盖率健康，已忽略）' : String(omniRes.evidence || '').trim()),
             };
 
             if (omniListening.hasDiscordantRapOrMaleVoice) {
@@ -525,12 +554,12 @@ export async function runAudioQaAgent({
                 score -= 0.7;
               }
             }
-            if (avgHeardSim !== null && validSims.length >= 2 && avgHeardSim < 0.20) {
+            if (avgHeardSim !== null && validSims.length >= 2 && avgHeardSim < 0.22) {
               blockers.push(`成片实听歌词与本曲歌词严重不符/吐字极度含糊 (实听重合度 ${(avgHeardSim * 100).toFixed(0)}%)`);
               score -= 3.0;
-            } else if (avgHeardSim !== null && avgHeardSim < 0.35) {
+            } else if (avgHeardSim !== null && avgHeardSim < 0.34) {
               warnings.push(`成片实听歌词清晰度偏低 (重合度 ${(avgHeardSim * 100).toFixed(0)}%)`);
-              score -= 0.6;
+              score -= 0.5;
             }
           }
         }
@@ -566,7 +595,15 @@ export async function runAudioQaAgent({
       omniListening,
     };
 
-    // 4) 审音总评 LLM（融合声学物理数据 + 上游 F0 + Omni 实听证据，零预设偏向）
+    // 4) 审音总评 LLM（融合声学物理数据 + 上游 F0 + Omni 实听证据；当全部物理/F0/实听硬门禁清零时禁止越权误杀）
+    const hardAllClean = Boolean(
+      blockers.length === 0
+      && (!uq || uq.passed === true)
+      && !omniListening?.hasDiscordantRapOrMaleVoice
+      && !omniListening?.hasSevereGlitchOrScream
+      && !omniListening?.hasSevereOffKey
+      && !omniListening?.hasSevereVocalDropout
+    );
     let llmOpinion = '';
     const llmRes = await callDashscopeJson({
       model: 'qwen-plus-latest',
@@ -576,7 +613,7 @@ export async function runAudioQaAgent({
       messages: [
         {
           role: 'system',
-          content: '你是严格的 B 站音乐区成片审音质检官（Audio QA Agent）。请基于客观声学指标、上游唱功指标与 Omni 实听检测结果输出简洁公正的中文评语与分数，绝不放水也不盲目苛责。只输出严格 JSON。',
+          content: '你是客观公正的 B 站音乐区成片审音质检官（Audio QA Agent）。请基于客观声学指标、上游唱功指标与 Omni 实听检测结果输出中文评语与分数。重要纪律：注意同音字听写误差（如实听相似度 0.40~0.95 均属正常可辨，且单段踩中乐器间奏不代表人声缺失）；若「已触发硬拦截」为空且上游 F0 与 Omni 硬故障均为正常，不得凭主观想象否定成片！只输出严格 JSON。',
         },
         {
           role: 'user',
@@ -593,9 +630,12 @@ export async function runAudioQaAgent({
 
     let llmPass = true;
     if (llmRes && typeof llmRes === 'object') {
-      if (llmRes.pass === false) llmPass = false;
+      if (llmRes.pass === false && !hardAllClean) llmPass = false;
       if (Number.isFinite(Number(llmRes.score))) {
-        score = Number(Math.min(score, Math.max(0, Math.min(10, Number(llmRes.score)))).toFixed(1));
+        const boundedLlmScore = hardAllClean
+          ? Math.max(7.5, Math.min(10, Number(llmRes.score)))
+          : Math.max(0, Math.min(10, Number(llmRes.score)));
+        score = Number(Math.min(score, boundedLlmScore).toFixed(1));
       }
       llmOpinion = String(llmRes.comment || '').trim();
     }

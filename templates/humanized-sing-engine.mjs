@@ -2448,6 +2448,9 @@ export async function proofreadLyricsWithLlm(lyrics = [], { songTitle = '', arti
 
 function resolveLengthSpec(length = 'half', seconds = null) {
   const norm = String(length || '').toLowerCase().trim();
+  if (norm === 'highlight' || norm === 'chorus' || norm === 'hook' || norm === 'short_mv' || norm === '高潮' || norm === '精剪' || norm === '短版') {
+    return { length: 'highlight', coarseDur: 165, minDur: 44, targetDur: 64, maxDur: 82 };
+  }
   if (norm === 'snippet' || norm === 'short' || norm === '浅唱') {
     return { length: 'snippet', coarseDur: 78, minDur: 22, targetDur: 45, maxDur: 55.5 };
   }
@@ -2520,12 +2523,13 @@ async function locateSongWindow(audioPath, {
   // 混音版 Paraformer 在轻声吉他前奏（如《晴天》“故事的小黄花”）常漏掉最前 10~15s 才识别到第一句！
   // 因此 half 直接从 0s 起切（把完整前奏+主歌1+副歌1 交给 Demucs，再在零伴奏纯净人声轨上精准锁第一句），
   // snippet 也向前足足倒退 12s，彻底根绝切丢歌曲真正第一句！
-  if (coarse && spec.length === 'half') {
+  if (coarse && (spec.length === 'half' || spec.length === 'highlight')) {
     const startSec = 0;
-    const coarseDur = Math.min(155, totalDur || 155);
+    const coarseCap = spec.length === 'highlight' ? 165 : 155;
+    const coarseDur = Math.min(coarseCap, totalDur || coarseCap);
     const dur = totalDur > 0 ? Math.min(coarseDur, totalDur) : coarseDur;
-    log(`[sing-engine] 阶段 A 全开场粗切(${spec.length}): 0.0s ~ ${dur.toFixed(1)}s (${dur.toFixed(1)}s，防漏轻声首句，后续在纯净人声轨锁完整乐段)`);
-    return { start: startSec, duration: dur, totalDur, spec, reason: 'full-head-coarse', exactTrim: true };
+    log(`[sing-engine] 阶段 A 全开场粗切(${spec.length}): 0.0s ~ ${dur.toFixed(1)}s (${dur.toFixed(1)}s，后续在纯净人声轨锁${spec.length === 'highlight' ? '副歌高潮精剪段' : '完整乐段'})`);
+    return { start: startSec, duration: dur, totalDur, spec, reason: spec.length === 'highlight' ? 'highlight-head-coarse' : 'full-head-coarse', exactTrim: true };
   }
 
   const coarseDur = coarse ? spec.coarseDur : spec.targetDur;
@@ -2592,13 +2596,15 @@ async function pickStanzaWindowWithLlm({
     })
     .join('\n');
 
-  const modeHint = spec.length === 'snippet'
-    ? '【浅唱一段】选 1 个完整乐段（约 30~54 秒，如完整 4 句主歌或完整副歌），确保单条 58 秒语音装得下'
-    : spec.length === 'full'
-      ? '【唱完整一首】从全曲第 1 个完整唱段一直唱到全曲最后 1 句完整收尾（尽量覆盖全曲）'
-      : spec.length === 'continue'
-        ? '【续唱后半首】从紧接上文的下一个完整乐段第 1 句开始，唱完完整一大段或一直唱到全曲结尾'
-        : '【唱半首（默认）】选完整的前半首——把「完整主歌 + 导歌 + 完整第一遍副歌」唱完，在进间奏/副歌彻底收束处干净结束（约 65~118 秒；若歌曲本身较短则唱完完整一大段）';
+  const modeHint = spec.length === 'highlight'
+    ? '【B站高潮精剪短MV（45~80秒专攻完播率）】跳过漫长前奏与拖沓铺垫！直接定位全曲最抓耳、最有梗或情绪爆发力最强的「预副歌起势（可选1~2句）+ 完整一遍核心副歌高潮」段落（严格 46~78 秒）；开头必须立刻进人声抓耳，结尾落在副歌最后一句自然收束处，绝不腰斩任何一句'
+    : spec.length === 'snippet'
+      ? '【浅唱一段】选 1 个完整乐段（约 30~54 秒，如完整 4 句主歌或完整副歌），确保单条 58 秒语音装得下'
+      : spec.length === 'full'
+        ? '【唱完整一首】从全曲第 1 个完整唱段一直唱到全曲最后 1 句完整收尾（尽量覆盖全曲）'
+        : spec.length === 'continue'
+          ? '【续唱后半首】从紧接上文的下一个完整乐段第 1 句开始，唱完完整一大段或一直唱到全曲结尾'
+          : '【唱半首（默认）】选完整的前半首——把「完整主歌 + 导歌 + 完整第一遍副歌」唱完，在进间奏/副歌彻底收束处干净结束（约 65~118 秒；若歌曲本身较短则唱完完整一大段）';
 
   const prompt = [
     `以下是歌曲${songTitle ? `《${songTitle}》` : ''}纯净人声轨的逐句时间戳、句后停顿时长与识别歌词：`,
@@ -2647,7 +2653,8 @@ async function pickStanzaWindowWithLlm({
     const pFirst = annotated[startIdx];
     const prevEnd = startIdx > 0 ? annotated[startIdx - 1].end : 0.0;
     const gapBefore = Math.max(0, pFirst.start - prevEnd);
-    let leadPad = startIdx === 0 ? Math.min(0.95, gapBefore) : Math.min(0.95, Math.max(0.20, gapBefore * 0.55));
+    const maxLeadPad = spec.length === 'highlight' ? 0.55 : 0.95;
+    let leadPad = startIdx === 0 ? Math.min(maxLeadPad, gapBefore) : Math.min(maxLeadPad, Math.max(0.20, gapBefore * 0.55));
     if (startIdx > 0 && pFirst.start - leadPad < prevEnd + 0.18) {
       leadPad = Math.max(0.05, pFirst.start - (prevEnd + 0.18));
     }
@@ -3560,6 +3567,7 @@ async function runHumanizedVocalPipeline({
 // ── 曲库 LRU 秒唱缓存（上限 60 首，按 mode + length 分档隔离，v5 纯唱无固定废话口白） ─
 function normalizeLengthKey(length = 'half') {
   const s = String(length || 'half').toLowerCase().trim();
+  if (s === 'highlight' || s === 'chorus' || s === 'hook' || s === 'short_mv' || s === '高潮' || s === '精剪' || s === '短版') return 'highlight';
   if (s === 'snippet' || s === 'short' || s === '浅唱') return 'snippet';
   if (s === 'full' || s === 'complete' || s === '整首' || s === '完整') return 'full';
   return 'half';

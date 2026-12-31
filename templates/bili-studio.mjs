@@ -173,10 +173,10 @@ function loadConfig() {
 
 const DEFAULT_SETTINGS = {
   autoPublish: false,
-  commentMode: 'review', // 'off' | 'review' | 'auto'（默认 review：机房严禁自动发评论防风控，拟稿推送主人 QQ 手动复制回复 + 原评点红心赞）
+  commentMode: 'review', // 永久默认 review（主人明确指示：禁用 AI 自动发评论以防 B 站阿瓦隆风控屏蔽，仅保留点赞+拟稿供人工参考）
   dmMode: 'review',      // 'off' | 'review' | 'auto'
   autoQueueRequests: true,
-  autoPinFirstComment: false,       // 暂停自动发置顶首评（避免不必要风控）
+  autoPinFirstComment: false,       // 永久关闭自动发置顶首评（避免触发评论屏蔽风控）
   autoLikeComments: false,          // 能回复评论时不自动点赞；仅在无法公开回复时触发兜底点赞
   replyToRequesterComments: false,  // 永久关闭跨视频旧评论回访/评论区艾特回来看（防风控）
   autoDynamicMentionRequesters: true, // 点歌新视频放出后自动发 1 条带官方 type=2 蓝字真 @ 的动态通知点歌人
@@ -1008,20 +1008,26 @@ function getSongRecommendations({ category = 'all', limit = 4, includeDone = fal
   };
 }
 
-const AUTO_UNSAFE_SONG_RE = /(赤伶|琵琶曲|关山酒|春庭雪|牵丝戏|吹梦到西洲|霜雪千年|戏腔|昆曲|京剧|戏曲|男女|混唱|对唱|合唱|说唱|rap|dj版?|加速版?|慢摇|串烧)/i;
+const AUTO_UNSAFE_SONG_RE = /(赤伶|琵琶曲|关山酒|春庭雪|牵丝戏|吹梦到西洲|戏腔|昆曲|京剧|戏曲|男女|混唱|对唱|合唱|说唱|rap|dj版?|加速版?|慢摇|串烧)/i;
 
 function isSafeAutonomousSong(item) {
   if (!item) return false;
   if (item.priority === 'owner_manual') return true;
-  const hay = [item.song, item.title, item.tag, item.reason, item.moodHint].filter(Boolean).join(' ');
-  if (AUTO_UNSAFE_SONG_RE.test(hay)) return false;
   if (String(item.duetMode || '').toLowerCase() === 'duet') return false;
   if (item.vocalType && item.vocalType !== 'female_orig') return false;
   if (item.qaStatus === 'rejected') return false;
+  const hay = [item.song, item.title, item.tag, item.reason, item.moodHint].filter(Boolean).join(' ');
+  if (AUTO_UNSAFE_SONG_RE.test(hay)) return false;
+  // 允许显式标记 autoSafe: true 的纯女声高搜索热梗/动漫/影视曲目进入无人值守队列
+  if (item.tier === 'meme' && item.autoSafe !== true) return false;
   return true;
 }
 
-/** 自动从单人女声舒适区曲库补货到待制作列表（严格排除戏腔/男女对唱/已发/已驳回曲目） */
+/**
+ * 自动补货待制作歌单（破局升级版）：
+ *   1. 选曲结构升级：按「2 首高搜索热梗/动漫/影视纯女声曲 + 1 首高识别度舒适区金曲」（约 60:40）交替补入，摆脱纯 KTV 慢歌内卷；
+ *   2. 篇幅节奏升级：每 3 首自动穿插 1 首 45~80 秒「高潮精剪短 MV」（length='highlight'，6 幕快节奏直奔副歌，约每周 2~3 条）搭配 2 首完整版（约每周 4~5 条），专攻 B 站完播率冲二阶流量池！
+ */
 function autoRefillComfortQueue(minPending = 6) {
   const q = loadQueue();
   const doneKeys = new Set();
@@ -1049,30 +1055,52 @@ function autoRefillComfortQueue(minPending = 6) {
   const need = Math.max(0, Number(minPending) - safePending.length);
   if (need <= 0) return { added: [], safePendingCount: safePending.length };
 
-  const { comfort } = loadRecommendationPools();
+  const { comfort, meme } = loadRecommendationPools();
+  const memeAvail = meme.filter((c) => c?.autoSafe === true && isSafeAutonomousSong(c) && !doneKeys.has(normalizeSongKey(c.song)));
+  const comfortAvail = comfort.filter((c) => isSafeAutonomousSong(c) && !doneKeys.has(normalizeSongKey(c.song)));
+
+  // 统计当前队列与已补条目的短版槽位计数，确保每 3 首稳定穿插 1 首 60 秒高潮精剪短 MV（每周 ~2 首）
+  let slotCursor = safePending.length;
+  let mIdx = 0;
+  let cIdx = 0;
   const added = [];
-  for (const cand of comfort) {
-    if (added.length >= need) break;
-    if (!isSafeAutonomousSong(cand)) continue;
+  while (added.length < need && (mIdx < memeAvail.length || cIdx < comfortAvail.length)) {
+    const wantMeme = (slotCursor % 3 !== 2); // 0,1 优先热梗/动漫/影视，2 选高识别度舒适区
+    let cand = null;
+    if (wantMeme && mIdx < memeAvail.length) {
+      cand = memeAvail[mIdx++];
+    } else if (!wantMeme && cIdx < comfortAvail.length) {
+      cand = comfortAvail[cIdx++];
+    } else if (mIdx < memeAvail.length) {
+      cand = memeAvail[mIdx++];
+    } else if (cIdx < comfortAvail.length) {
+      cand = comfortAvail[cIdx++];
+    }
+    if (!cand) break;
     const key = normalizeSongKey(cand.song);
     if (!key || doneKeys.has(key)) continue;
     doneKeys.add(key);
+
+    const isHighlightSlot = (slotCursor % 3 === 0) && (cand.preferShort !== false);
+    slotCursor += 1;
+
     const item = {
       id: 'q_auto_' + crypto.randomBytes(4).toString('hex'),
       song: cand.song,
       artist: String(cand.artist || '').trim(),
       bvid: String(cand.bvid || '').trim(),
       theme: 'storybook',
+      length: isHighlightSlot ? 'highlight' : 'full',
       duetMode: 'solo',
       videoStyleMode: 'ambient',
       videoMode: 'auto',
       moodHint: String(cand.mvConcept || '').trim().slice(0, 240),
       priority: 'default',
-      source: 'auto_comfort_pool',
+      source: cand.tier === 'meme' ? 'auto_hot_meme_pool' : 'auto_comfort_pool',
       requestedBy: '',
       requestedByUid: '',
-      titleHook: '',
-      coverHook: '',
+      titleHook: String(cand.titleHook || '').trim(),
+      coverHook: isHighlightSlot ? '1分钟高能副歌精剪！' : '',
       status: 'pending',
       attempts: 0,
       draftId: '',
@@ -1084,7 +1112,7 @@ function autoRefillComfortQueue(minPending = 6) {
   }
   if (added.length) {
     saveQueue(q);
-    log(`[auto-refill] 已自动从单人女声舒适区曲库补入 ${added.length} 首待制曲目: ${added.map((x) => `《${x.song}》`).join('、')}`);
+    log(`[auto-refill] 已按热梗优先+短长穿插补入 ${added.length} 首待制曲目: ${added.map((x) => `《${x.song}》(${x.length === 'highlight' ? '60s高潮短MV' : '完整版'})`).join('、')}`);
   }
   return { added, safePendingCount: safePending.length + added.length };
 }
@@ -1138,6 +1166,7 @@ async function runDraftQaCommittee(draftId, { force = true } = {}) {
     subtitleShiftSec: Number(cur.meta?.subtitleShiftSec) || 0,
     coverPath: (cur.assets?.biliCover && fs.existsSync(cur.assets.biliCover)) ? cur.assets.biliCover : (cur.assets?.cover || ''),
     songTitle: cur.meta?.song || cur.title || cur.id,
+    sceneCount: (cur.assets?.scenes || []).length || Number(cur.meta?.sceneCount) || (cur.meta?.isHighlight ? 6 : 12),
     artBible: cur.meta?.artBible || null,
     upstreamAudioQa: cur.meta?.audioQa || null,
     upstreamSubtitleQa: cur.meta?.subtitleQa || null,
@@ -1207,6 +1236,7 @@ function startProduceJob({
   title = '',
   lyrics = '',
   mode = 'studio_mv',
+  length = 'full',
   level = 'studio',
   duetMode = 'auto',
   deoperaStrength = 0.65,
@@ -1257,6 +1287,7 @@ function startProduceJob({
   };
   activeJobs.set(jobId, job);
 
+  const resolvedLength = /^(highlight|chorus|hook|short_mv|高潮|精剪|短版)$/i.test(String(length || '').trim()) ? 'highlight' : 'full';
   const args = [
     MV_MAKER_SCRIPT,
     'produce',
@@ -1266,7 +1297,7 @@ function startProduceJob({
     '--duet-mode', duetMode || 'auto',
     '--deopera', String(Number.isFinite(Number(deoperaStrength)) ? Number(deoperaStrength) : 0.65),
     '--video-mode', videoMode || 'auto',
-    '--length', 'full',
+    '--length', resolvedLength,
     '--threads', String(cfg.renderThreads || 2),
     '--out', outMp4,
     '--workDir', MEDIA_OUT_DIR,
@@ -1292,7 +1323,7 @@ function startProduceJob({
     updateQueueItem(queueItemId, { status: 'running', jobId, error: '', lastRunAt: new Date().toISOString() });
   }
 
-  log(`[produce] 启动完整版 MV 制片任务 ${jobId}: 《${cleanName}》(${job.theme}, ${mode || 'studio_mv'}, full, strictQa=${job.strictQa}, autoQueue=${job.autoQueuePublish})`);
+  log(`[produce] 启动${resolvedLength === 'highlight' ? '60秒高潮精剪短' : '完整版'} MV 制片任务 ${jobId}: 《${cleanName}》(${job.theme}, ${mode || 'studio_mv'}, ${resolvedLength}, strictQa=${job.strictQa}, autoQueue=${job.autoQueuePublish})`);
   const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '';
   const pushLog = (line) => {
@@ -1648,6 +1679,7 @@ async function runDailyAutonomousBatch({ force = false, fromChain = false } = {}
     moodHint: next.moodHint || '',
     theme: next.theme || 'storybook',
     mode: next.mode || 'studio_mv',
+    length: next.length || 'full',
     level: 'studio',
     duetMode: next.duetMode || 'solo',
     videoStyleMode: next.videoStyleMode || 'ambient',
@@ -1819,6 +1851,7 @@ async function runNextQueueItem({ force = false, autoSchedule = undefined, audio
     moodHint: next.moodHint || '',
     theme: next.theme || 'storybook',
     mode: next.mode || 'studio_mv',
+    length: next.length || 'full',
     level: 'studio',
     duetMode: next.duetMode || 'solo',
     videoStyleMode: next.videoStyleMode || 'ambient',
@@ -3012,6 +3045,7 @@ const server = http.createServer(async (req, res) => {
         moodHint: String(body.moodHint || preset?.mvConcept || '').trim(),
         theme: body.theme || 'storybook',
         mode: body.mode || 'studio_mv',
+        length: /^(highlight|chorus|hook|short_mv|short|高潮|精剪|短版)$/i.test(String(body.length || '').trim()) ? 'highlight' : 'full',
         level: body.level || 'studio',
         requestedBy: String(body.requestedBy || '').trim(),
         titleHook: String(body.titleHook || preset?.titleHook || '').trim(),
@@ -3036,6 +3070,7 @@ const server = http.createServer(async (req, res) => {
           artist: merged.artist,
           bvid: merged.bvid,
           duetMode: merged.duetMode,
+          length: merged.length,
           videoMode: merged.videoMode,
           videoStyleMode: merged.videoStyleMode,
         },

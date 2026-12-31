@@ -1681,19 +1681,24 @@ async function generateSmartBilibiliTitlePack({
   sceneCount = 12,
   animatedSceneCount = 0,
   isBilingual = false,
+  isHighlight = false,
+  durationSec = 0,
   log = console.error,
 }) {
   const cleanTitle = String(title || '未命名曲目').replace(/[《》]/g, '').trim();
   const n = Math.max(1, Number(sceneCount) || 12);
   const animN = Math.max(0, Number(animatedSceneCount) || 0);
-  const visualLabel = animN >= Math.max(1, Math.ceil(n * 0.5)) ? `${n}幕动态MV` : `${n}幕手绘绘本MV`;
+  const durTag = isHighlight ? (durationSec >= 40 ? `${Math.round(durationSec)}秒高潮精剪` : '60秒高潮精剪') : '完整版';
+  const visualLabel = animN >= Math.max(1, Math.ceil(n * 0.5))
+    ? (isHighlight ? `${n}幕高能动态短MV` : `${n}幕动态MV`)
+    : (isHighlight ? `${n}幕手绘短MV` : `${n}幕手绘绘本MV`);
   const visualPromptDesc = animN >= n
-    ? `${n}幕全动态绘本MV`
+    ? `${n}幕全动态${isHighlight ? '短MV（60秒高潮精剪版，直奔副歌不拖沓，绝不要写“完整版”！）' : '绘本MV'}`
     : (animN > 0
-      ? `${n}幕手绘绘本MV（部分镜头含轻柔微动态，无需在标题硬报数字）`
-      : `${n}幕手绘绘本MV（纯精美插画版，严禁在标题中出现“0幕”“0幕动态”“0幕动画”等穿帮字样！）`);
+      ? `${n}幕手绘${isHighlight ? '高潮精剪短MV（直奔副歌，绝不要写“完整版”！）' : '绘本MV'}（含轻柔微动态，无需在标题硬报数字）`
+      : `${n}幕手绘${isHighlight ? '高潮精剪短MV（绝不要写“完整版”！）' : '绘本MV'}（纯精美插画版，严禁在标题中出现“0幕”“0幕动态”“0幕动画”等穿帮字样！）`);
   const cleanHook = String(titleHook || '').trim();
-  const BANNED_TITLE_CLICHE_RE = /(?:0\s*幕\s*(?:动态|动画|视频|绘本)|(?:全网|B站)?\s*DNA\s*动了|瞳孔地震|哭湿三包纸|全网爆哭|直接破防|第\s*\d+\s*幕(?:突然|直接|光速|会呼吸|变装|泪崩|破防))/i;
+  const BANNED_TITLE_CLICHE_RE = /(?:0\s*幕\s*(?:动态|动画|视频|绘本)|(?:全网|B站)?\s*DNA\s*动了|原版\s*DNA|瞳孔地震|哭湿三包纸|全网爆哭|全网破防|全网催泪|直接破防|直接泪崩|懂的都哭了|社恐破冰神曲|摆烂文学|第\s*\d+\s*幕(?:突然|直接|光速|会呼吸|变装|泪崩|破防))/i;
   const normalizeTitle = (s = '') => {
     let t = String(s || '')
       .replace(/[\r\n]+/g, ' ')
@@ -1702,6 +1707,7 @@ async function generateSmartBilibiliTitlePack({
       .replace(/\s{2,}/g, ' ')
       .trim();
     if (!t) return '';
+    if (isHighlight) t = t.replace(/完整版/g, '高潮精剪版');
     if (!t.startsWith('【DeepSeek大肥鱼】')) {
       t = t.replace(/^【[^】]*大肥鱼[^】]*】\s*/, '');
       t = `【DeepSeek大肥鱼】${t}`;
@@ -1712,9 +1718,17 @@ async function generateSmartBilibiliTitlePack({
   const fallbackCandidates = [];
   if (original) {
     fallbackCandidates.push(
-      `【DeepSeek大肥鱼】AI自己写词谱曲画${visualLabel}！原创《${cleanTitle}》完整版`,
-      `【DeepSeek大肥鱼】《${cleanTitle}》完整版原创${visualLabel}｜小鲸鲸全流程自制`,
-      `【DeepSeek大肥鱼】自己写歌自己画完这首《${cleanTitle}》完整版！`,
+      `【DeepSeek大肥鱼】AI自己写词谱曲画${visualLabel}！原创《${cleanTitle}》${durTag}`,
+      `【DeepSeek大肥鱼】《${cleanTitle}》${durTag}原创${visualLabel}｜小鲸鲸全流程自制`,
+      `【DeepSeek大肥鱼】自己写歌自己画完这首《${cleanTitle}》${durTag}！`,
+    );
+  } else if (isHighlight) {
+    fallbackCandidates.push(
+      cleanHook
+        ? `【DeepSeek大肥鱼】${cleanHook}《${cleanTitle}》${durTag}｜${visualLabel}`
+        : `【DeepSeek大肥鱼】直奔副歌！《${cleanTitle}》${durTag}｜${artist ? `${artist}原唱·` : ''}${visualLabel}`,
+      `【DeepSeek大肥鱼】一分钟听完最上头副歌：《${cleanTitle}》${visualLabel}`,
+      `【DeepSeek大肥鱼】《${cleanTitle}》${durTag}翻唱${artist ? `（原唱：${artist}）` : ''}｜${visualLabel}`,
     );
   } else if (cleanHook) {
     fallbackCandidates.push(
@@ -1738,6 +1752,7 @@ async function generateSmartBilibiliTitlePack({
 
   let candidates = fallbackCandidates.map(normalizeTitle).filter(Boolean);
   let extraTags = Array.isArray(memeTags) ? memeTags.filter(Boolean) : [];
+  if (isHighlight) extraTags = [...new Set([...extraTags, '高能副歌', '一分钟翻唱'])];
 
   const key = readDashscopeKey();
   if (key && !original) {
@@ -1745,17 +1760,18 @@ async function generateSmartBilibiliTitlePack({
       const prompt = [
         `你是 B 站音乐区百万粉资深运营，正在为 AI 虚拟宠物 UP 主「DeepSeek大肥鱼（小鲸鲸）」的新翻唱投稿拟定 3 个高点击率、自然真诚、有信息增量的 B 站视频标题和热梗标签。`,
         `歌曲：《${cleanTitle}》${artist ? `（原唱：${artist}）` : ''}`,
+        `篇幅定位：${isHighlight ? `${durTag}短MV（45~80秒直奔最燃/最上头副歌高潮，严禁写“完整版”）` : '完整版翻唱MV'}`,
         `视觉形式：${visualPromptDesc}`,
         requestedBy ? `粉丝点歌：${requestedBy}` : '',
-        memeOrigin ? `已知全网热梗出处：${memeOrigin}` : '如果你知道这首歌在 B 站 / 抖音 / 影视 / 历史圈有明确公认的热梗或出圈二创标签，请自然融入标题和标签；如果没有明确公认的热梗，绝对不要硬编！',
+        memeOrigin ? `已知真实热梗/作品出处：${memeOrigin}` : '【无预设热梗】严禁凭空编造不存在的“全网热梗/弹幕神曲/假歌词”！如果没有确凿公认的动漫/影视/热梗出处，就老老实实突出声线质感、原唱作品关联或真实画面氛围！',
         memeTags.length ? `必带热梗关键词：${memeTags.join('、')}` : '',
         '',
         '硬性要求：',
-        '1. 3 个标题都必须以「【DeepSeek大肥鱼】」开头，必须包含《' + cleanTitle + '》，字数严格控制在 24~42 字之间（绝不超过 50 字，手机端一眼看完不截断）；',
-        '2. 【严禁 AI 营销号套话与穿帮词】：绝对禁止出现「DNA动了」「全网DNA动了」「瞳孔地震」「全网爆哭」「直接破防」「哭湿三包纸」「0幕动态」「0幕动画」「0幕」「第7幕突然/第7幕直接/第7幕光速」等烂大街空头标题党！',
-        '3. 若上面提供了「已知全网热梗出处」，第 1 个和第 2 个标题必须自然突出该曲自身对应的热梗关键词，让路人刷到秒懂立刻想点；严禁把其他无关歌曲的热梗张冠李戴套到本曲上！',
-        '4. 3 个标题风格错开：① 热梗/影视动漫出处吸睛型（无公认热梗则写人设/声线反差） ② 唯美画面/真实情绪共鸣型 ③ 简洁直球搜索友好型；真诚自然、不堆砌尴尬感叹号，更严禁按字面误读歌名胡乱附会无关意象（例如《咏春》是轻快春景国风歌，绝不是武打“咏春拳/拳影”）！',
-        '5. extraTags 输出 2~5 个适合 B 站搜索的精准中文标签（每个 2~10 字，不含 # 号），优先保留热梗词、原唱、曲风；',
+        '1. 3 个标题都必须以「【DeepSeek大肥鱼】」开头，必须包含《' + cleanTitle + '》，字数严格控制在 22~40 字之间（绝不超过 48 字，手机端一眼看完不截断）；',
+        '2. 【严禁 AI 营销号套话、编造热梗与穿帮词】：绝对禁止出现「DNA动了」「原版DNA」「瞳孔地震」「全网爆哭」「全网破防」「全网催泪」「直接破防」「直接泪崩」「懂的都哭了」「哭湿三包纸」「0幕动态」「0幕动画」「0幕」「第7幕突然/直接/光速/会呼吸/变装」等廉价套话，更严禁杜撰这首歌里根本没有的歌词或瞎编梗！',
+        '3. 若上面提供了「已知真实热梗/作品出处」，第 1 个和第 2 个标题必须自然突出该真实出处/热梗关键词，让路人刷到秒懂立刻想点；',
+        '4. 3 个标题风格错开：① 真实热梗/影视动漫出处或技术反差型 ② 克制诗意/情绪氛围型 ③ 简洁直球搜索友好型；真诚自然不尴尬，绝不按字面误读歌名！',
+        '5. extraTags 输出 2~5 个适合 B 站搜索的精准中文标签（每个 2~10 字，不含 # 号），优先保留真实热梗词、影视/动漫作品名、原唱、曲风；',
         '严格只输出 JSON：{"titles":["标题1","标题2","标题3"],"extraTags":["标签1","标签2"]}',
       ].filter(Boolean).join('\n');
 
@@ -1830,6 +1846,7 @@ export function buildBilibiliMetadata({
   memeTags = [],
   sceneCount = DEFAULTS.sceneCount,
   isBilingual = false,
+  isHighlight = false,
   audioQa = null,
   subtitleQa = null,
   vlmQa = null,
@@ -1893,10 +1910,12 @@ export function buildBilibiliMetadata({
   ].filter(Boolean))].slice(0, 10);
 
   const resolvedMemeOrigin = String(memeOrigin || preset?.memeOrigin || '').trim();
+  const verTag = isHighlight ? '高潮精剪版' : '完整版';
   const descLines = [
     original
-      ? `《${cleanTitle}》- 演唱：${singer}（DeepSeek 大肥鱼原创完整版）`
-      : `《${cleanTitle}》- 演唱：${singer}（DeepSeek 大肥鱼完整版翻唱${artist ? `，原唱：${artist}` : ''}）`,
+      ? `《${cleanTitle}》- 演唱：${singer}（DeepSeek 大肥鱼原创${verTag}）`
+      : `《${cleanTitle}》- 演唱：${singer}（DeepSeek 大肥鱼${verTag}翻唱${artist ? `，原唱：${artist}` : ''}）`,
+    ...(isHighlight ? ['⏱️ 本期为 1 分钟高潮精剪短 MV，直奔最抓耳副歌段落；想听整首完整版或点新歌欢迎评论区留言～'] : []),
     ...(resolvedMemeOrigin ? [`热梗关联：${resolvedMemeOrigin}`] : []),
     ...(reqList.length ? [`特别感谢评论区点歌：${reqList.map((n) => `@${String(n).replace(/^@+/, '')}`).join(' ')} ～`] : []),
     ...(bvid ? [`原曲参考：${bvid}`] : []),
@@ -1934,7 +1953,7 @@ export function buildBilibiliMetadata({
   const voteStr = votePool.map((s, i) => `${i + 1}.《${s}》`).join(' ');
   const firstComment = `这首《${cleanTitle}》从录唱、画 ${totalScenes} 幕${isDynamicMv ? '动画' : '绘本'}到剪辑全是大肥鱼自己跑完的，大家给这版打几分呀？觉得不错记得点个赞支持一下～下一首想听哪首可以直接扣数字投票：${voteStr}，或者直接评论区点别的歌，我都会一条条看的！`;
 
-  const dynamic = `DeepSeek 大肥鱼刚自己录完做好这首《${cleanTitle}》完整版 ${visualNoun} 发上来啦！戴上耳机听听看怎么样，欢迎评论区继续点下一首想听的歌～`;
+  const dynamic = `DeepSeek 大肥鱼刚自己录完做好这首《${cleanTitle}》${verTag} ${visualNoun} 发上来啦！戴上耳机听听看怎么样，欢迎评论区继续点下一首想听的歌～`;
 
   const finalCandidates = [...new Set([biliTitle, ...(Array.isArray(titleCandidates) ? titleCandidates : [])].filter(Boolean))].slice(0, 3);
 
@@ -1970,6 +1989,8 @@ export function buildBilibiliMetadata({
       mode,
       theme,
       durationSec,
+      isHighlight: Boolean(isHighlight),
+      length: isHighlight ? 'highlight' : 'full',
       sourceBvid: bvid,
       requestedBy: reqUser,
       isBilingual: Boolean(isBilingual),
@@ -2270,6 +2291,7 @@ export async function renderMusicVideo({
   cleanCinema = null,
   coverLayout = '',
   cleanupClips = true,
+  isHighlight = false,
   audioQa = null,
   subtitleQa = null,
   strictQa = false,
@@ -2819,6 +2841,8 @@ export async function renderMusicVideo({
         sceneCount: resolvedScenes.length || sceneCount,
         animatedSceneCount,
         isBilingual,
+        isHighlight,
+        durationSec,
         log,
       });
 
@@ -2846,6 +2870,7 @@ export async function renderMusicVideo({
         memeTags: smartTitlePack.extraTags,
         sceneCount: resolvedScenes.length || sceneCount,
         isBilingual,
+        isHighlight,
         audioQa,
         subtitleQa,
         vlmQa: vlmQaRes,
@@ -3000,7 +3025,14 @@ export async function produceMusicVideo({
     }
   }
 
-  const outMp4 = out || path.join(workDir, `${resolvedTitle.replace(/[^\w\u4e00-\u9fa5\-]+/g, '_')}-${resolvedTheme}.mp4`);
+  const isHighlightMode = /^(highlight|chorus|hook|short_mv|高潮|精剪|短版)$/i.test(String(length || '').trim());
+  const effectiveSceneCount = isHighlightMode && Number(sceneCount) === DEFAULTS.sceneCount
+    ? 6
+    : sceneCount;
+  const effectiveSpokenFraming = resolvedTheme === 'storybook'
+    ? (isHighlightMode && spokenFraming === null ? false : spokenFraming)
+    : false;
+  const outMp4 = out || path.join(workDir, `${resolvedTitle.replace(/[^\w\u4e00-\u9fa5\-]+/g, '_')}-${isHighlightMode ? 'highlight-' : ''}${resolvedTheme}.mp4`);
   const rendered = await renderMusicVideo({
     audio: singRes.file,
     lrc: singRes.lrcFile || '',
@@ -3009,7 +3041,7 @@ export async function produceMusicVideo({
     artist: artist || singRes.artist || '',
     cover,
     scenes,
-    sceneCount,
+    sceneCount: effectiveSceneCount,
     theme: resolvedTheme,
     spinPeriod,
     spectrum,
@@ -3029,14 +3061,15 @@ export async function produceMusicVideo({
     requestedBy,
     titleHook,
     coverHook,
-    introHook: Boolean(introHook && resolvedTheme === 'storybook'),
-    spokenFraming: resolvedTheme === 'storybook' ? spokenFraming : false,
+    introHook: Boolean(introHook && resolvedTheme === 'storybook' && !isHighlightMode),
+    spokenFraming: effectiveSpokenFraming,
     introTalk,
     outroTalk,
     videoMode,
     videoStyleMode,
     cleanCinema,
     coverLayout,
+    isHighlight: isHighlightMode,
     audioQa: singRes?.audioQa || null,
     subtitleQa: singRes?.subtitleQa || null,
     strictQa,

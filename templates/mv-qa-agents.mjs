@@ -404,7 +404,7 @@ export async function runAudioQaAgent({
     // 3) Omni 真耳实听抽检（qwen3-omni-flash input_audio）：从最终 MP4 拼接前/中/后 3×12s 实唱选段
     //    精准检测客观可验证听感翻车：违和男声说唱混入、怪叫破音电音炸裂、无声断唱、以及实唱歌词与 LRC 严重脱节！
     let omniListening = null;
-    if (dur >= 55 && readDashscopeKey()) {
+    if (dur >= 36 && readDashscopeKey()) {
       try {
         const effLrc = (renderedLrcPath && fs.existsSync(renderedLrcPath))
           ? renderedLrcPath
@@ -414,26 +414,29 @@ export async function runAudioQaAgent({
           ? parseLrcRows(fs.readFileSync(effLrc, 'utf8')).map((r) => ({ ...r, start: r.start + effShift, end: r.end + effShift }))
           : [];
 
-        const segLen = 12;
-        // 避开纯乐器间奏/尾奏：在目标分位附近挑选 12s 窗口内「有效歌词字数最多且句数>=2」的实唱密集窗口
+        const isShortCut = dur < 68;
+        const segLen = dur < 54 ? 10 : (isShortCut ? 9 : 12);
+        const minEdge = dur < 68 ? 2.0 : 6.0;
+        const minGap = isShortCut ? segLen + 1.5 : segLen + 3;
+        // 避开纯乐器间奏/尾奏：在目标分位附近挑选窗口内「有效歌词字数最多且句数>=2」的实唱密集窗口
         const scoreWindowDensity = (st) => {
-          const inWin = lrcRows.filter((r) => r.start >= st - 0.5 && r.start <= st + segLen - 1.5);
+          const inWin = lrcRows.filter((r) => r.start >= st - 0.5 && r.start <= st + segLen - 1.2);
           const chars = inWin.reduce((acc, r) => acc + normalizeTextForMatch(r.text).length, 0);
           return { count: inWin.length, chars };
         };
         const pickWinStart = (frac, fallbackSec, usedStarts = []) => {
-          if (lrcRows.length >= 6) {
+          if (lrcRows.length >= 4) {
             const centerIdx = Math.min(lrcRows.length - 1, Math.floor(lrcRows.length * frac));
             let bestStart = null;
             let bestScore = -1;
-            const radius = Math.max(4, Math.floor(lrcRows.length * 0.16));
+            const radius = Math.max(3, Math.floor(lrcRows.length * 0.18));
             for (let off = 0; off <= radius; off++) {
               for (const sign of (off === 0 ? [0] : [-1, 1])) {
                 const idx = centerIdx + sign * off;
                 if (idx < 0 || idx >= lrcRows.length) continue;
                 const cand = lrcRows[idx];
-                if (!cand || cand.start < 6 || cand.start > dur - segLen - 6) continue;
-                if (usedStarts.some((u) => Math.abs(u - cand.start) < segLen + 3)) continue;
+                if (!cand || cand.start < minEdge || cand.start > dur - segLen - minEdge) continue;
+                if (usedStarts.some((u) => Math.abs(u - cand.start) < minGap)) continue;
                 const d = scoreWindowDensity(cand.start);
                 // 优先选 >=2 句且字数密集的连续实唱窗口，避免踩进副歌后的纯吉他/钢琴间奏
                 const sc = (d.count >= 2 ? 100 : 0) + Math.min(60, d.chars) - off * 2.5;
@@ -445,21 +448,30 @@ export async function runAudioQaAgent({
             }
             if (bestStart !== null) return bestStart;
           }
-          return Number(Math.max(8, Math.min(dur - segLen - 6, fallbackSec)).toFixed(1));
+          return Number(Math.max(minEdge, Math.min(dur - segLen - minEdge, fallbackSec)).toFixed(1));
         };
         const segStarts = [];
-        segStarts.push(pickWinStart(0.16, dur * 0.16, segStarts));
-        segStarts.push(pickWinStart(0.46, dur * 0.46, segStarts));
-        segStarts.push(pickWinStart(0.76, dur * 0.76, segStarts));
+        if (dur < 54) {
+          segStarts.push(pickWinStart(0.18, dur * 0.18, segStarts));
+          segStarts.push(pickWinStart(0.62, dur * 0.62, segStarts));
+        } else {
+          segStarts.push(pickWinStart(0.16, dur * 0.16, segStarts));
+          segStarts.push(pickWinStart(0.46, dur * 0.46, segStarts));
+          segStarts.push(pickWinStart(0.76, dur * 0.76, segStarts));
+        }
         const stitchPath = path.join(tmpDir, 'qa_listen_stitch.mp3');
-        const filterStr = [
-          `[0:a]atrim=start=${segStarts[0]}:duration=${segLen},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=16000:channel_layouts=mono[a1]`,
-          `[0:a]atrim=start=${segStarts[1]}:duration=${segLen},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=16000:channel_layouts=mono[a2]`,
-          `[0:a]atrim=start=${segStarts[2]}:duration=${segLen},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=16000:channel_layouts=mono[a3]`,
-          'aevalsrc=0:c=mono:s=16000:d=0.45[g1]',
-          'aevalsrc=0:c=mono:s=16000:d=0.45[g2]',
-          '[a1][g1][a2][g2][a3]concat=n=5:v=0:a=1[out]',
-        ].join(';');
+        const filterParts = [];
+        const concatInputs = [];
+        segStarts.forEach((st, i) => {
+          filterParts.push(`[0:a]atrim=start=${st}:duration=${segLen},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=16000:channel_layouts=mono[a${i + 1}]`);
+          concatInputs.push(`[a${i + 1}]`);
+          if (i < segStarts.length - 1) {
+            filterParts.push(`aevalsrc=0:c=mono:s=16000:d=0.45[g${i + 1}]`);
+            concatInputs.push(`[g${i + 1}]`);
+          }
+        });
+        filterParts.push(`${concatInputs.join('')}concat=n=${concatInputs.length}:v=0:a=1[out]`);
+        const filterStr = filterParts.join(';');
         await execFileAsync('ffmpeg', [
           '-y', '-v', 'error', '-i', videoPath, '-vn',
           '-filter_complex', filterStr,
@@ -480,15 +492,15 @@ export async function runAudioQaAgent({
                 {
                   type: 'text',
                   text: [
-                    `你是二次元 AI 少女翻唱成片的「客观听感异常检测官」，正在审听《${songTitle || path.basename(videoPath)}》前/中/后三段各 12 秒的拼接抽样（中间有 0.45 秒静音隔开）。`,
+                    `你是二次元 AI 少女翻唱成片的「客观听感异常检测官」，正在审听《${songTitle || path.basename(videoPath)}》共 ${segStarts.length} 段各 ${segLen} 秒的拼接抽样（中间有 0.45 秒静音隔开）。`,
                     '第一步：逐段如实听写你实际听到的人声歌词内容（无声写 "[无人声]"，含糊听不清写 "[含糊]"，若听到粗犷男声说唱/英文Rap/喊麦/无意义怪叫请如实写出）。',
                     '第二步：仅针对以下 4 个「客观硬故障」给出布尔判定（注意：轻微 AI 合成音色/轻柔气息属于正常二次元翻唱特性，绝不要因为“像AI声线”而标 true！）：',
                     '1. hasDiscordantRapOrMaleVoice: 是否混入了违和的粗犷男声、生硬电音说唱/Rap、或突然变回原唱低沉男声？',
                     '2. hasSevereGlitchOrScream: 是否存在刺耳怪叫、无意义乱喊、严重电音破音/爆音撕裂、或严重鬼畜卡顿？',
-                    '3. hasSevereVocalDropout: 是否有整段 12 秒明显只有伴奏完全听不到人声唱歌（且不是正常间奏）？',
+                    `3. hasSevereVocalDropout: 是否有整段 ${segLen} 秒明显只有伴奏完全听不到人声唱歌（且不是正常间奏）？`,
                     '4. hasSevereOffKey: 是否出现大面积严重走音/明显升降八度变调导致旋律完全崩坏？',
                     '严格只输出一行合法 JSON（不要 markdown 代码块，不要填写示例假词）：',
-                    '{"heard":["<段1实听文字>","<段2实听文字>","<段3实听文字>"],"hasDiscordantRapOrMaleVoice":<true|false>,"hasSevereGlitchOrScream":<true|false>,"hasSevereVocalDropout":<true|false>,"hasSevereOffKey":<true|false>,"evidence":"<若任一项为true，用<=30字说明具体哪段听到了什么故障；全false则写正常>"}',
+                    `{"heard":[${segStarts.map((_, i) => `"<段${i + 1}实听文字>"`).join(',')}],"hasDiscordantRapOrMaleVoice":<true|false>,"hasSevereGlitchOrScream":<true|false>,"hasSevereVocalDropout":<true|false>,"hasSevereOffKey":<true|false>,"evidence":"<若任一项为true，用<=30字说明具体哪段听到了什么故障；全false则写正常>"}`,
                   ].join('\n'),
                 },
               ],
@@ -743,8 +755,8 @@ export async function runVisualQaAgent({
       blockers.push(`成片帧率偏低 (${info.video.fps} fps)`);
     }
 
-    // 覆盖全片每一幕（默认 12 幕各抽 1 帧，取每幕前中段 35% 处避开转场淡入与末尾运镜漂移，彻底杜绝漏检单幕！）
-    const targetFrameCount = Math.max(8, Math.min(12, Number(sceneCount) || 12));
+    // 覆盖全片每一幕（12 幕完整版抽 12 帧，6 幕高潮精剪短 MV 抽 6 帧，取每幕前中段 35% 处避开转场淡入与末尾运镜漂移，彻底杜绝漏检单幕！）
+    const targetFrameCount = Math.max(4, Math.min(12, Number(sceneCount) || 12));
     const sampleTimes = Array.from({ length: targetFrameCount }, (_, i) => {
       const frac = i === 0
         ? Math.max(0.05, 0.35 / targetFrameCount)

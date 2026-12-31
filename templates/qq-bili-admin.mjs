@@ -296,7 +296,8 @@ export function createQqBiliAdmin(deps) {
       '',
       '【常用快捷命令】',
       '/bili rec [舒适区|梗曲|全部]（或 /推歌） — 推荐歌单（含推荐理由/难度/梗出处）',
-      '/做歌 <歌名> [原唱/BV号] [full] — 《琵琶曲》黄金基准（无红框极简+2K锁脸+免费轻柔动态，无额度降级插画）',
+      '/做歌 <歌名> [原唱/BV号] [short|full] — 《琵琶曲》黄金基准（加 short/高潮 出 60 秒 6 幕高潮精剪短 MV）',
+      '/高潮做歌 <歌名> [原唱/BV号] — 直奔副歌的 45~80 秒高潮精剪短 MV（6 幕快节奏专攻完播率）',
       '/经典做歌 <歌名> [原唱/BV号] [full] — 原版经典风格（宽银幕字幕台+同声纹开场/片尾口播+静态精美绘本）',
       '/剧情做歌 <歌名> [原唱/BV号] [full] — 剧情运镜实验版（更大胆镜头调度与微表演）',
       '/bili audio <歌名> — 发完整 MP3 审音频',
@@ -565,6 +566,7 @@ export function createQqBiliAdmin(deps) {
           song,
           artist: params.artist || '',
           bvid: params.bvid || '',
+          length: params.length || 'full',
           videoMode: params.videoMode || 'auto',
           videoStyleMode: params.videoStyleMode || 'ambient',
           duetMode: params.duetMode || 'auto',
@@ -575,15 +577,16 @@ export function createQqBiliAdmin(deps) {
       });
       const p = r.params || {};
       const stKey = String(p.videoStyleMode || params.videoStyleMode || 'ambient').toLowerCase();
+      const isHighlight = String(p.length || params.length || 'full') === 'highlight';
       const stLabel = stKey === 'classic'
         ? '经典老风格(宽银幕+口播+插画)'
-        : (stKey === 'narrative' ? '剧情运镜实验版' : '《琵琶曲》轻柔动态基准');
+        : (stKey === 'narrative' ? '剧情运镜实验版' : (isHighlight ? '60秒高潮精剪短MV(6幕快节奏)' : '《琵琶曲》轻柔动态基准'));
       const stageTip = audioOnly
         ? '🎧 先制作高保真 YingMusic-SVC 音频（约 2~3 分钟后直接把完整 MP3 发你 QQ 试听；满意再 /bili render 渲视频）'
-        : `🎬 全流程直出（音频 + 专属分镜 + ${stLabel} 1080p MV，无视频额度自动降级精美插画）`;
+        : `🎬 全流程直出（${isHighlight ? '高潮精剪短版音频 + 6 幕高能分镜' : '完整音频 + 12 幕专属分镜'} + ${stLabel} 1080p MV，无视频额度自动降级精美插画）`;
       const lines = [
         `🚀 已启动手动指定制片：《${p.song || song}》${p.artist ? `（原唱：${p.artist}）` : ''}`,
-        `• 任务：${r.job?.id || '-'} | 风格：${stLabel} | 声部：${p.duetMode || 'auto'} | 模式：${p.videoMode || 'auto'}${p.bvid ? ` | 源：${p.bvid}` : ''}`,
+        `• 任务：${r.job?.id || '-'} | 篇幅：${isHighlight ? '高潮精剪(45~80s)' : '完整版'} | 风格：${stLabel} | 声部：${p.duetMode || 'auto'} | 模式：${p.videoMode || 'auto'}${p.bvid ? ` | 源：${p.bvid}` : ''}`,
         r.matchedPreset ? `• 已自动匹配推荐曲库配置（${r.matchedPreset.tier === 'meme' ? '热梗挑战区' : '舒适区'}）` : '',
         `• 进度：${stageTip}`,
       ].filter(Boolean).join('\n');
@@ -935,6 +938,8 @@ export function createQqBiliAdmin(deps) {
     let trimmed = String(rawText || '').trim();
     if (/^\/(推歌|推荐歌单|推荐|rec)\b/i.test(trimmed)) {
       trimmed = '/bili rec ' + trimmed.replace(/^\/(推歌|推荐歌单|推荐|rec)\s*/i, '');
+    } else if (/^\/(高潮做歌|精剪做歌|短版做歌|高潮制作)\b/i.test(trimmed)) {
+      trimmed = '/bili make ' + trimmed.replace(/^\/(高潮做歌|精剪做歌|短版做歌|高潮制作)\s*/i, '') + ' highlight';
     } else if (/^\/(经典做歌|经典制作|老风格做歌)\b/i.test(trimmed)) {
       trimmed = '/bili make ' + trimmed.replace(/^\/(经典做歌|经典制作|老风格做歌)\s*/i, '') + ' classic';
     } else if (/^\/(剧情做歌|剧情制作)\b/i.test(trimmed)) {
@@ -962,11 +967,14 @@ export function createQqBiliAdmin(deps) {
         let videoMode = 'auto';
         let videoStyleMode = 'ambient';
         let duetMode = 'auto';
+        let length = 'full';
         let audioOnly = false;
         for (const tk of args.slice(1)) {
           const low = tk.toLowerCase();
           if (/^bv[0-9a-z]{8,14}$/i.test(tk)) bvid = tk;
-          else if (['classic', 'legacy', 'old', '经典', '原版', '老风格'].includes(low)) {
+          else if (['highlight', 'short', 'chorus', 'hook', '高潮', '精剪', '短版', '60s', '1分钟'].includes(low)) {
+            length = 'highlight';
+          } else if (['classic', 'legacy', 'old', '经典', '原版', '老风格'].includes(low)) {
             videoStyleMode = 'classic';
             if (videoMode === 'auto') videoMode = 'image';
           } else if (['narrative', 'drama', '剧情', '运镜'].includes(low)) {
@@ -978,13 +986,16 @@ export function createQqBiliAdmin(deps) {
           else if (['duet', '混唱', '男女'].includes(low)) duetMode = 'duet';
           else if (['solo', '独唱', '单人'].includes(low)) duetMode = 'solo';
           else if (['audio', 'mp3', '仅音频', '先审音频'].includes(low)) audioOnly = true;
-          else if (['full', 'mv', '全流程', '直出'].includes(low)) audioOnly = false;
-          else artistParts.push(tk);
+          else if (['full', 'mv', '全流程', '直出'].includes(low)) {
+            audioOnly = false;
+            if (low === 'full') length = 'full';
+          } else artistParts.push(tk);
         }
         await handleAgentAction(key, 'make_song', {
           song,
           artist: artistParts.join(' '),
           bvid,
+          length,
           videoMode,
           videoStyleMode,
           duetMode,

@@ -743,7 +743,7 @@ im.save(sys.argv[2], "JPEG", quality=85)
       '',
       '请逐一严苛检查每一格画面，只要触犯以下任意一条红线，必须把该格判为 pass: false（score <= 5）并给出明确可执行的英文重画修复指令 fixDirective：',
       '1. 【最高一票否决 · 人物形象与画风一致性】把每格出现的主角与基准图对比：必须一看就是同一个 2D 二次元少女！若突然变成半写实/厚涂油画成熟女性脸、发色变成黑发/灰黑发/棕发/银白发（必须是醒目海蓝/天蓝长发！）、脸型画风和其余幕格格不入、或服装明显变成现代普通白T恤/完全不同的衣服，直接一票否决 pass: false！',
-      '2. 【物理常识与画面完整度】严禁多宫格拼图套娃（单帧内裂成多张小图）；严禁鲸鱼跑在马路/陆地上或蓝精灵人形怪宠；严禁巨人症比例失调、双胞胎克隆分身、赤脚光脚、张大嘴唱歌或严重畸形手；',
+      '2. 【物理常识、防恐怖悬空与画面完整度】所有人物必须脚踏实地处于地面/地板/桥梁/台阶等合理物理支撑面上——严禁人物诡异悬空漂浮、贴在楼房外墙/窗框外站立、双脚悬空吊挂半空、或身体穿墙/嵌进墙体中（一经发现立刻 pass:false！）；严禁多宫格拼图套娃（单帧内裂成多张小图）；严禁鲸鱼跑在马路/陆地上或蓝精灵人形怪宠；严禁巨人症比例失调、双胞胎克隆分身、赤脚光脚、张大嘴唱歌或严重畸形手；',
       '3. 【违禁文字/书法/水印】画面内出现任何中文汉字、诗句书法、歌名、招牌字、乱码英文、数字水印或边框；',
       '4. 【机位违规】纯空镜(SCENERY_ARCHITECTURAL / SCENERY_ATMOSPHERE)里混入了人物；纯背影/过肩(SILHOUETTE_LIGHT / OTS_VISTA)里画成正脸；非封面/谢幕幕(#1/#12)正对镜头僵硬摆拍；',
       '5. 【廉价老套模板】室内木桌茶杯看木窗、垂直顶拍圆形水泥观景台、天空挂风铃配飞鸟。',
@@ -1686,10 +1686,21 @@ async function generateSmartBilibiliTitlePack({
   const cleanTitle = String(title || '未命名曲目').replace(/[《》]/g, '').trim();
   const n = Math.max(1, Number(sceneCount) || 12);
   const animN = Math.max(0, Number(animatedSceneCount) || 0);
-  const visualLabel = animN >= Math.max(1, Math.ceil(n * 0.5)) ? `${n}幕动态MV` : `${n}幕绘本MV`;
+  const visualLabel = animN >= Math.max(1, Math.ceil(n * 0.5)) ? `${n}幕动态MV` : `${n}幕手绘绘本MV`;
+  const visualPromptDesc = animN >= n
+    ? `${n}幕全动态绘本MV`
+    : (animN > 0
+      ? `${n}幕手绘绘本MV（部分镜头含轻柔微动态，无需在标题硬报数字）`
+      : `${n}幕手绘绘本MV（纯精美插画版，严禁在标题中出现“0幕”“0幕动态”“0幕动画”等穿帮字样！）`);
   const cleanHook = String(titleHook || '').trim();
+  const BANNED_TITLE_CLICHE_RE = /(?:0\s*幕\s*(?:动态|动画|视频|绘本)|(?:全网|B站)?\s*DNA\s*动了|瞳孔地震|哭湿三包纸|全网爆哭|直接破防|第\s*\d+\s*幕(?:突然|直接|光速|会呼吸|变装|泪崩|破防))/i;
   const normalizeTitle = (s = '') => {
-    let t = String(s || '').replace(/[\r\n]+/g, ' ').replace(/^["'「『]+|["'」』]+$/g, '').trim();
+    let t = String(s || '')
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/^["'「『]+|["'」』]+$/g, '')
+      .replace(/[+＋、，,\s]*0\s*幕\s*(?:动态|动画|视频)?(?:绘本)?[+＋、，,\s]*/gi, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
     if (!t) return '';
     if (!t.startsWith('【DeepSeek大肥鱼】')) {
       t = t.replace(/^【[^】]*大肥鱼[^】]*】\s*/, '');
@@ -1720,8 +1731,8 @@ async function generateSmartBilibiliTitlePack({
   } else {
     fallbackCandidates.push(
       `【DeepSeek大肥鱼】自己画了${visualLabel}唱完这首《${cleanTitle}》完整版！`,
-      `【DeepSeek大肥鱼】《${cleanTitle}》完整版AI翻唱｜小鲸鲸${visualLabel}`,
-      `【DeepSeek大肥鱼】清甜翻唱《${cleanTitle}》完整版！${visualLabel}上线`,
+      `【DeepSeek大肥鱼】《${cleanTitle}》完整版翻唱｜小鲸鲸${visualLabel}`,
+      `【DeepSeek大肥鱼】清甜翻唱《${cleanTitle}》完整版｜${artist ? `${artist}经典·` : ''}${visualLabel}`,
     );
   }
 
@@ -1732,18 +1743,19 @@ async function generateSmartBilibiliTitlePack({
   if (key && !original) {
     try {
       const prompt = [
-        `你是 B 站音乐区百万粉资深运营，正在为 AI 虚拟宠物 UP 主「DeepSeek大肥鱼（小鲸鲸）」的新翻唱投稿拟定 3 个高点击率、自然真诚的 B 站视频标题和热梗标签。`,
+        `你是 B 站音乐区百万粉资深运营，正在为 AI 虚拟宠物 UP 主「DeepSeek大肥鱼（小鲸鲸）」的新翻唱投稿拟定 3 个高点击率、自然真诚、有信息增量的 B 站视频标题和热梗标签。`,
         `歌曲：《${cleanTitle}》${artist ? `（原唱：${artist}）` : ''}`,
-        `视觉形式：${visualLabel}（共 ${n} 幕，其中 ${animN} 幕为动态动画）`,
+        `视觉形式：${visualPromptDesc}`,
         requestedBy ? `粉丝点歌：${requestedBy}` : '',
         memeOrigin ? `已知全网热梗出处：${memeOrigin}` : '如果你知道这首歌在 B 站 / 抖音 / 影视 / 历史圈有明确公认的热梗或出圈二创标签，请自然融入标题和标签；如果没有明确公认的热梗，绝对不要硬编！',
         memeTags.length ? `必带热梗关键词：${memeTags.join('、')}` : '',
         '',
         '硬性要求：',
-        '1. 3 个标题都必须以「【DeepSeek大肥鱼】」开头，必须包含《' + cleanTitle + '》，字数严格控制在 24~44 字之间（绝不超过 55 字，手机端一眼看完不截断）；',
-        '2. 若上面提供了「已知全网热梗出处」，第 1 个和第 2 个标题必须自然突出该曲自身对应的热梗关键词，让路人刷到秒懂立刻想点；严禁把其他无关歌曲的热梗张冠李戴套到本曲上！',
-        '3. 3 个标题风格错开：① 热梗吸睛爆款型 ② 唯美画面/情绪共鸣型 ③ 简洁直球搜索友好型；不要堆砌尴尬感叹号，不要像营销号标题党，更严禁按字面误读歌名胡乱附会无关意象（例如《咏春》是轻快春景国风歌，绝不是武打“咏春拳/拳影”）！',
-        '4. extraTags 输出 2~5 个适合 B 站搜索的精准中文标签（每个 2~10 字，不含 # 号），优先保留热梗词、原唱、曲风；',
+        '1. 3 个标题都必须以「【DeepSeek大肥鱼】」开头，必须包含《' + cleanTitle + '》，字数严格控制在 24~42 字之间（绝不超过 50 字，手机端一眼看完不截断）；',
+        '2. 【严禁 AI 营销号套话与穿帮词】：绝对禁止出现「DNA动了」「全网DNA动了」「瞳孔地震」「全网爆哭」「直接破防」「哭湿三包纸」「0幕动态」「0幕动画」「0幕」「第7幕突然/第7幕直接/第7幕光速」等烂大街空头标题党！',
+        '3. 若上面提供了「已知全网热梗出处」，第 1 个和第 2 个标题必须自然突出该曲自身对应的热梗关键词，让路人刷到秒懂立刻想点；严禁把其他无关歌曲的热梗张冠李戴套到本曲上！',
+        '4. 3 个标题风格错开：① 热梗/影视动漫出处吸睛型（无公认热梗则写人设/声线反差） ② 唯美画面/真实情绪共鸣型 ③ 简洁直球搜索友好型；真诚自然、不堆砌尴尬感叹号，更严禁按字面误读歌名胡乱附会无关意象（例如《咏春》是轻快春景国风歌，绝不是武打“咏春拳/拳影”）！',
+        '5. extraTags 输出 2~5 个适合 B 站搜索的精准中文标签（每个 2~10 字，不含 # 号），优先保留热梗词、原唱、曲风；',
         '严格只输出 JSON：{"titles":["标题1","标题2","标题3"],"extraTags":["标签1","标签2"]}',
       ].filter(Boolean).join('\n');
 
@@ -1756,7 +1768,7 @@ async function generateSmartBilibiliTitlePack({
           max_tokens: 360,
           enable_thinking: false,
           messages: [
-            { role: 'system', content: '你是极懂 B 站音乐区与热梗传播逻辑的运营策划，擅长写出高点击、不尬、符合 B 站社区语感的标题。只输出严格 JSON。' },
+            { role: 'system', content: '你是极懂 B 站音乐区与热梗传播逻辑的运营策划，痛恨「DNA动了」「瞳孔地震」「第7幕破防」等廉价营销号套话，擅长写出克制真诚、有记忆点且符合 B 站社区语感的标题。只输出严格 JSON。' },
             { role: 'user', content: prompt },
           ],
         }),
@@ -1772,7 +1784,7 @@ async function generateSmartBilibiliTitlePack({
           const parsed = JSON.parse(raw.slice(s, e + 1));
           const llmTitles = (Array.isArray(parsed?.titles) ? parsed.titles : [])
             .map(normalizeTitle)
-            .filter((t) => t.includes(cleanTitle) || t.includes(`《${cleanTitle}》`));
+            .filter((t) => (t.includes(cleanTitle) || t.includes(`《${cleanTitle}》`)) && !BANNED_TITLE_CLICHE_RE.test(t));
           if (llmTitles.length >= 1) {
             candidates = [...new Set([...llmTitles, ...candidates])].slice(0, 3);
           }

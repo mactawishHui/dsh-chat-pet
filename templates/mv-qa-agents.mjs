@@ -743,9 +743,16 @@ export async function runVisualQaAgent({
       blockers.push(`成片帧率偏低 (${info.video.fps} fps)`);
     }
 
-    // 均匀抽取最终 MP4 的 8 个代表性时刻帧（跳过开头 3s 淡入与结尾 4s 淡出）
-    const ratios = [0.09, 0.21, 0.33, 0.45, 0.57, 0.69, 0.81, 0.91];
-    const sampleTimes = ratios.map((r) => Number(Math.max(3.0, Math.min(Math.max(4.0, dur - 4.0), dur * r)).toFixed(1)));
+    // 覆盖全片每一幕（默认 12 幕各抽 1 帧，取每幕前中段 35% 处避开转场淡入与末尾运镜漂移，彻底杜绝漏检单幕！）
+    const targetFrameCount = Math.max(8, Math.min(12, Number(sceneCount) || 12));
+    const sampleTimes = Array.from({ length: targetFrameCount }, (_, i) => {
+      const frac = i === 0
+        ? Math.max(0.05, 0.35 / targetFrameCount)
+        : (i === targetFrameCount - 1
+          ? Math.min(0.95, (i + 0.45) / targetFrameCount)
+          : (i + 0.35) / targetFrameCount);
+      return Number(Math.max(3.0, Math.min(Math.max(4.0, dur - 4.0), dur * frac)).toFixed(1));
+    });
     const framePaths = [];
     for (let i = 0; i < sampleTimes.length; i++) {
       const fp = path.join(tmpDir, `f_${i + 1}.jpg`);
@@ -764,8 +771,8 @@ export async function runVisualQaAgent({
       } catch {}
     }
 
-    if (framePaths.length < 4) {
-      blockers.push(`最终 MP4 抽帧失败 (仅抽出 ${framePaths.length}/8 帧)`);
+    if (framePaths.length < Math.min(6, Math.ceil(targetFrameCount * 0.5))) {
+      blockers.push(`最终 MP4 抽帧失败 (仅抽出 ${framePaths.length}/${targetFrameCount} 帧)`);
       return {
         agent: 'visual',
         label: '画面检查Agent',
@@ -882,9 +889,9 @@ print(json.dumps({
     if (blownFrames.length >= 2) {
       blockers.push(`成片存在多处过曝白屏 (帧 #${blownFrames.join(', #')})`);
     }
-    if (dupPairs.length >= 5) {
+    if (dupPairs.length >= Math.max(6, Math.round(framePaths.length * 0.65))) {
       blockers.push(`成片画面高度冻结或严重重复 (${dupPairs.length} 组几乎完全雷同)`);
-    } else if (dupPairs.length >= 3) {
+    } else if (dupPairs.length >= Math.max(4, Math.round(framePaths.length * 0.4))) {
       warnings.push(`部分抽帧画面重复度偏高 (${dupPairs.length} 组相似)`);
     }
 
@@ -892,7 +899,8 @@ print(json.dumps({
       blockers.push(`上游分镜 VLM 质检已不通过 (${upstreamVlmQa.passedCount ?? 0}/${upstreamVlmQa.totalAudited ?? 0})`);
     }
 
-    // 呼叫多模态 VLM 审片官直接审查「成片 8 帧长卷 + 封面 + 标准主角基准图」
+    // 呼叫多模态 VLM 审片官直接审查「成片全 12 幕长卷 + 封面 + 标准主角基准图」
+    const frameN = framePaths.length;
     const msgContent = [];
     let imgCursor = 1;
     const imgRoles = [];
@@ -906,9 +914,10 @@ print(json.dumps({
     }
     if (fs.existsSync(sheetPath)) {
       msgContent.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${fs.readFileSync(sheetPath).toString('base64')}` } });
-      imgRoles.push(`第${imgCursor++}张图：【最终渲染 MP4 均匀抽取的 8 帧成片长卷（#1~#8 含时间戳与烧录字幕）】`);
+      imgRoles.push(`第${imgCursor++}张图：【最终渲染 MP4 覆盖全部 ${frameN} 幕抽取的长卷（#1~#${frameN} 含时间戳与烧录字幕）】`);
     }
 
+    const frameNoteSchema = framePaths.map((f) => `"#${f.idx}<简述>"`).join(',');
     const vlmPrompt = [
       `你是 B 站精品动画 MV 终审视觉质检 Agent（Visual QA Inspector），正在对《${songTitle || path.basename(videoPath)}》的最终成片做上线前最后一关严格把关。`,
       ...imgRoles,
@@ -916,14 +925,14 @@ print(json.dumps({
       artBible?.outfit ? `本片设定服装：${artBible.outfit}` : '',
       '',
       '请以“宁缺毋滥、严防次品发到 B 站”的标准逐项核查：',
-      '1. 【人物形象一致性与 Seedance 动画防崩坏】：有主角出镜的帧里，主角是否明显是同一位海蓝/天蓝长发二次元少女？若出现以下严重问题必须给 pass:false 且写入 criticalDefects：融脸/五官错位、诡异张大嘴唱歌、多手臂/严重畸形手、画风突然裂变成写实油画或黑发/棕发路人。',
-      '2. 【画面多样性与构图审美】：8 帧是否有丰富的景别与场景推进？若 4 帧以上几乎是同一个视角同一张脸复制粘贴反复出现，必须写进 criticalDefects。',
-      '3. 【物理常识与违禁红线】：严禁鲸鱼跑在马路/陆地上、蓝精灵人形怪宠、双胞胎克隆分身、赤脚擦边、多宫格套娃裂图、画面内混入乱码英文/违禁红框贴纸/花屏黑屏。',
+      '1. 【人物形象一致性与 Seedance 动画防崩坏】：有主角出镜的帧里，主角是否明显是同一位海蓝/天蓝长发二次元少女？若出现以下严重问题必须给 pass:false 且写入 criticalDefects 与 badFrames：融脸/无脸/五官错位、诡异张大嘴唱歌、多手臂/严重畸形手、画风突然裂变成写实油画或黑发/棕发路人。',
+      `2. 【画面多样性与构图审美】：这 ${frameN} 帧是否有丰富的景别与场景推进？若 5 帧以上几乎是同一个视角同一张脸复制粘贴反复出现，必须写进 criticalDefects。`,
+      '3. 【物理常识与防恐怖悬空/穿墙红线（最高优先级一票否决！）】：有主角或人物出现的每一帧，必须检查站位是否符合重力与建筑物理——严禁人物诡异悬空漂浮、贴在楼房外墙/高楼窗框外站立、双脚悬空吊挂在窗沿/半空、或身体穿墙/嵌进墙体中（如纸片人贴外墙般吓人的构图一经发现必须立刻 pass:false、写入 criticalDefects 并把对应帧号列入 badFrames！）；同时严禁鲸鱼跑在马路/陆地上、蓝精灵人形怪宠、双胞胎克隆分身、赤脚擦边、多宫格套娃裂图、画面内混入乱码英文/违禁红框贴纸/花屏黑屏。',
       '4. 【封面与成片字幕排版】：封面是否干净高级（无红框/无杂乱大段副标题贴纸/无文字裁切），成片底部字幕是否清晰美观无乱码方块(□□□)无遮挡人脸。',
       '',
-      '注意：不要因为正常二次元风格微调、远景/空镜/背影帧没有正脸而误杀！只对肉眼可见的真实缺陷扣分或否决。请先如实逐帧描述你在 #1~#8 和封面上实际看到了什么（frameNotes、coverNote），再基于证据独立给出真实分数（绝不要套用固定数字！），若有不合格帧请务必把编号写入 badFrames、封面不合格标 badCover:true，并写明可执行的 fixDirective 供 AutoResearch 自动定点修复。',
+      `注意：不要因为正常二次元风格微调、远景/空镜/背影帧没有正脸而误杀！只对肉眼可见的真实缺陷扣分或否决。请先如实逐帧描述你在 #1~#${frameN} 和封面上实际看到了什么（frameNotes、coverNote），再基于证据独立给出真实分数（绝不要套用固定数字！），若有不合格帧请务必把编号写入 badFrames、封面不合格标 badCover:true，并写明可执行的 fixDirective 供 AutoResearch 自动定点修复。`,
       '严格只输出一行合法 JSON（不要 markdown 代码块或多余文字）：',
-      '{"frameNotes":["#1<简述>","#2<简述>","#3<简述>","#4<简述>","#5<简述>","#6<简述>","#7<简述>","#8<简述>"],"coverNote":"<封面简述>","badFrames":[],"badCover":<true|false>,"isAnimationDefect":<true|false>,"fixDirective":"<无缺陷留空，有缺陷写英文或中文修复指令>","characterConsistency":<0-10>,"sceneVariety":<0-10>,"coverQuality":<0-10>,"criticalDefects":[],"warnings":[],"score":<0.0-10.0>,"pass":<true|false>,"comment":"<一句话客观视觉审片结论(<=40字)>"}',
+      `{"frameNotes":[${frameNoteSchema}],"coverNote":"<封面简述>","badFrames":[],"badCover":<true|false>,"isAnimationDefect":<true|false>,"fixDirective":"<无缺陷留空，有缺陷写英文或中文修复指令>","characterConsistency":<0-10>,"sceneVariety":<0-10>,"coverQuality":<0-10>,"criticalDefects":[],"warnings":[],"score":<0.0-10.0>,"pass":<true|false>,"comment":"<一句话客观视觉审片结论(<=40字)>"}`,
     ].filter(Boolean).join('\n');
 
     msgContent.push({ type: 'text', text: vlmPrompt });
@@ -939,9 +948,9 @@ print(json.dumps({
 
     const vlmRes = await callDashscopeJson({
       model: 'qwen3-omni-flash',
-      maxTokens: 860,
+      maxTokens: 1150,
       temperature: 0.1,
-      timeoutMs: 55000,
+      timeoutMs: 65000,
       messages: [{ role: 'user', content: msgContent }],
     });
 

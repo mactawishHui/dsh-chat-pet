@@ -829,7 +829,7 @@ def detect_phrases(y, sr, hop_ms=20, min_gap_ms=160, thresh_ratio=0.11):
     return phrases, rms_smooth, hop_ms
 
 
-def find_phrase_locked_window(vocal, sr, min_dur=22.0, target_dur=40.0, max_dur=44.5, mid_raw=None, side_raw=None):
+def find_phrase_locked_window(vocal, sr, min_dur=22.0, target_dur=40.0, max_dur=44.5, mid_raw=None, side_raw=None, max_internal_gap=0.0):
     """
     在 Demucs 分离出的纯净人声轨上做 10ms 级「按完整乐句锁边」裁剪定位：
       - 自动跳过开头 MV 电影对白/读白碎片（后面紧跟 >=4.5s 超长纯伴奏空档的短段）；
@@ -910,6 +910,15 @@ def find_phrase_locked_window(vocal, sr, min_dur=22.0, target_dur=40.0, max_dur=
     p_hnrs = [q[0] for q in p_quals]
     p_jumps = [q[1] for q in p_quals]
     p_sides = [q[2] for q in p_quals]
+    p_rms = []
+    for ps_t, pe_t in phrases:
+        s0 = max(0, int(ps_t * sr))
+        s1 = min(len(vocal), int(pe_t * sr))
+        if s1 > s0 + 40:
+            p_rms.append(float(np.sqrt(np.mean(vocal[s0:s1] ** 2) + 1e-12)))
+        else:
+            p_rms.append(0.0)
+    song_rms_p75 = float(np.percentile([r for r in p_rms if r > 1e-5], 75)) if any(r > 1e-5 for r in p_rms) else 1.0
     # 基线独唱立体声宽度（用于识别副歌突然切进多人大合唱/宽声场喊麦的跳变！）
     solo_side_base = float(np.percentile(p_sides[:max(2, len(p_sides) // 2)], 40)) if p_sides else 0.0
 
@@ -919,6 +928,135 @@ def find_phrase_locked_window(vocal, sr, min_dur=22.0, target_dur=40.0, max_dur=
         # 立体声宽度相对前面独唱段暴涨 (>2.4x 且绝对值 >0.22)，典型多人合唱/双声部重唱特征
         chorus_spike = (p_sides[idx_p] > max(0.24, solo_side_base * 2.4))
         return hnr_bad or jump_bad or chorus_spike
+
+    def compute_bounds(s_idx, k_idx, max_lead=0.95):
+        ps0_l = phrases[s_idx][0]
+        prev_e = phrases[s_idx - 1][1] if s_idx > 0 else 0.0
+        gb = max(0.0, ps0_l - prev_e)
+        if s_idx == 0:
+            lp = min(max_lead, gb)
+        else:
+            lp = min(max_lead, max(0.18, gb * 0.50))
+            if ps0_l - lp < prev_e + 0.18:
+                lp = max(0.05, ps0_l - (prev_e + 0.18))
+        ts = max(0.0, ps0_l - lp)
+
+        pe_k = phrases[k_idx][1]
+        ns = phrases[k_idx + 1][0] if k_idx + 1 < len(phrases) else total_dur
+        ga = max(0.0, ns - pe_k)
+        tp = min(1.05, max(0.16, ga * 0.55))
+        if k_idx + 1 < len(phrases):
+            max_se = ns - 0.16
+            te = min(pe_k + tp, max_se)
+            if te <= pe_k + 0.03:
+                return None
+        else:
+            te = min(total_dur, pe_k + 1.00)
+        return ts, te, gb, ga
+
+    # ── 高潮精剪零空档模式（max_internal_gap > 0）：按大间奏切成连续人声岛，严禁跨岛包含无人声间奏！──
+    if max_internal_gap and max_internal_gap > 0.5:
+        islands = []
+        isl_start = 0
+        for idx_p in range(len(phrases) - 1):
+            gap_i = phrases[idx_p + 1][0] - phrases[idx_p][1]
+            if gap_i > max_internal_gap:
+                islands.append((isl_start, idx_p))
+                isl_start = idx_p + 1
+        islands.append((isl_start, len(phrases) - 1))
+
+        # 过滤掉纯碎片短岛 (< 5s)，保留所有完整连续唱段岛
+        valid_islands = []
+        for a, b in islands:
+            span = phrases[b][1] - phrases[a][0]
+            if span >= 5.0 and (b - a + 1) >= 2:
+                valid_islands.append((a, b, span))
+        if not valid_islands:
+            valid_islands = [(a, b, phrases[b][1] - phrases[a][0]) for a, b in islands]
+
+        # 若整首歌最长连续无间奏唱段短于 min_dur（例如电音/国风副歌本身只有 20~28s 紧接长间奏），
+        # 自动放宽最短阈值到 16s，宁可输出 22~38s 全程高能无冷场纯副歌，也绝不把 10~20s 无人声间奏塞进中间！
+        longest_isl = max((x[2] for x in valid_islands), default=0.0)
+        eff_min = min_dur if longest_isl >= min_dur else max(15.0, min(min_dur, longest_isl * 0.85))
+
+        best_cand = None
+        best_score = -1e9
+        for isl_a, isl_b, _ in valid_islands:
+            for s_idx in range(isl_a, isl_b + 1):
+                if (phrases[s_idx][1] - phrases[s_idx][0]) < 0.35:
+                    continue
+                if s_idx == 0 and len(phrases) >= 2 and phrases[0][0] < 0.15 and s_idx < isl_b:
+                    continue
+                for k_idx in range(s_idx, isl_b + 1):
+                    bnds = compute_bounds(s_idx, k_idx, max_lead=0.55)
+                    if bnds is None:
+                        continue
+                    ts, te, gb, ga = bnds
+                    dur_k = te - ts
+                    if dur_k < eff_min or dur_k > max_dur:
+                        continue
+
+                    # 内部最大人声停顿 & 人声有效占比（同一岛内已保证 <= max_internal_gap）
+                    in_gaps = [max(0.0, phrases[j + 1][0] - phrases[j][1]) for j in range(s_idx, k_idx)]
+                    max_ig = max(in_gaps) if in_gaps else 0.0
+                    active_v = sum(max(0.0, phrases[j][1] - phrases[j][0]) for j in range(s_idx, k_idx + 1))
+                    v_ratio = active_v / max(1.0, dur_k)
+
+                    # 段落起止自然度：优先落在连续岛开头/大停顿之后开唱，并在岛尾/大停顿前干净收束
+                    start_bonus = 30.0 if (s_idx == isl_a or gb >= 1.2) else (12.0 if gb >= 0.55 else -8.0)
+                    end_bonus = 38.0 if (k_idx == isl_b or ga >= 1.4) else (18.0 if ga >= 0.75 else -10.0)
+                    # 高潮爆发力加分：能量高于全曲 P75 且位于歌曲 20%~88% 副歌黄金区
+                    seg_rms = float(np.median(p_rms[s_idx:k_idx + 1]))
+                    energy_ratio = seg_rms / max(1e-6, song_rms_p75)
+                    chorus_energy_bonus = min(34.0, energy_ratio * 26.0)
+                    pos_frac = ts / max(1.0, total_dur)
+                    chorus_pos_bonus = 24.0 if (0.18 <= pos_frac <= 0.85) else (10.0 if pos_frac < 0.18 else 6.0)
+                    # 人声饱满度加分 + 内部微停顿惩罚
+                    density_bonus = (v_ratio - 0.55) * 65.0 - max(0.0, max_ig - 2.6) * 8.0
+                    # 时长贴合目标（30~65s 黄金短 MV 区间）
+                    dur_penalty = abs(dur_k - target_dur) * 0.65
+                    # 偶数/4句乐段结构 + 反混沌惩罚
+                    kept_k = k_idx - s_idx + 1
+                    stanza_bonus = 14.0 if (kept_k >= 4 and kept_k % 4 == 0) else (5.0 if kept_k % 2 == 0 else -4.0)
+                    chaos_pen = sum(24.0 + (phrases[j][1] - phrases[j][0]) * 3.0 for j in range(s_idx, k_idx + 1) if is_chaotic_phrase(j))
+
+                    sc = start_bonus + end_bonus + chorus_energy_bonus + chorus_pos_bonus + density_bonus + stanza_bonus - dur_penalty - chaos_pen
+                    if sc > best_score:
+                        best_score = sc
+                        best_cand = (s_idx, k_idx, ts, te, max_ig, v_ratio, float(np.mean(p_hnrs[s_idx:k_idx + 1])))
+
+        if best_cand is not None:
+            start_idx, end_idx, trim_start, trim_end, max_ig, v_ratio, avg_h = best_cand
+            kept = end_idx - start_idx + 1
+            phrases_detail = []
+            for idx_p, (ps_t, pe_t) in enumerate(phrases):
+                nxt = phrases[idx_p + 1][0] if idx_p + 1 < len(phrases) else total_dur
+                phrases_detail.append({
+                    'idx': idx_p,
+                    'start': round(float(ps_t), 3),
+                    'end': round(float(pe_t), 3),
+                    'dur': round(float(pe_t - ps_t), 3),
+                    'gap_after': round(float(max(0.0, nxt - pe_t)), 3),
+                    'hnr': round(float(p_hnrs[idx_p]), 1),
+                    'rms': round(float(p_rms[idx_p]), 4),
+                    'side_ratio': round(float(p_sides[idx_p]), 3),
+                    'chaotic': bool(is_chaotic_phrase(idx_p)),
+                })
+            return {
+                'start': round(float(trim_start), 3),
+                'end': round(float(trim_end), 3),
+                'dur': round(float(trim_end - trim_start), 3),
+                'start_idx': int(start_idx),
+                'end_idx': int(end_idx),
+                'phrases': int(kept),
+                'total_phrases': int(len(phrases)),
+                'total_dur': round(float(total_dur), 3),
+                'avg_hnr': round(float(avg_h), 1),
+                'max_internal_gap': round(float(max_ig), 2),
+                'vocal_active_ratio': round(float(v_ratio), 3),
+                'islands': [{'start_idx': a, 'end_idx': b, 'start': round(phrases[a][0], 2), 'end': round(phrases[b][1], 2), 'dur': round(sp, 2)} for a, b, sp in valid_islands],
+                'phrases_detail': phrases_detail,
+            }
 
     # 1) 起点：跳过开头残句 + 跳过 MV 电影台词开场（后面紧跟 >=4.5s 超长纯伴奏停顿的短段）
     start_idx = 0
@@ -2304,6 +2442,7 @@ def main():
     ap.add_argument('--min-dur', type=float, default=27.0, help='find_window 最短时长(秒)')
     ap.add_argument('--target-dur', type=float, default=41.0, help='find_window 目标时长(秒)')
     ap.add_argument('--max-dur', type=float, default=44.5, help='find_window 最长时长(秒)')
+    ap.add_argument('--max-gap', type=float, default=0.0, help='find_window 允许的最大内部无人声间奏时长(秒，>0 开启高潮精剪零空档连续岛选段)')
     ap.add_argument('--seed', type=int, default=42)
     ap.add_argument('--out-sr', type=int, default=24000)
     ap.add_argument('--manifest', default='', help='stitch_vc_chunks 模式：分段清单 JSON 路径')
@@ -2378,7 +2517,7 @@ def main():
         clean_lead, _ = extract_clean_lead_vocal(args.vocal, sr, gate_bleed=False)
         win = find_phrase_locked_window(
             clean_lead, sr, min_dur=args.min_dur, target_dur=args.target_dur, max_dur=args.max_dur,
-            mid_raw=mid_raw, side_raw=side_raw
+            mid_raw=mid_raw, side_raw=side_raw, max_internal_gap=args.max_gap
         )
         print(json.dumps(win, ensure_ascii=False))
         return

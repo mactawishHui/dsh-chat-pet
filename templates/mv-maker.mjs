@@ -1688,7 +1688,7 @@ async function generateSmartBilibiliTitlePack({
   const cleanTitle = String(title || '未命名曲目').replace(/[《》]/g, '').trim();
   const n = Math.max(1, Number(sceneCount) || 12);
   const animN = Math.max(0, Number(animatedSceneCount) || 0);
-  const durTag = isHighlight ? (durationSec >= 40 ? `${Math.round(durationSec)}秒高潮精剪` : '60秒高潮精剪') : '完整版';
+  const durTag = isHighlight ? (durationSec >= 18 ? `${Math.round(durationSec)}秒高潮精剪` : '高潮精剪') : '完整版';
   const visualLabel = animN >= Math.max(1, Math.ceil(n * 0.5))
     ? (isHighlight ? `${n}幕高能动态短MV` : `${n}幕动态MV`)
     : (isHighlight ? `${n}幕手绘短MV` : `${n}幕手绘绘本MV`);
@@ -2617,6 +2617,7 @@ export async function renderMusicVideo({
         coverPath: biliCover || resolvedCover,
         songTitle: resolvedTitle,
         sceneCount: resolvedScenes.length || sceneCount,
+        isHighlight,
         artBible,
         upstreamAudioQa: audioQa,
         upstreamSubtitleQa: subtitleQa,

@@ -1167,6 +1167,7 @@ async function runDraftQaCommittee(draftId, { force = true } = {}) {
     coverPath: (cur.assets?.biliCover && fs.existsSync(cur.assets.biliCover)) ? cur.assets.biliCover : (cur.assets?.cover || ''),
     songTitle: cur.meta?.song || cur.title || cur.id,
     sceneCount: (cur.assets?.scenes || []).length || Number(cur.meta?.sceneCount) || (cur.meta?.isHighlight ? 6 : 12),
+    isHighlight: Boolean(cur.meta?.isHighlight || cur.meta?.length === 'highlight'),
     artBible: cur.meta?.artBible || null,
     upstreamAudioQa: cur.meta?.audioQa || null,
     upstreamSubtitleQa: cur.meta?.subtitleQa || null,

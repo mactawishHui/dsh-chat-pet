@@ -198,6 +198,7 @@ export async function runAudioQaAgent({
   renderedLrcPath = '',
   subtitleShiftSec = 0,
   songTitle = '',
+  isHighlight = false,
   upstreamAudioQa = null,
   probe = null,
   log = console.error,
@@ -239,12 +240,14 @@ export async function runAudioQaAgent({
     }
 
     const dur = info.durationSec || info.audio.durationSec || 0;
+    const effHighlight = Boolean(isHighlight || (dur > 0 && dur <= 85));
     const avSyncDiffSec = info.video && info.audio
       ? Number(Math.abs(info.video.durationSec - info.audio.durationSec).toFixed(2))
       : 0;
 
-    if (dur < 45) {
-      blockers.push(`成片时长异常偏短 (${dur}s < 45s)`);
+    const minValidDur = effHighlight ? 18 : 45;
+    if (dur < minValidDur) {
+      blockers.push(`成片时长异常偏短 (${dur}s < ${minValidDur}s)`);
       score -= 4.0;
     }
     if (avSyncDiffSec > 2.5) {
@@ -353,6 +356,37 @@ export async function runAudioQaAgent({
     if (silenceRatio > 0.30) {
       blockers.push(`全片静音占比过高 (${(silenceRatio * 100).toFixed(1)}% > 30%)`);
       score -= 4.0;
+    }
+
+    // 1.5) 高潮精剪短 MV 专属门禁：严禁中段出现长段无人声纯伴奏冷场（由 LRC 句间跨度直接测算）
+    let maxHighlightVocalGapSec = 0;
+    let highlightGapRange = '';
+    if (effHighlight) {
+      const checkLrcPath = (renderedLrcPath && fs.existsSync(renderedLrcPath))
+        ? renderedLrcPath
+        : ((lrcPath && fs.existsSync(lrcPath)) ? lrcPath : '');
+      if (checkLrcPath) {
+        const hlShift = (renderedLrcPath && checkLrcPath === renderedLrcPath) ? 0 : (Number(subtitleShiftSec) || 0);
+        const hlRows = parseLrcFile(checkLrcPath, hlShift).filter((r) => r.start >= 0 && r.start <= dur + 0.5);
+        for (let i = 0; i < hlRows.length - 1; i++) {
+          const cur = hlRows[i];
+          const nxt = hlRows[i + 1];
+          const estDur = Math.min(3.6, Math.max(1.2, String(cur.text || '').replace(/\s+/g, '').length * 0.28));
+          const gapStart = cur.start + estDur;
+          const estGap = Math.max(0, nxt.start - gapStart);
+          if (estGap > maxHighlightVocalGapSec) {
+            maxHighlightVocalGapSec = Number(estGap.toFixed(1));
+            highlightGapRange = `${fmtTime(gapStart)}~${fmtTime(nxt.start)}`;
+          }
+        }
+        if (maxHighlightVocalGapSec >= 6.0) {
+          blockers.push(`高潮精剪短MV中段存在无人声间奏空档 (${highlightGapRange}, 约 ${maxHighlightVocalGapSec}s >= 6s)，高潮版严禁中段冷场`);
+          score -= 3.5;
+        } else if (maxHighlightVocalGapSec >= 4.8) {
+          warnings.push(`高潮精剪中段有轻微停顿 (${highlightGapRange}, 约 ${maxHighlightVocalGapSec}s)`);
+          score -= 0.4;
+        }
+      }
     }
 
     // 2) 融合上游 vocal-humanizer 人声音准/八度跳变/空唱漏唱硬指标
@@ -595,6 +629,7 @@ export async function runAudioQaAgent({
       silenceCount: silenceSegments.length,
       longestMidSilenceSec: longestMidSilence,
       silenceRatioPct: Number((silenceRatio * 100).toFixed(1)),
+      ...(effHighlight ? { maxHighlightVocalGapSec, highlightGapRange } : {}),
       upstreamAudioQa: uq ? {
         passed: uq.passed,
         octave_glitch_pct: uq.octave_glitch_pct,
@@ -670,6 +705,7 @@ export async function runAudioQaAgent({
       || omniListening?.hasSevereGlitchOrScream
       || (omniListening?.avgHeardSim !== null && omniListening?.avgHeardSim !== undefined && omniListening.avgHeardSim < 0.20)
       || longestMidSilence >= 18.0
+      || (effHighlight && maxHighlightVocalGapSec >= 6.0)
     );
     const repairHints = {
       needsLoudnorm,
@@ -1521,6 +1557,7 @@ export async function runFinalMvQaCommittee({
   coverPath = '',
   songTitle = '',
   sceneCount = 12,
+  isHighlight = false,
   artBible = null,
   upstreamAudioQa = null,
   upstreamSubtitleQa = null,
@@ -1552,6 +1589,7 @@ export async function runFinalMvQaCommittee({
       renderedLrcPath,
       subtitleShiftSec,
       songTitle: title,
+      isHighlight: Boolean(isHighlight || sceneCount <= 8),
       upstreamAudioQa,
       probe,
       log,

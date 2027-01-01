@@ -2449,7 +2449,7 @@ export async function proofreadLyricsWithLlm(lyrics = [], { songTitle = '', arti
 function resolveLengthSpec(length = 'half', seconds = null) {
   const norm = String(length || '').toLowerCase().trim();
   if (norm === 'highlight' || norm === 'chorus' || norm === 'hook' || norm === 'short_mv' || norm === '高潮' || norm === '精剪' || norm === '短版') {
-    return { length: 'highlight', coarseDur: 225, minDur: 30, targetDur: 48, maxDur: 72, maxInternalGap: 4.8 };
+    return { length: 'highlight', coarseDur: 225, minDur: 30, targetDur: 48, maxDur: 72, maxInternalGap: 4.2, compactInterludes: true, keepGapSec: 1.9 };
   }
   if (norm === 'snippet' || norm === 'short' || norm === '浅唱') {
     return { length: 'snippet', coarseDur: 78, minDur: 22, targetDur: 45, maxDur: 55.5 };
@@ -2589,9 +2589,11 @@ async function pickStanzaWindowWithLlm({
   if (nonEmptyCount < 2) return null;
 
   const isHighlight = spec.length === 'highlight';
-  const maxHighlightGap = Number(spec.maxInternalGap) || 4.8;
+  const maxHighlightGap = Number(spec.maxInternalGap) || 4.2;
+  const compactInterludes = Boolean(isHighlight && spec.compactInterludes);
+  const keepGapSec = Number(spec.keepGapSec) || 1.9;
 
-  // 为高潮精剪版预先标出「无长间奏连续唱段岛」（任何 > maxHighlightGap 的纯伴奏间奏均形成硬隔离墙）
+  // 为高潮精剪版预先标出「连续唱段岛」，方便评估剪短中间纯伴奏间奏后的有效实唱时长
   const highlightIslands = [];
   if (isHighlight) {
     let islStart = 0;
@@ -2623,21 +2625,25 @@ async function pickStanzaWindowWithLlm({
       const cumSec = Math.max(0, p.end - firstSingStart);
       const trueGapAfter = i + 1 < annotated.length ? Math.max(0, annotated[i + 1].start - p.end) : p.gap_after;
       const gapWarn = (isHighlight && i + 1 < annotated.length && trueGapAfter > maxHighlightGap)
-        ? `, ⚠️超长无人声间奏${trueGapAfter.toFixed(1)}s-高潮版严禁跨越!`
+        ? (compactInterludes
+          ? `, ✂️可自动节拍剪短间奏${trueGapAfter.toFixed(1)}s→~${keepGapSec.toFixed(1)}s`
+          : `, ⚠️超长无人声间奏${trueGapAfter.toFixed(1)}s-高潮版严禁跨越!`)
         : '';
       return `[${p.idx}] ${p.start.toFixed(1)}s-${p.end.toFixed(1)}s (自首唱累计${cumSec.toFixed(0)}s, 后停${trueGapAfter.toFixed(1)}s${p.chaotic ? ',多人合唱/混沌' : ''}${gapWarn}) ${p.text || '(哼唱/长音)'}`;
     })
     .join('\n');
 
   const islandsSummary = isHighlight && highlightIslands.length
-    ? `\n可选「零间奏连续唱段岛」（起止必须落在同一个岛内，严禁跨岛！）:\n` + highlightIslands
-      .filter((x) => x.dur >= 8.0)
-      .map((x, idx) => `  岛${idx + 1}: [${x.startIdx}..${x.endIdx}] ${x.start.toFixed(1)}s~${x.end.toFixed(1)}s (连续纯唱 ${x.dur.toFixed(1)}s)`)
+    ? `\n本曲各连续唱段分布（系统会在保留前后逻辑的前提下，自动将中间 >${maxHighlightGap.toFixed(1)}s 的纯伴奏间奏按节拍无痕剪短至 ~${keepGapSec.toFixed(1)}s）:\n` + highlightIslands
+      .filter((x) => x.dur >= 6.0)
+      .map((x, idx) => `  段${idx + 1}: [${x.startIdx}..${x.endIdx}] ${x.start.toFixed(1)}s~${x.end.toFixed(1)}s (连续纯唱 ${x.dur.toFixed(1)}s)`)
       .join('\n')
     : '';
 
   const modeHint = isHighlight
-    ? '【B站高潮精剪短MV（30~72秒专攻完播率·全程密集人声零冷场）】跳过漫长前奏与一切纯伴奏间奏！直接定位全曲最抓耳、情绪最饱满的「单段连续无间奏高潮」（如预副歌+副歌或双遍连唱副歌，严格落在同一个“零间奏连续唱段岛”内，绝不跨越任何 >4.8 秒的无人声纯伴奏空档！宁可选 24~42 秒全程高能无冷场纯副歌，也绝不为了凑时长把十几秒间奏包进中间！）'
+    ? (compactInterludes
+      ? `【B站高潮精剪短MV（剪短间奏后净时长 32~65 秒 · 情绪逻辑完整 + 全程高能无冷场）】跳过漫长纯前奏，选出全曲起承转合最抓耳的「起势铺垫（主歌精华/预副歌）+ 核心副歌高潮」（或双遍副歌连唱）！允许中间跨过 1~2 段纯伴奏间奏——系统会自动按节拍无痕剪掉中间不唱歌的间奏（仅留 ~${keepGapSec.toFixed(1)}s 自然过渡拍），**不要为了躲间奏把前段铺垫整段砍成十几秒短片**，请按「剪掉长间奏后的净时长约 35~62 秒」选出逻辑最自然、情绪递进最顺滑的完整高潮组合！`
+      : '【B站高潮精剪短MV（30~72秒专攻完播率·全程密集人声零冷场）】跳过漫长前奏与一切纯伴奏间奏！直接定位全曲最抓耳、情绪最饱满的「单段连续无间奏高潮」')
     : spec.length === 'snippet'
       ? '【浅唱一段】选 1 个完整乐段（约 30~54 秒，如完整 4 句主歌或完整副歌），确保单条 58 秒语音装得下'
       : spec.length === 'full'
@@ -2651,12 +2657,14 @@ async function pickStanzaWindowWithLlm({
     linesText,
     islandsSummary,
     '',
-    `演唱目标：${modeHint}。参考时长区间 ${spec.minDur.toFixed(0)}~${spec.maxDur.toFixed(0)} 秒（目标约 ${spec.targetDur.toFixed(0)} 秒）。`,
+    `演唱目标：${modeHint}。参考净时长区间 ${spec.minDur.toFixed(0)}~${spec.maxDur.toFixed(0)} 秒（目标约 ${spec.targetDur.toFixed(0)} 秒）。`,
     '请严格遵守以下音乐段落铁律，选出起止句号 startIdx、endIdx：',
     '1. 起点 startIdx 必须是完整乐段的第 1 句（跳过开头 <0.2s 残句或电影念白对白）；',
     '2. 终点 endIdx **必须落在完整音乐段落/四句联/副歌最后一句的句尾**（语义完整、韵脚收束，优先选后停顿较长或进间奏前的自然段落尾），**严禁停在四句段落的第 2 或第 3 句、严禁停在问答/排比未完的上句！** 宁可比目标多唱 6~10 秒把最后一句唱完，也绝不腰斩段落；',
     isHighlight
-      ? `3. 【高潮版死命令】startIdx..endIdx 之间绝不允许出现任何 > ${maxHighlightGap.toFixed(1)} 秒的无人声纯伴奏间奏（所有标有「⚠️超长无人声间奏」的停顿均为硬隔离墙，起止必须完全落在同一个连续唱段岛内！若本曲最长连续副歌岛只有 22~38 秒，直接选该副歌岛即可，严禁跨岛拼时长！）；`
+      ? (compactInterludes
+        ? `3. 【高潮精剪逻辑铁律】允许跨 1~2 段标有「✂️可自动节拍剪短间奏」的纯伴奏（系统会自动把不唱歌的间奏剪短至 ~${keepGapSec.toFixed(1)}s），因此优先选「预副歌/前段起势 + 完整副歌高潮」或「完整高潮双副歌」，让剪完后的净时长落在 32~65 秒、情绪递进顺滑完整（绝不要只挑十几秒的孤立短副歌，也不要跨超过 2 段间奏导致太碎）！`
+        : `3. 【高潮版死命令】startIdx..endIdx 之间绝不允许出现任何 > ${maxHighlightGap.toFixed(1)} 秒的无人声纯伴奏间奏；`)
       : '3. 若尾部出现标注「多人合唱/混沌」的杂乱段落，尽量在其之前一完整乐段收尾；',
     '4. 如果你选出的总时长超过 55 秒（需要自动拆成多条 ≤55 秒的 QQ 语音条），请同时给出切分句号数组 splitAfter（每个元素 s 表示在第 s 句结束后的停顿处切一刀，切分点也必须落在完整乐句/小段结尾，确保切出的每一段都 ≤55 秒且 ≥16 秒；不需要拆分则给空数组 []）。',
     '严格只输出一行 JSON，不要任何解释：{"startIdx": 0, "endIdx": 11, "splitAfter": [5], "reason": "简短说明起止段落"}',
@@ -2692,40 +2700,33 @@ async function pickStanzaWindowWithLlm({
     if (!Number.isInteger(startIdx) || !Number.isInteger(endIdx)) return null;
     if (startIdx < 0 || endIdx >= annotated.length || endIdx < startIdx) return null;
 
-    // 高潮精剪硬护栏：确定性校验选段内绝不包含任何 > maxHighlightGap 秒的无人声纯伴奏间奏！
+    // 高潮精剪校验：
+    //   - 开启 compactInterludes 时，允许跨 <=2 段长间奏（稍后自动节拍无痕剪短至 ~1.9s），按剪后净时长校验；
+    //   - 关闭 compactInterludes 时，强制单连续岛无长间奏。
+    let plannedInterludeSaved = 0;
+    let plannedInterludeCuts = 0;
     if (isHighlight) {
       let maxInternalGap = 0;
       for (let i = startIdx; i < endIdx; i++) {
-        maxInternalGap = Math.max(maxInternalGap, Math.max(0, annotated[i + 1].start - annotated[i].end));
-      }
-      const rawSpan = Math.max(1, annotated[endIdx].end - annotated[startIdx].start);
-      let activeVocal = 0;
-      for (let i = startIdx; i <= endIdx; i++) activeVocal += Math.max(0, annotated[i].end - annotated[i].start);
-      const vRatio = activeVocal / rawSpan;
-      if (maxInternalGap > maxHighlightGap || vRatio < 0.54) {
-        log(`[sing-engine] ⚠️ LLM 高潮选段 [${startIdx}..${endIdx}] 含 ${maxInternalGap.toFixed(1)}s 无人声间奏(人声占比 ${(vRatio * 100).toFixed(0)}%)，强制收缩至无冷场连续高潮岛！`);
-        // 拆出选段内部的零间奏子岛；若全曲存在更完整 (>=28s) 的零间奏岛则交给 Python 确定性高潮岛算法接管
-        const subIslands = [];
-        let curS = startIdx;
-        for (let i = startIdx; i < endIdx; i++) {
-          if (Math.max(0, annotated[i + 1].start - annotated[i].end) > maxHighlightGap) {
-            subIslands.push({ s: curS, e: i, dur: annotated[i].end - annotated[curS].start });
-            curS = i + 1;
-          }
+        const g = Math.max(0, annotated[i + 1].start - annotated[i].end);
+        maxInternalGap = Math.max(maxInternalGap, g);
+        if (g > maxHighlightGap) {
+          plannedInterludeCuts += 1;
+          plannedInterludeSaved += Math.max(0, g - keepGapSec);
         }
-        subIslands.push({ s: curS, e: endIdx, dur: annotated[endIdx].end - annotated[curS].start });
-        // 在“主歌 -> 16s间奏 -> 副歌”结构里优先选靠后的高潮副歌子岛（前提 >=16s），否则选最长子岛
-        const goodSubs = subIslands.filter((x) => x.dur >= 16.0);
-        const longestGlobal = Math.max(0, ...highlightIslands.map((x) => x.dur));
-        const bestSub = goodSubs.length
-          ? goodSubs.reduce((a, b) => ((b.dur >= 24 && b.s > a.s) || (a.dur < 24 && b.dur > a.dur) ? b : a))
-          : subIslands.reduce((a, b) => (b.dur > a.dur ? b : a));
-        if (bestSub && bestSub.dur >= 16.0 && (bestSub.dur >= 28.0 || longestGlobal < bestSub.dur + 8.0)) {
-          startIdx = bestSub.s;
-          endIdx = bestSub.e;
-          log(`[sing-engine] ✂️ 高潮硬护栏自动收缩至连续纯唱段 [${startIdx}..${endIdx}] (${bestSub.dur.toFixed(1)}s, 零长间奏)`);
-        } else {
-          log(`[sing-engine] ↩️ 交由 Python 声学零间奏高潮岛算法重选全曲最优连续唱段 (全局最长连续岛 ${longestGlobal.toFixed(1)}s)`);
+      }
+      if (compactInterludes) {
+        if (plannedInterludeCuts > 2) {
+          log(`[sing-engine] ⚠️ LLM 高潮选段跨了 ${plannedInterludeCuts} 段长间奏(>2，过碎)，交由 Python 确定性高潮算法重选`);
+          return null;
+        }
+      } else {
+        const rawSpan = Math.max(1, annotated[endIdx].end - annotated[startIdx].start);
+        let activeVocal = 0;
+        for (let i = startIdx; i <= endIdx; i++) activeVocal += Math.max(0, annotated[i].end - annotated[i].start);
+        const vRatio = activeVocal / rawSpan;
+        if (maxInternalGap > maxHighlightGap || vRatio < 0.54) {
+          log(`[sing-engine] ⚠️ LLM 高潮选段 [${startIdx}..${endIdx}] 含 ${maxInternalGap.toFixed(1)}s 无人声间奏，交由 Python 声学高潮算法接管`);
           return null;
         }
       }
@@ -2751,13 +2752,14 @@ async function pickStanzaWindowWithLlm({
       : Math.min(totalClipDur, pLast.end + 1.05);
 
     const dur = trimEnd - trimStart;
-    const longestGlobalIsl = isHighlight ? Math.max(0, ...highlightIslands.map((x) => x.dur)) : 0;
+    const effDur = compactInterludes ? Math.max(0, dur - plannedInterludeSaved) : dur;
+    const totalVocalSum = highlightIslands.reduce((acc, x) => acc + x.dur, 0);
     const minAllowed = isHighlight
-      ? (longestGlobalIsl >= 28.0 ? Math.max(26.0, spec.minDur * 0.85) : 16.0)
+      ? (totalVocalSum >= 32.0 ? Math.max(26.0, spec.minDur * 0.85) : 16.0)
       : Math.max(14, Math.min(spec.minDur * 0.72, totalClipDur * 0.55));
     const maxAllowed = spec.length === 'snippet' ? 56.5 : spec.maxDur + 12.0;
-    if (!Number.isFinite(dur) || dur < minAllowed || dur > maxAllowed) {
-      log(`[sing-engine] LLM 乐段时长越界 (${dur.toFixed(1)}s, 允许 ${minAllowed.toFixed(0)}~${maxAllowed.toFixed(0)}s)，回退声学锁段`);
+    if (!Number.isFinite(effDur) || effDur < minAllowed || effDur > maxAllowed) {
+      log(`[sing-engine] LLM 乐段净时长越界 (raw=${dur.toFixed(1)}s, eff=${effDur.toFixed(1)}s, 允许 ${minAllowed.toFixed(0)}~${maxAllowed.toFixed(0)}s)，回退声学锁段`);
       return null;
     }
 
@@ -3050,6 +3052,9 @@ async function runHumanizedVocalPipeline({
       if (Number(spec.maxInternalGap) > 0) {
         findWinArgs.push('--max-gap', String(spec.maxInternalGap));
       }
+      if (spec.compactInterludes) {
+        findWinArgs.push('--allow-compact-gaps');
+      }
       const { stdout } = await execAsync(CONFIG.humanizerPy, findWinArgs, { timeout: 120000 });
       const pyWin = JSON.parse(stdout.trim().split('\n').at(-1) || '{}');
       let chosen = pyWin;
@@ -3077,10 +3082,15 @@ async function runHumanizedVocalPipeline({
       if (Number.isFinite(chosen.start) && Number.isFinite(chosen.dur) && chosen.dur >= 14) {
         const vTrim = path.join(workDir, 'vocals-locked.wav');
         const iTrim = path.join(workDir, 'other-locked.wav');
+        const bTrim = path.join(workDir, 'backing-locked.wav');
         await ff(['-ss', String(chosen.start.toFixed(3)), '-i', vocalRaw, '-t', String(chosen.dur.toFixed(3)), '-c:a', 'pcm_s16le', vTrim], 90000);
         if (fs.existsSync(instRaw)) {
           await ff(['-ss', String(chosen.start.toFixed(3)), '-i', instRaw, '-t', String(chosen.dur.toFixed(3)), '-c:a', 'pcm_s16le', iTrim], 90000);
           instRaw = iTrim;
+        }
+        if (preSepBacking && fs.existsSync(preSepBacking)) {
+          await ff(['-ss', String(chosen.start.toFixed(3)), '-i', preSepBacking, '-t', String(chosen.dur.toFixed(3)), '-c:a', 'pcm_s16le', bTrim], 90000);
+          preSepBacking = bTrim;
         }
         vocalRaw = vTrim;
         trimRelStart = chosen.start;
@@ -3088,13 +3098,49 @@ async function runHumanizedVocalPipeline({
         if (!stanzaReason) {
           log(`[sing-engine] ✂️ 纯净人声精准锁段(${spec.length}): ${chosen.start.toFixed(2)}s ~ ${chosen.end.toFixed(2)}s (${chosen.dur.toFixed(1)}s, ${chosen.phrases}/${chosen.total_phrases}句, HNR=${chosen.avg_hnr}dB)`);
         }
+
+        // 高潮精剪专属：节拍对齐无痕剪短中段 >4.2s 纯伴奏间奏（保留前段铺垫与后段高潮逻辑，消除冷场空唱！）
+        if (spec.compactInterludes) {
+          const vComp = path.join(workDir, 'vocals-compacted.wav');
+          const iComp = path.join(workDir, 'other-compacted.wav');
+          const bComp = path.join(workDir, 'backing-compacted.wav');
+          try {
+            const compArgs = [
+              CONFIG.humanizerScript,
+              '--stage', 'compact_interludes',
+              '--vocal', vocalRaw,
+              '--out', vComp,
+              '--max-gap', String(Number(spec.maxInternalGap) || 4.2),
+              '--keep-gap', String(Number(spec.keepGapSec) || 1.9),
+            ];
+            if (fs.existsSync(instRaw)) compArgs.push('--inst', instRaw, '--inst-out', iComp);
+            if (preSepBacking && fs.existsSync(preSepBacking)) compArgs.push('--backing', preSepBacking, '--backing-out', bComp);
+            const { stdout: compOut } = await execAsync(CONFIG.humanizerPy, compArgs, { timeout: 120000 });
+            const compInfo = JSON.parse(compOut.trim().split('\n').at(-1) || '{}');
+            if (compInfo.compacted && fs.existsSync(vComp)) {
+              vocalRaw = vComp;
+              if (compInfo.wrote_inst && fs.existsSync(iComp)) instRaw = iComp;
+              if (compInfo.wrote_backing && fs.existsSync(bComp)) preSepBacking = bComp;
+              // 时间轴已无缝压缩：清空旧 ASR 缓存与 Stage1 RMS，让下游歌词与质检 100% 对齐压缩后真实时间轴！
+              rawAsrSents = [];
+              stage1RmsPath = '';
+              trimRelStart = 0;
+              trimRelEnd = Number(compInfo.new_dur) || await probeDuration(vocalRaw);
+              const cutDesc = (compInfo.cuts || []).map((c) => `${c.orig_gap}s→${c.kept_gap}s`).join(', ');
+              log(`[sing-engine] ✂️ 节拍对齐无痕剪短间奏: ${compInfo.orig_dur}s -> ${compInfo.new_dur}s (BPM≈${compInfo.bpm}, 剪切 ${cutDesc}, 剪后最大停顿 ${compInfo.max_internal_gap_after}s)`);
+            }
+          } catch (ce) {
+            log(`[sing-engine] ⚠️ 间奏无痕压缩跳过(${ce.message})`);
+          }
+        }
+
         // 为超单条 57s 的长曲计算精确的乐段/乐句静音缝切分点（供 QQ 聊天无缝分条发送，实时通话照常连续整段播）
         splitPointsSec = computeStanzaSplitPoints({
           phrasesDetail: pyWin.phrases_detail || [],
           startIdx: chosen.start_idx ?? 0,
           endIdx: chosen.end_idx ?? ((pyWin.phrases_detail?.length || 1) - 1),
           trimStart: chosen.start,
-          totalDur: chosen.dur,
+          totalDur: trimRelEnd - trimRelStart,
           llmSplitAfter,
         });
         if (splitPointsSec.length) {
@@ -3667,7 +3713,7 @@ function songCacheId(song, mode = 'bedroom_bgm', length = 'half') {
   if (!norm) return '';
   const safeMode = ['acappella', 'bedroom_bgm', 'ktv', 'studio_mv'].includes(mode) ? mode : 'bedroom_bgm';
   const safeLen = normalizeLengthKey(length);
-  const cacheVer = safeLen === 'highlight' ? 'v9' : 'v8';
+  const cacheVer = safeLen === 'highlight' ? 'v10' : 'v8';
   const hash = crypto.createHash('sha1').update(`${norm}|${safeMode}|${safeLen}|${cacheVer}`).digest('hex').slice(0, 12);
   return `${safeMode}-${safeLen}-${cacheVer}-${hash}`;
 }

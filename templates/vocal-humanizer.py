@@ -829,7 +829,7 @@ def detect_phrases(y, sr, hop_ms=20, min_gap_ms=160, thresh_ratio=0.11):
     return phrases, rms_smooth, hop_ms
 
 
-def find_phrase_locked_window(vocal, sr, min_dur=22.0, target_dur=40.0, max_dur=44.5, mid_raw=None, side_raw=None, max_internal_gap=0.0):
+def find_phrase_locked_window(vocal, sr, min_dur=22.0, target_dur=40.0, max_dur=44.5, mid_raw=None, side_raw=None, max_internal_gap=0.0, allow_compact_gaps=False):
     """
     在 Demucs 分离出的纯净人声轨上做 10ms 级「按完整乐句锁边」裁剪定位：
       - 自动跳过开头 MV 电影对白/读白碎片（后面紧跟 >=4.5s 超长纯伴奏空档的短段）；
@@ -954,7 +954,10 @@ def find_phrase_locked_window(vocal, sr, min_dur=22.0, target_dur=40.0, max_dur=
             te = min(total_dur, pe_k + 1.00)
         return ts, te, gb, ga
 
-    # ── 高潮精剪零空档模式（max_internal_gap > 0）：按大间奏切成连续人声岛，严禁跨岛包含无人声间奏！──
+    # ── 高潮精剪模式（max_internal_gap > 0）：
+    #    - allow_compact_gaps=True（默认 B 站高潮精剪）：允许跨越 <=2 段纯伴奏间奏以保留「铺垫+高潮」完整叙事，
+    #      按「间奏无痕剪短至 ~1.9s 后的有效时长」打分，避免把前段铺垫整段砍掉只剩 18 秒！
+    #    - allow_compact_gaps=False：严格单连续唱段岛，严禁跨岛。──
     if max_internal_gap and max_internal_gap > 0.5:
         islands = []
         isl_start = 0
@@ -965,7 +968,6 @@ def find_phrase_locked_window(vocal, sr, min_dur=22.0, target_dur=40.0, max_dur=
                 isl_start = idx_p + 1
         islands.append((isl_start, len(phrases) - 1))
 
-        # 过滤掉纯碎片短岛 (< 5s)，保留所有完整连续唱段岛
         valid_islands = []
         for a, b in islands:
             span = phrases[b][1] - phrases[a][0]
@@ -974,8 +976,93 @@ def find_phrase_locked_window(vocal, sr, min_dur=22.0, target_dur=40.0, max_dur=
         if not valid_islands:
             valid_islands = [(a, b, phrases[b][1] - phrases[a][0]) for a, b in islands]
 
-        # 若整首歌最长连续无间奏唱段短于 min_dur（例如电音/国风副歌本身只有 20~28s 紧接长间奏），
-        # 自动放宽最短阈值到 16s，宁可输出 22~38s 全程高能无冷场纯副歌，也绝不把 10~20s 无人声间奏塞进中间！
+        if allow_compact_gaps:
+            # 枚举全曲逻辑完整的起止乐句对 (s_idx, k_idx)，最多跨越 2 段可无痕剪短的间奏
+            best_cand = None
+            best_score = -1e9
+            keep_g = 1.9
+            for s_idx in range(len(phrases)):
+                if (phrases[s_idx][1] - phrases[s_idx][0]) < 0.35:
+                    continue
+                if s_idx == 0 and len(phrases) >= 2 and phrases[0][0] < 0.15:
+                    continue
+                for k_idx in range(s_idx, len(phrases)):
+                    bnds = compute_bounds(s_idx, k_idx, max_lead=0.55)
+                    if bnds is None:
+                        continue
+                    ts, te, gb, ga = bnds
+                    raw_dur = te - ts
+                    if raw_dur > max_dur + 48.0:
+                        break
+                    in_gaps = [max(0.0, phrases[j + 1][0] - phrases[j][1]) for j in range(s_idx, k_idx)]
+                    long_gaps = [g for g in in_gaps if g > max_internal_gap]
+                    if len(long_gaps) > 2:
+                        break
+                    saved_sec = sum(max(0.0, g - keep_g) for g in long_gaps)
+                    eff_dur = raw_dur - saved_sec
+                    if eff_dur < min_dur or eff_dur > max_dur:
+                        continue
+
+                    max_ig_after = max([min(g, keep_g) if g > max_internal_gap else g for g in in_gaps], default=0.0)
+                    active_v = sum(max(0.0, phrases[j][1] - phrases[j][0]) for j in range(s_idx, k_idx + 1))
+                    v_ratio = active_v / max(1.0, eff_dur)
+
+                    start_bonus = 30.0 if (s_idx == 0 or gb >= 1.2) else (12.0 if gb >= 0.55 else -10.0)
+                    end_bonus = 38.0 if (k_idx == len(phrases) - 1 or ga >= 1.4) else (18.0 if ga >= 0.75 else -12.0)
+                    seg_rms = float(np.median(p_rms[s_idx:k_idx + 1]))
+                    energy_ratio = seg_rms / max(1e-6, song_rms_p75)
+                    chorus_energy_bonus = min(34.0, energy_ratio * 26.0)
+                    pos_frac = ts / max(1.0, total_dur)
+                    chorus_pos_bonus = 22.0 if (0.12 <= pos_frac <= 0.78) else 10.0
+                    density_bonus = (v_ratio - 0.55) * 60.0
+                    dur_penalty = abs(eff_dur - target_dur) * 0.75
+                    # 轻微偏好少切刀（0 刀微优于 1 刀，但完整 40s 铺垫+副歌远胜 18s 单段）
+                    cut_penalty = len(long_gaps) * 6.0
+                    kept_k = k_idx - s_idx + 1
+                    stanza_bonus = 14.0 if (kept_k >= 4 and kept_k % 4 == 0) else (5.0 if kept_k % 2 == 0 else -4.0)
+                    chaos_pen = sum(24.0 + (phrases[j][1] - phrases[j][0]) * 3.0 for j in range(s_idx, k_idx + 1) if is_chaotic_phrase(j))
+
+                    sc = start_bonus + end_bonus + chorus_energy_bonus + chorus_pos_bonus + density_bonus + stanza_bonus - dur_penalty - cut_penalty - chaos_pen
+                    if sc > best_score:
+                        best_score = sc
+                        best_cand = (s_idx, k_idx, ts, te, max_ig_after, v_ratio, float(np.mean(p_hnrs[s_idx:k_idx + 1])), eff_dur, len(long_gaps))
+
+            if best_cand is not None:
+                start_idx, end_idx, trim_start, trim_end, max_ig, v_ratio, avg_h, eff_dur, n_cuts = best_cand
+                kept = end_idx - start_idx + 1
+                phrases_detail = []
+                for idx_p, (ps_t, pe_t) in enumerate(phrases):
+                    nxt = phrases[idx_p + 1][0] if idx_p + 1 < len(phrases) else total_dur
+                    phrases_detail.append({
+                        'idx': idx_p,
+                        'start': round(float(ps_t), 3),
+                        'end': round(float(pe_t), 3),
+                        'dur': round(float(pe_t - ps_t), 3),
+                        'gap_after': round(float(max(0.0, nxt - pe_t)), 3),
+                        'hnr': round(float(p_hnrs[idx_p]), 1),
+                        'rms': round(float(p_rms[idx_p]), 4),
+                        'side_ratio': round(float(p_sides[idx_p]), 3),
+                        'chaotic': bool(is_chaotic_phrase(idx_p)),
+                    })
+                return {
+                    'start': round(float(trim_start), 3),
+                    'end': round(float(trim_end), 3),
+                    'dur': round(float(trim_end - trim_start), 3),
+                    'effective_dur': round(float(eff_dur), 3),
+                    'planned_interlude_cuts': int(n_cuts),
+                    'start_idx': int(start_idx),
+                    'end_idx': int(end_idx),
+                    'phrases': int(kept),
+                    'total_phrases': int(len(phrases)),
+                    'total_dur': round(float(total_dur), 3),
+                    'avg_hnr': round(float(avg_h), 1),
+                    'max_internal_gap': round(float(max_ig), 2),
+                    'vocal_active_ratio': round(float(v_ratio), 3),
+                    'islands': [{'start_idx': a, 'end_idx': b, 'start': round(phrases[a][0], 2), 'end': round(phrases[b][1], 2), 'dur': round(sp, 2)} for a, b, sp in valid_islands],
+                    'phrases_detail': phrases_detail,
+                }
+
+        # 非剪间奏模式或未找到可压缩长窗口时：回退纯单连续唱段岛选择
         longest_isl = max((x[2] for x in valid_islands), default=0.0)
         eff_min = min_dur if longest_isl >= min_dur else max(15.0, min(min_dur, longest_isl * 0.85))
 
@@ -996,26 +1083,20 @@ def find_phrase_locked_window(vocal, sr, min_dur=22.0, target_dur=40.0, max_dur=
                     if dur_k < eff_min or dur_k > max_dur:
                         continue
 
-                    # 内部最大人声停顿 & 人声有效占比（同一岛内已保证 <= max_internal_gap）
                     in_gaps = [max(0.0, phrases[j + 1][0] - phrases[j][1]) for j in range(s_idx, k_idx)]
                     max_ig = max(in_gaps) if in_gaps else 0.0
                     active_v = sum(max(0.0, phrases[j][1] - phrases[j][0]) for j in range(s_idx, k_idx + 1))
                     v_ratio = active_v / max(1.0, dur_k)
 
-                    # 段落起止自然度：优先落在连续岛开头/大停顿之后开唱，并在岛尾/大停顿前干净收束
                     start_bonus = 30.0 if (s_idx == isl_a or gb >= 1.2) else (12.0 if gb >= 0.55 else -8.0)
                     end_bonus = 38.0 if (k_idx == isl_b or ga >= 1.4) else (18.0 if ga >= 0.75 else -10.0)
-                    # 高潮爆发力加分：能量高于全曲 P75 且位于歌曲 20%~88% 副歌黄金区
                     seg_rms = float(np.median(p_rms[s_idx:k_idx + 1]))
                     energy_ratio = seg_rms / max(1e-6, song_rms_p75)
                     chorus_energy_bonus = min(34.0, energy_ratio * 26.0)
                     pos_frac = ts / max(1.0, total_dur)
                     chorus_pos_bonus = 24.0 if (0.18 <= pos_frac <= 0.85) else (10.0 if pos_frac < 0.18 else 6.0)
-                    # 人声饱满度加分 + 内部微停顿惩罚
                     density_bonus = (v_ratio - 0.55) * 65.0 - max(0.0, max_ig - 2.6) * 8.0
-                    # 时长贴合目标（30~65s 黄金短 MV 区间）
                     dur_penalty = abs(dur_k - target_dur) * 0.65
-                    # 偶数/4句乐段结构 + 反混沌惩罚
                     kept_k = k_idx - s_idx + 1
                     stanza_bonus = 14.0 if (kept_k >= 4 and kept_k % 4 == 0) else (5.0 if kept_k % 2 == 0 else -4.0)
                     chaos_pen = sum(24.0 + (phrases[j][1] - phrases[j][0]) * 3.0 for j in range(s_idx, k_idx + 1) if is_chaotic_phrase(j))
@@ -1181,6 +1262,256 @@ def find_phrase_locked_window(vocal, sr, min_dur=22.0, target_dur=40.0, max_dur=
         'avg_hnr': round(avg_h, 1),
         'total_dur': round(float(total_dur), 3),
         'phrases_detail': phrases_detail,
+    }
+
+
+def _estimate_beat_period(inst_mono, sr):
+    """基于伴奏 10ms 瞬态能量自相关估算乐曲单拍周期 (0.33s~0.78s ≈ 77~182 BPM)。"""
+    hop = max(1, int(sr * 0.01))
+    n = len(inst_mono) // hop
+    if n < 220:
+        return 0.48
+    frames = inst_mono[:n * hop].reshape(n, hop)
+    rms = np.sqrt(np.mean(frames ** 2, axis=1) + 1e-12)
+    onset = np.maximum(0.0, np.diff(rms))
+    onset = onset - float(np.mean(onset))
+    norm = float(np.dot(onset, onset))
+    if norm < 1e-9:
+        return 0.48
+    max_lag = min(len(onset) - 1, 82)
+    min_lag = 33  # ~182 BPM
+    best_lag = 48
+    best_score = -1e9
+    for lag in range(min_lag, min(max_lag, 79)):
+        c1 = float(np.dot(onset[:-lag], onset[lag:])) / norm
+        # 2x 倍周期强协同（4/4 拍稳定确认）
+        c2 = float(np.dot(onset[:-2 * lag], onset[2 * lag:])) / norm if 2 * lag < len(onset) else 0.0
+        # 轻微偏向常见流行/国风 95~145 BPM 区间 (lag 41..63)
+        prior = 0.06 if (41 <= lag <= 63) else 0.0
+        sc = c1 * 0.72 + c2 * 0.28 + prior
+        if sc > best_score:
+            best_score = sc
+            best_lag = lag
+    return float(best_lag) * 0.01
+
+
+def _spectral_vec_8band(mono, sr, center_sec, win_sec=0.28):
+    c = int(round(center_sec * sr))
+    hw = max(256, int(round(win_sec * 0.5 * sr)))
+    i0 = max(0, c - hw)
+    i1 = min(len(mono), c + hw)
+    seg = mono[i0:i1]
+    if len(seg) < 64:
+        return np.zeros(8, dtype=np.float64)
+    w = np.hanning(len(seg))
+    spec = np.abs(np.fft.rfft(seg * w)) + 1e-7
+    freqs = np.fft.rfftfreq(len(seg), 1.0 / sr)
+    edges = [50, 120, 260, 520, 1050, 2100, 4200, 8400, 16000]
+    v = np.zeros(8, dtype=np.float64)
+    for b in range(8):
+        m = (freqs >= edges[b]) & (freqs < edges[b + 1])
+        v[b] = math.log10(float(np.mean(spec[m])) + 1e-7) if np.any(m) else -6.0
+    nrm = float(np.linalg.norm(v)) + 1e-9
+    return v / nrm
+
+
+def _splice_equal_power(arr, cuts_samples, is_vocal=False, sr=44100):
+    """按严格倒序执行等功率(cos/sin)交叉淡化拼接，保证 0 爆音、0 音量凹陷、多轨采样 100% 对齐。"""
+    out = arr.copy()
+    for a_i, b_i, xf_n in sorted(cuts_samples, key=lambda x: x[0], reverse=True):
+        if b_i <= a_i or b_i >= len(out):
+            continue
+        half = xf_n // 2
+        left_end = min(len(out), a_i + half)
+        right_start = max(0, b_i - (xf_n - half))
+        actual_xf = min(xf_n, left_end, len(out) - right_start)
+        if actual_xf < 16:
+            out = np.concatenate([out[:a_i], out[b_i:]], axis=0)
+            continue
+        u = np.linspace(0.0, math.pi * 0.5, actual_xf, dtype=np.float32)
+        fade_out = np.cos(u)
+        fade_in = np.sin(u)
+        if out.ndim == 2:
+            fade_out = fade_out[:, None]
+            fade_in = fade_in[:, None]
+        seg_l = out[:left_end - actual_xf]
+        xf_l = out[left_end - actual_xf:left_end]
+        xf_r = out[right_start:right_start + actual_xf]
+        seg_r = out[right_start + actual_xf:]
+        mixed = xf_l * fade_out + xf_r * fade_in
+        if is_vocal:
+            # 接缝正中位于纯间奏静音段：对人声轨接缝中心 ±0.12s 做柔和零衰减，彻底防残余漏音咔哒声
+            mute_r = min(actual_xf // 2, int(0.12 * sr))
+            if mute_r > 8:
+                mid = actual_xf // 2
+                ramp = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, mute_r, dtype=np.float32)))
+                if out.ndim == 2:
+                    ramp = ramp[:, None]
+                mixed[mid - mute_r:mid] *= (1.0 - ramp)
+                mixed[mid:mid + mute_r] *= ramp
+        out = np.concatenate([seg_l, mixed, seg_r], axis=0)
+    return out
+
+
+def compact_long_interludes(
+    vocal_path,
+    out_vocal_path,
+    inst_path='',
+    out_inst_path='',
+    backing_path='',
+    out_backing_path='',
+    max_gap=4.2,
+    keep_gap=1.9,
+    sr=44100,
+):
+    """
+    高潮精剪「节拍对齐无痕剪短纯伴奏间奏」引擎：
+      - 保留完整的前段铺垫与后段高潮人声（不暴力砍掉整段主歌/预副歌）；
+      - 自动检出人声轨中所有 > max_gap 秒（默认 4.2s）的纯伴奏无人声间奏；
+      - 测算伴奏局部 BPM，按整小节(4拍)或半小节(2拍)对齐裁剪长度，同时搜索频谱最贴合的拼接点，
+        保留前句自然尾音 (>=0.72s) 与下句副歌起拍过门 (>=0.85s)，做等功率(cos/sin)交叉淡化；
+      - 对 vocal / inst / backing 三轨应用 100% 相同的采样级切点，零相位漂移！
+    """
+    v_data, v_sr = sf.read(vocal_path, always_2d=True, dtype='float32')
+    if v_sr != sr:
+        v_data = np.stack([signal.resample_poly(v_data[:, c], sr, v_sr).astype(np.float32) for c in range(v_data.shape[1])], axis=1)
+    orig_dur = len(v_data) / float(sr)
+
+    clean_lead, _ = extract_clean_lead_vocal(vocal_path, sr, gate_bleed=False)
+    phrases, _, _ = detect_phrases(clean_lead, sr, hop_ms=15, min_gap_ms=220, thresh_ratio=0.075)
+    if len(phrases) < 2:
+        return {'compacted': False, 'reason': 'too_few_phrases', 'cuts': [], 'orig_dur': round(orig_dur, 3), 'new_dur': round(orig_dur, 3)}
+
+    long_gaps = []
+    for i in range(len(phrases) - 1):
+        g_start = phrases[i][1]
+        g_end = phrases[i + 1][0]
+        g_len = g_end - g_start
+        if g_len > max_gap:
+            long_gaps.append((g_start, g_end, g_len))
+
+    if not long_gaps:
+        return {'compacted': False, 'reason': 'no_long_interlude', 'cuts': [], 'orig_dur': round(orig_dur, 3), 'new_dur': round(orig_dur, 3)}
+
+    i_data = None
+    if inst_path and os.path.exists(inst_path):
+        i_data, i_sr = sf.read(inst_path, always_2d=True, dtype='float32')
+        if i_sr != sr:
+            i_data = np.stack([signal.resample_poly(i_data[:, c], sr, i_sr).astype(np.float32) for c in range(i_data.shape[1])], axis=1)
+        if len(i_data) != len(v_data):
+            m = min(len(i_data), len(v_data))
+            i_data = i_data[:m]
+            v_data = v_data[:m]
+
+    b_data = None
+    if backing_path and os.path.exists(backing_path):
+        b_data, b_sr = sf.read(backing_path, always_2d=True, dtype='float32')
+        if b_sr != sr:
+            b_data = np.stack([signal.resample_poly(b_data[:, c], sr, b_sr).astype(np.float32) for c in range(b_data.shape[1])], axis=1)
+        if len(b_data) != len(v_data):
+            m = min(len(b_data), len(v_data))
+            b_data = b_data[:m]
+
+    ref_mono = np.mean(i_data, axis=1) if i_data is not None else np.mean(v_data, axis=1)
+    beat_sec = _estimate_beat_period(ref_mono, sr)
+    bpm = round(60.0 / max(0.25, beat_sec), 1)
+    half_bar = 2.0 * beat_sec
+    xfade_sec = min(0.45, max(0.22, beat_sec * 0.70))
+
+    cuts_samples = []
+    cuts_meta = []
+    for g_start, g_end, g_len in long_gaps:
+        safe_l = g_start + 0.72
+        safe_r = g_end - 0.85
+        max_rem = safe_r - safe_l
+        if max_rem < 1.2:
+            continue
+        # 寻找整小节(优先 4 拍偶数倍 half_bar)或半小节对齐的裁剪长度，使保留停顿落在 1.25s~2.85s 自然过渡区
+        best_rem = None
+        best_rem_score = -1e9
+        max_k = int(math.floor(max_rem / half_bar))
+        for k in range(1, max_k + 1):
+            rem = k * half_bar
+            kept = g_len - rem
+            if kept < 1.20 or kept > 3.10:
+                continue
+            whole_bar_bonus = 1.2 if (k % 2 == 0) else 0.0
+            sc = whole_bar_bonus - abs(kept - keep_gap) * 1.4
+            if sc > best_rem_score:
+                best_rem_score = sc
+                best_rem = rem
+        if best_rem is None:
+            best_rem = min(max_rem, max(1.2, g_len - keep_gap))
+
+        # 在 [safe_l, safe_r - best_rem] 中搜索频谱过渡最自然的精确接缝点
+        span_search = max(0.0, (safe_r - best_rem) - safe_l)
+        n_steps = max(1, min(60, int(span_search / 0.05) + 1))
+        best_a = safe_l + span_search * 0.35
+        best_sim = -1e9
+        for si in range(n_steps):
+            ta = safe_l + (span_search * si / max(1, n_steps - 1)) if n_steps > 1 else safe_l
+            tb = ta + best_rem
+            va = _spectral_vec_8band(ref_mono, sr, ta)
+            vb = _spectral_vec_8band(ref_mono, sr, tb)
+            sim = float(np.dot(va, vb))
+            # 略微偏好给后段副歌多留 ~1.0~1.4s 过门起势
+            lead_in = g_end - tb
+            lead_bonus = 0.06 if (0.95 <= lead_in <= 1.55) else 0.0
+            if sim + lead_bonus > best_sim:
+                best_sim = sim + lead_bonus
+                best_a = ta
+
+        best_b = best_a + best_rem
+        xf_n = int(round(min(xfade_sec, (best_a - g_start) * 0.8, (g_end - best_b) * 0.8) * sr))
+        xf_n = max(128, xf_n)
+        cuts_samples.append((int(round(best_a * sr)), int(round(best_b * sr)), xf_n))
+        cuts_meta.append({
+            'gap_start': round(float(g_start), 2),
+            'gap_end': round(float(g_end), 2),
+            'orig_gap': round(float(g_len), 2),
+            'cut_from': round(float(best_a), 2),
+            'cut_to': round(float(best_b), 2),
+            'removed': round(float(best_rem), 2),
+            'kept_gap': round(float(g_len - best_rem), 2),
+            'xfade': round(float(xf_n / sr), 3),
+        })
+
+    if not cuts_samples:
+        return {'compacted': False, 'reason': 'no_cuttable_gap', 'cuts': [], 'orig_dur': round(orig_dur, 3), 'new_dur': round(orig_dur, 3)}
+
+    v_out = _splice_equal_power(v_data, cuts_samples, is_vocal=True, sr=sr)
+    os.makedirs(os.path.dirname(os.path.abspath(out_vocal_path)), exist_ok=True)
+    sf.write(out_vocal_path, v_out if v_out.shape[1] > 1 else v_out[:, 0], sr, subtype='PCM_16')
+
+    wrote_inst = False
+    if i_data is not None and out_inst_path:
+        i_out = _splice_equal_power(i_data, cuts_samples, is_vocal=False, sr=sr)
+        os.makedirs(os.path.dirname(os.path.abspath(out_inst_path)), exist_ok=True)
+        sf.write(out_inst_path, i_out, sr, subtype='PCM_16')
+        wrote_inst = True
+
+    wrote_backing = False
+    if b_data is not None and out_backing_path:
+        b_out = _splice_equal_power(b_data, cuts_samples, is_vocal=False, sr=sr)
+        os.makedirs(os.path.dirname(os.path.abspath(out_backing_path)), exist_ok=True)
+        sf.write(out_backing_path, b_out, sr, subtype='PCM_16')
+        wrote_backing = True
+
+    # 复验剪后最大内部空档
+    new_dur = len(v_out) / float(sr)
+    v_mono_new = np.mean(v_out, axis=1)
+    p_new, _, _ = detect_phrases(v_mono_new, sr, hop_ms=15, min_gap_ms=220, thresh_ratio=0.075)
+    max_gap_after = max([max(0.0, p_new[i + 1][0] - p_new[i][1]) for i in range(len(p_new) - 1)], default=0.0)
+    return {
+        'compacted': True,
+        'beat_sec': round(beat_sec, 3),
+        'bpm': bpm,
+        'cuts': cuts_meta,
+        'orig_dur': round(orig_dur, 3),
+        'new_dur': round(new_dur, 3),
+        'max_internal_gap_after': round(float(max_gap_after), 2),
+        'wrote_inst': wrote_inst,
+        'wrote_backing': wrote_backing,
     }
 
 
@@ -2442,11 +2773,14 @@ def main():
     ap.add_argument('--min-dur', type=float, default=27.0, help='find_window 最短时长(秒)')
     ap.add_argument('--target-dur', type=float, default=41.0, help='find_window 目标时长(秒)')
     ap.add_argument('--max-dur', type=float, default=44.5, help='find_window 最长时长(秒)')
-    ap.add_argument('--max-gap', type=float, default=0.0, help='find_window 允许的最大内部无人声间奏时长(秒，>0 开启高潮精剪零空档连续岛选段)')
+    ap.add_argument('--max-gap', type=float, default=0.0, help='find_window / compact_interludes 允许的最大内部无人声间奏时长(秒)')
+    ap.add_argument('--keep-gap', type=float, default=1.9, help='compact_interludes 剪短长间奏后保留的节拍过渡时长(秒)')
+    ap.add_argument('--allow-compact-gaps', action='store_true', help='find_window 允许跨 <=2 段可无痕剪短的长间奏，按剪后有效时长打分')
+    ap.add_argument('--inst-out', default='', help='compact_interludes 模式：输出剪后同步伴奏 WAV 路径')
     ap.add_argument('--seed', type=int, default=42)
     ap.add_argument('--out-sr', type=int, default=24000)
     ap.add_argument('--manifest', default='', help='stitch_vc_chunks 模式：分段清单 JSON 路径')
-    ap.add_argument('--stage', choices=['full', 'pre_rvc', 'post_rvc', 'measure_f0', 'find_window', 'mv_framing', 'uvr_karaoke', 'uvr_dereverb', 'qa_check', 'split_vc_chunks', 'stitch_vc_chunks'], default='full',
+    ap.add_argument('--stage', choices=['full', 'pre_rvc', 'post_rvc', 'measure_f0', 'find_window', 'compact_interludes', 'mv_framing', 'uvr_karaoke', 'uvr_dereverb', 'qa_check', 'split_vc_chunks', 'stitch_vc_chunks'], default='full',
                     help='uvr_karaoke=UVR主唱和声分离(JSON); uvr_dereverb=UVR FoxJoy去混响(JSON); qa_check=F0八度跳变自检(JSON); split_vc_chunks=静音谷底切分长曲干声(JSON); stitch_vc_chunks=重叠余弦无痕拼回(JSON); find_window=纯净人声锁句(JSON); measure_f0=测算原唱基频(JSON); pre_rvc=居中主唱提取; post_rvc=空间与伴奏混音; mv_framing=将同声纹开场/片尾口播融入完整MV立体声母带(JSON)')
     args = ap.parse_args()
 
@@ -2517,9 +2851,27 @@ def main():
         clean_lead, _ = extract_clean_lead_vocal(args.vocal, sr, gate_bleed=False)
         win = find_phrase_locked_window(
             clean_lead, sr, min_dur=args.min_dur, target_dur=args.target_dur, max_dur=args.max_dur,
-            mid_raw=mid_raw, side_raw=side_raw, max_internal_gap=args.max_gap
+            mid_raw=mid_raw, side_raw=side_raw, max_internal_gap=args.max_gap,
+            allow_compact_gaps=bool(args.allow_compact_gaps),
         )
         print(json.dumps(win, ensure_ascii=False))
+        return
+
+    if args.stage == 'compact_interludes':
+        if not args.out:
+            ap.error('--out is required for --stage compact_interludes')
+        info = compact_long_interludes(
+            args.vocal,
+            args.out,
+            inst_path=args.inst,
+            out_inst_path=args.inst_out,
+            backing_path=args.backing,
+            out_backing_path=args.backing_out,
+            max_gap=args.max_gap if args.max_gap > 0.5 else 4.2,
+            keep_gap=args.keep_gap,
+            sr=sr,
+        )
+        print(json.dumps(info, ensure_ascii=False))
         return
 
     if args.stage == 'measure_f0':

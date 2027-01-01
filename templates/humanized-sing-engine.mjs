@@ -2751,7 +2751,10 @@ async function pickStanzaWindowWithLlm({
       : Math.min(totalClipDur, pLast.end + 1.05);
 
     const dur = trimEnd - trimStart;
-    const minAllowed = isHighlight ? 16.0 : Math.max(14, Math.min(spec.minDur * 0.72, totalClipDur * 0.55));
+    const longestGlobalIsl = isHighlight ? Math.max(0, ...highlightIslands.map((x) => x.dur)) : 0;
+    const minAllowed = isHighlight
+      ? (longestGlobalIsl >= 28.0 ? Math.max(26.0, spec.minDur * 0.85) : 16.0)
+      : Math.max(14, Math.min(spec.minDur * 0.72, totalClipDur * 0.55));
     const maxAllowed = spec.length === 'snippet' ? 56.5 : spec.maxDur + 12.0;
     if (!Number.isFinite(dur) || dur < minAllowed || dur > maxAllowed) {
       log(`[sing-engine] LLM 乐段时长越界 (${dur.toFixed(1)}s, 允许 ${minAllowed.toFixed(0)}~${maxAllowed.toFixed(0)}s)，回退声学锁段`);

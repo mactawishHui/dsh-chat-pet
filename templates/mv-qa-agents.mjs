@@ -367,7 +367,9 @@ export async function runAudioQaAgent({
         : ((lrcPath && fs.existsSync(lrcPath)) ? lrcPath : '');
       if (checkLrcPath) {
         const hlShift = (renderedLrcPath && checkLrcPath === renderedLrcPath) ? 0 : (Number(subtitleShiftSec) || 0);
-        const hlRows = parseLrcFile(checkLrcPath, hlShift).filter((r) => r.start >= 0 && r.start <= dur + 0.5);
+        const hlRows = parseLrcRows(fs.readFileSync(checkLrcPath, 'utf8'))
+          .map((r) => ({ ...r, start: r.start + hlShift, end: r.end + hlShift }))
+          .filter((r) => r.start >= 0 && r.start <= dur + 0.5);
         for (let i = 0; i < hlRows.length - 1; i++) {
           const cur = hlRows[i];
           const nxt = hlRows[i + 1];

@@ -65,6 +65,15 @@ function execFileAsync(bin, args, opts = {}) {
   });
 }
 
+function isDraftHighlight(d) {
+  if (!d || typeof d !== 'object') return false;
+  if (d.meta?.isHighlight === true) return true;
+  const l = String(d.meta?.length || '').toLowerCase().trim();
+  if (l === 'highlight' || l === 'chorus' || l === 'short_mv') return true;
+  const dur = Number(d.meta?.durationSec) || 0;
+  return dur > 0 && dur <= 90;
+}
+
 function countQueuedPublishDrafts() {
   const drafts = loadDrafts();
   return drafts.filter((d) =>
@@ -72,6 +81,18 @@ function countQueuedPublishDrafts() {
     && d?.assets?.video
     && fs.existsSync(d.assets.video)
   ).length;
+}
+
+function countQueuedPublishByType() {
+  const drafts = loadDrafts();
+  let shortCount = 0;
+  let longCount = 0;
+  for (const d of drafts) {
+    if (d?.status !== 'queued_publish' || !d?.assets?.video || !fs.existsSync(d.assets.video)) continue;
+    if (isDraftHighlight(d)) shortCount += 1;
+    else longCount += 1;
+  }
+  return { shortCount, longCount, total: shortCount + longCount };
 }
 
 function countReadyStorybookReserve() {
@@ -268,10 +289,13 @@ const DEFAULT_QUEUE = {
   scheduleTime: '10:00',
   publishHour: 18,
   publishMinute: 0,
-  dailyProduceTarget: 2,   // 每日无人值守默认产出 2 首全质检通过的完整 1080p MV
+  dailyProduceTarget: 1,   // 每日无人值守默认产出 1 首全质检通过的 1080p MV（一天长视频、一天高潮精剪短视频交叉制作）
   maxDailyAttempts: 4,     // 每日最多尝试 4 首（某首质检拦截时静默补试下一首）
-  maxReserveCount: 10,     // 待发队列上限（防止长期堆积撑爆磁盘；用户拒绝后次日自动补齐）
+  maxReserveCount: 12,     // 待发队列上限（兼容旧长库存与每日长短交叉补产）
   targetReserveCount: 4,
+  alternateLongShort: true,// 开启长/短视频逐日交叉制作与 18:00 交叉发布（缺短视频存货时自动先发旧长视频库存）
+  lastProducedLength: '',  // 上一次每日批产通过质检的类型：'full' | 'highlight'
+  lastPublishedLength: '', // 上一次 18:00 发布的视频类型：'full' | 'highlight'
   audioFirst: false,       // 关闭音频先审，直接产出完整 MV 推送 QQ（不回复默认通过）
   autoScheduleDaily: false,// 关闭旧版提前上传 B 站定时发布，改由本地 queued_publish 队列每日 18:00 放出
   autoPublishQueue: true,  // 开启默认通过待发队列：每天 18:00 自动发布 1 首，主人回复不通过则移出
@@ -1059,7 +1083,9 @@ function autoRefillComfortQueue(minPending = 6) {
   const memeAvail = meme.filter((c) => c?.autoSafe === true && isSafeAutonomousSong(c) && !doneKeys.has(normalizeSongKey(c.song)));
   const comfortAvail = comfort.filter((c) => isSafeAutonomousSong(c) && !doneKeys.has(normalizeSongKey(c.song)));
 
-  // 统计当前队列与已补条目的短版槽位计数，确保每 3 首稳定穿插 1 首 60 秒高潮精剪短 MV（每周 ~2 首）
+  // 按 1:1 严格长/短交叉补齐待制歌单（与每日「一天长视频、一天高潮精剪短视频」节奏完全对齐）
+  const lastPending = safePending.at(-1);
+  let nextIsShort = lastPending ? (String(lastPending.length || 'full') !== 'highlight') : false;
   let slotCursor = safePending.length;
   let mIdx = 0;
   let cIdx = 0;
@@ -1081,7 +1107,8 @@ function autoRefillComfortQueue(minPending = 6) {
     if (!key || doneKeys.has(key)) continue;
     doneKeys.add(key);
 
-    const isHighlightSlot = (slotCursor % 3 === 0) && (cand.preferShort !== false);
+    const isHighlightSlot = nextIsShort && (cand.preferShort !== false);
+    nextIsShort = !isHighlightSlot;
     slotCursor += 1;
 
     const item = {
@@ -1344,8 +1371,12 @@ function startProduceJob({
       q.dailyStats = { date: today, produced: 0, attempts: 0, failed: 0 };
     }
     q.dailyStats.attempts += 1;
-    if (succeeded) q.dailyStats.produced += 1;
-    else q.dailyStats.failed += 1;
+    if (succeeded) {
+      q.dailyStats.produced += 1;
+      q.lastProducedLength = resolvedLength === 'highlight' ? 'highlight' : 'full';
+    } else {
+      q.dailyStats.failed += 1;
+    }
     q.lastRunDate = today;
     q.lastRunAt = new Date().toISOString();
     saveQueue(q);
@@ -1588,18 +1619,20 @@ function startProduceJob({
   return job;
 }
 
-/** 每日 2 首串行自动接力：前 1 首完成或被硬门禁拦截后，自动接续下一首，直到当日产满 2 首或触达单日尝试上限 */
+/** 每日串行自动补试接力：单日任务未过质检时静默补试下一首，直到当日达标（默认每日 1 首，长/短交叉）或触达单日尝试上限 */
 async function maybeChainNextDailyJob() {
   const q = loadQueue();
   if (!q.enabled) return { ok: true, skipped: true, reason: 'disabled' };
   const today = todayBeijing();
   const ds = q.dailyStats?.date === today ? q.dailyStats : { date: today, produced: 0, attempts: 0, failed: 0 };
-  const target = Math.max(1, Number(q.dailyProduceTarget) || 2);
+  const target = Math.max(1, Number(q.dailyProduceTarget) || 1);
   const maxAttempts = Math.max(target, Number(q.maxDailyAttempts) || 4);
-  const maxReserve = Math.max(target, Number(q.maxReserveCount) || 10);
-  const queuedNow = countQueuedPublishDrafts();
+  const maxReserve = Math.max(target, Number(q.maxReserveCount) || 12);
+  const qCounts = countQueuedPublishByType();
+  const queuedNow = qCounts.total;
+  const allowShortBypass = Boolean(q.alternateLongShort !== false && q.lastProducedLength === 'full' && qCounts.shortCount === 0 && queuedNow < maxReserve + 2);
 
-  if (queuedNow >= maxReserve) {
+  if (queuedNow >= maxReserve && !allowShortBypass) {
     log(`[daily-batch] 待发队列已达上限 (${queuedNow}/${maxReserve} 首)，今日暂停继续补产`);
     return { ok: true, skipped: true, reason: 'max_reserve_reached', queuedNow };
   }
@@ -1631,11 +1664,26 @@ async function runDailyAutonomousBatch({ force = false, fromChain = false } = {}
     q0.dailyStats = { date: today, produced: 0, attempts: 0, failed: 0 };
     saveQueue(q0);
   }
-  const target = Math.max(1, Number(q0.dailyProduceTarget) || 2);
+  const target = Math.max(1, Number(q0.dailyProduceTarget) || 1);
   const maxAttempts = Math.max(target, Number(q0.maxDailyAttempts) || 4);
-  const maxReserve = Math.max(target, Number(q0.maxReserveCount) || 10);
-  const queuedNow = countQueuedPublishDrafts();
-  if (!force && queuedNow >= maxReserve) {
+  const maxReserve = Math.max(target, Number(q0.maxReserveCount) || 12);
+  const qCounts = countQueuedPublishByType();
+  const queuedNow = qCounts.total;
+
+  // 计算今日交叉排班目标类型（一天长视频 full，一天高潮精剪短视频 highlight）
+  const alternate = q0.alternateLongShort !== false;
+  let lastProdLen = String(q0.lastProducedLength || '').trim();
+  if (!lastProdLen) {
+    const latestDraft = loadDrafts().find((d) => ['queued_publish', 'published', 'pending_review'].includes(d?.status));
+    if (latestDraft) lastProdLen = isDraftHighlight(latestDraft) ? 'highlight' : 'full';
+  }
+  const desiredLength = alternate
+    ? (lastProdLen === 'highlight' ? 'full' : 'highlight')
+    : '';
+
+  // 防库存饿死护栏：若旧长视频已占满 maxReserve 但短视频存货为 0，仍允许补产 1 首短视频（上限 maxReserve+2）
+  const allowShortReserveBypass = Boolean(desiredLength === 'highlight' && qCounts.shortCount === 0 && queuedNow < maxReserve + 2);
+  if (!force && queuedNow >= maxReserve && !allowShortReserveBypass) {
     return { ok: true, skipped: true, reason: `待发队列库存已满 (${queuedNow}/${maxReserve} 首)` };
   }
   if (!force && q0.dailyStats.produced >= target) {
@@ -1651,7 +1699,7 @@ async function runDailyAutonomousBatch({ force = false, fromChain = false } = {}
   await syncViewerQueueHeatBeforeSing().catch(() => {});
   autoRefillComfortQueue(Math.max(4, target * 2));
   const q = loadQueue();
-  let next = null;
+  const safePending = [];
   for (const it of q.items) {
     if (it.status !== 'pending') continue;
     if (!isSafeAutonomousSong(it)) {
@@ -1660,10 +1708,20 @@ async function runDailyAutonomousBatch({ force = false, fromChain = false } = {}
       it.updatedAt = new Date().toISOString();
       continue;
     }
-    next = it;
-    break;
+    safePending.push(it);
   }
   saveQueue(q);
+
+  let next = null;
+  if (desiredLength && safePending.length) {
+    // 优先认领队列里明确标记为今日目标类型（full / highlight）的曲目；若无明确匹配则取队首并按今日目标类型制作
+    next = safePending.find((it) => {
+      const l = String(it.length || '').trim().toLowerCase();
+      return desiredLength === 'highlight' ? l === 'highlight' : (l === 'full' || l === '');
+    }) || safePending[0];
+  } else {
+    next = safePending[0] || null;
+  }
 
   if (!next) {
     if (queuedNow === 0) {
@@ -1672,6 +1730,7 @@ async function runDailyAutonomousBatch({ force = false, fromChain = false } = {}
     return { ok: true, skipped: true, reason: '暂无可自动制作的安全单人女声曲目' };
   }
 
+  const effectiveLength = desiredLength || next.length || 'full';
   const reqNames = getRequesterNameList(next).join(',');
   const job = startProduceJob({
     song: next.song,
@@ -1680,14 +1739,14 @@ async function runDailyAutonomousBatch({ force = false, fromChain = false } = {}
     moodHint: next.moodHint || '',
     theme: next.theme || 'storybook',
     mode: next.mode || 'studio_mv',
-    length: next.length || 'full',
+    length: effectiveLength,
     level: 'studio',
     duetMode: next.duetMode || 'solo',
     videoStyleMode: next.videoStyleMode || 'ambient',
     videoMode: next.videoMode || 'auto',
     requestedBy: reqNames,
     titleHook: next.titleHook || '',
-    coverHook: next.coverHook || '',
+    coverHook: effectiveLength === 'highlight' ? (next.coverHook || '高潮精剪版') : (next.coverHook || ''),
     drawCover: true,
     cleanupWav: true,
     queueItemId: next.id,
@@ -1697,8 +1756,8 @@ async function runDailyAutonomousBatch({ force = false, fromChain = false } = {}
     dailyBatch: true,
     forceNotify: false,
   });
-  log(`[daily-batch] 🚀 已启动今日第 ${(q.dailyStats.attempts || 0) + 1} 首自动制片${fromChain ? '(串行接力)' : ''}: 《${next.song}》(${job.id})`);
-  return { ok: true, skipped: false, item: next, job, dailyStats: q.dailyStats, queuedNow };
+  log(`[daily-batch] 🚀 已启动今日第 ${(q.dailyStats.attempts || 0) + 1} 首自动制片${fromChain ? '(串行接力)' : ''}: 《${next.song}》[${effectiveLength === 'highlight' ? '高潮精剪短MV' : '完整版长MV'}] (上次产出=${lastProdLen || '无'}, 库存 短${qCounts.shortCount}/长${qCounts.longCount}, ${job.id})`);
+  return { ok: true, skipped: false, item: next, effectiveLength, job, dailyStats: q.dailyStats, queuedNow };
 }
 
 /** 每日 18:00 自动从 queued_publish 队列发布 1 首（FIFO，静默发布；仅队列断粮时发唯一提醒） */
@@ -1718,14 +1777,34 @@ async function runDailyQueuePublish({ force = false } = {}) {
   }
 
   const drafts = loadDrafts();
-  const candidates = drafts
+  const rawCandidates = drafts
     .filter((d) => d?.status === 'queued_publish' && d?.assets?.video && fs.existsSync(d.assets.video))
     .sort((a, b) => Date.parse(a.queuedPublishAt || a.createdAt || 0) - Date.parse(b.queuedPublishAt || b.createdAt || 0));
 
-  if (!candidates.length) {
+  if (!rawCandidates.length) {
     await maybeSendQueueEmptyAlert('today_empty', '当前待发队列剩余 0 首，今天 18:00 已无歌可发');
     return { ok: true, empty: true, alerted: true, remainingQueued: 0 };
   }
+
+  // 18:00 长/短视频交叉发布排序：
+  //   - 上一次发了长视频 -> 优先发短视频存货（高潮精剪），若暂无短视频存货则无缝兜底发旧长视频库存（FIFO）！
+  //   - 上一次发了短视频 -> 优先发旧长视频库存（FIFO），若暂无长视频存货则兜底发短视频！
+  let lastPubLen = String(q.lastPublishedLength || '').trim();
+  if (!lastPubLen) {
+    const lastPubDraft = drafts
+      .filter((d) => d?.status === 'published')
+      .sort((a, b) => Date.parse(b.publishedAt || b.updatedAt || 0) - Date.parse(a.publishedAt || a.updatedAt || 0))[0];
+    if (lastPubDraft) lastPubLen = isDraftHighlight(lastPubDraft) ? 'highlight' : 'full';
+  }
+  const desiredPubLen = (q.alternateLongShort !== false)
+    ? (lastPubLen === 'full' ? 'highlight' : 'full')
+    : '';
+  const shortPool = rawCandidates.filter((d) => isDraftHighlight(d));
+  const longPool = rawCandidates.filter((d) => !isDraftHighlight(d));
+  const candidates = desiredPubLen === 'highlight'
+    ? [...shortPool, ...longPool]
+    : (desiredPubLen === 'full' ? [...longPool, ...shortPool] : rawCandidates);
+  log(`[daily-publish] 🎯 18:00 交叉排期目标=${desiredPubLen || 'FIFO'} (上次发布=${lastPubLen || '未知'}, 待发库存 短${shortPool.length}/长${longPool.length})`);
 
   // 发片前终审门禁：逐首核验 3+1 检查 Agent 评分卡（未检旧草稿当场补检），任何未过检稿件一律移出待发队列并通知主人
   let target = null;
@@ -1783,6 +1862,7 @@ async function runDailyQueuePublish({ force = false } = {}) {
   });
   const q2 = loadQueue();
   q2.lastPublishDate = today;
+  q2.lastPublishedLength = isDraftHighlight(target) ? 'highlight' : 'full';
   saveQueue(q2);
 
   const remaining = countQueuedPublishDrafts();
